@@ -21,11 +21,14 @@
 #
 # Every call prints ONE JSON object for the change request on stdout and nothing else:
 #   {"id": "<provider id>", "number": "<human id, CHG...>", "url": "<link>", "state": "<raw state>",
-#    "approval": "<raw approval>", "approved": true|false}
-# `approved` is the only field a gate decides on. A failed HTTP call exits non-zero with the response on stderr.
+#    "approval": "<raw approval>", "approved": true|false, "correlationId": "<the release id the change was created with, or empty>"}
+# `approved` is the only field a gate decides on; `correlationId` lets the itsm gate refuse a change that was created for another
+# release (CG-6: a change linked by a PR body's marker must name the PR's own environment). A failed HTTP call exits non-zero with the response on stderr.
 #
 # Webhook contract: POST ${ITSM_WEBHOOK_URL} with {"action": "create"|"get"|"link"|"implement"|"close",
 # "change_id": "...", "release": {kind, app, env, image, release_id, pr_url, rollback_of_change}, "note": "...",
+# (kind is promote, rollback or config: a config change has no image, so `image` is empty; the adapter may also return
+# "correlation_id" - the release_id it was given - which the gate compares with the PR's environment),
 # "close_code": "successful"|"unsuccessful", "related_change_id": "..."} and the adapter answers the JSON object
 # above (its own judgement of `approved`). The same Authorization header as ServiceNow.
 
@@ -77,13 +80,18 @@ _sn_normalize() {
     .result | (if type == "array" then .[0] // {} else . end) | (.state // "") as $st |
     {id: (.sys_id // ""), number: (.number // ""),
      url: (if .sys_id then ($base + "/nav_to.do?uri=change_request.do?sys_id=" + .sys_id) else "" end),
-     state: $st, approval: (.approval // ""),
+     state: $st, approval: (.approval // ""), correlationId: (.correlation_id // ""),
      approved: ((.approval == "approved") or any(($states | split(","))[]; . == $st))}'
 }
 
 _sn_create() {
   local kind="$1" app="$2" env="$3" image="$4" release_id="$5" rollback_of_change="${6:-}"
-  local type="normal" short="Release ${app} to ${env}: ${image}" parent=""
+  local type="normal" short="Release ${app} to ${env}: ${image}" parent="" imageline
+  imageline="image: ${image}"$'\n'
+  if [[ "${kind}" == "config" ]]; then
+    # CG-6: a config change releases no image: a normal change for the environment, carrying the same release id (correlation_id).
+    short="Config change ${app} ${env}"; imageline=""
+  fi
   if [[ "${kind}" == "rollback" ]]; then
     type="emergency"; short="Rollback ${app} ${env} to ${image}"
     # `parent` links the emergency change to the change it rolls back (a standard Task field).
@@ -91,7 +99,7 @@ _sn_create() {
   fi
   local body
   body="$(jq -n --arg type "${type}" --arg short "${short}" --arg parent "${parent}" \
-    --arg desc "$(printf 'Glidepath release\napp: %s\nenvironment: %s\nimage: %s\nrelease id: %s\nkind: %s' "${app}" "${env}" "${image}" "${release_id}" "${kind}")" \
+    --arg desc "$(printf 'Glidepath release\napp: %s\nenvironment: %s\n%srelease id: %s\nkind: %s' "${app}" "${env}" "${imageline}" "${release_id}" "${kind}")" \
     --arg rid "${release_id}" '{type: $type, short_description: $short, description: $desc, category: "Software",
       correlation_id: $rid, correlation_display: "glidepath"} + (if $parent != "" then {parent: $parent} else {} end)')"
   local resp
@@ -124,12 +132,14 @@ _wh_call() {
   local resp
   resp="$(_itsm_curl POST "${ITSM_WEBHOOK_URL}" "$1")" || return 1
   jq -c '{id: (.id // ""), number: (.number // .id // ""), url: (.url // ""),
-    state: (.state // ""), approval: (.approval // ""), approved: (.approved == true)}' <<<"${resp}"
+    state: (.state // ""), approval: (.approval // ""), approved: (.approved == true),
+    correlationId: (.correlation_id // .correlationId // "")}' <<<"${resp}"
 }
 
 # ---- The interface -----------------------------------------------------------------------------------------
 
-# itsm_create <promote|rollback> <app> <env> <image> <release-id> <pr-url or ""> [rollback-of change id]
+# itsm_create <promote|rollback|config> <app> <env> <image or ""> <release-id> <pr-url or ""> [rollback-of change id]
+# (config, CG-6: a change to a protected environment that releases no image; the id still ends :<cluster>/<env>)
 itsm_create() {
   itsm_enabled || return 0
   case "${ITSM_PROVIDER}" in

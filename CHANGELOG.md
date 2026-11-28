@@ -4,6 +4,14 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### itsm on a config change: protected requires a change request, unprotected is n/a (CG-6)
+
+- **Narrowing.** `itsm` has `narrow: { config: [unprotected-environment] }`. The classify step reads each changed environment's protection through `files/lib/protection.sh` and adds `protected` to the classification it holds (glidepath-api does not store it): with a Clearance on the cluster, or a `cicd.yaml` that is missing or unreadable, nothing is known and everything counts as protected, so `itsm` runs; with no Clearance an environment is unprotected only when `cicd.yaml` says `production: false` (exactly), and the change is n/a only when every environment it changes is. An image release, a rollback, a render-check config change and any doubt always run.
+- **Ledger.** glidepath-api's `gate-verdict` accepts the run's n/a for a run-attested reason (only `unprotected-environment`) when it can check everything else: a stored config classification judged config, the matrix row `run` for config and naming that reason, the run's claim from glidepath-api.
+- **`itsm_create config`**: a `normal` change `Config change <app> <env>` with no image line and the release id as `correlation_id`; the provider contract now carries `correlationId`. `open-release-pr` does not take `release-kind: config` yet (CG-7).
+- **Marker correlation check.** A change found through the PR body's marker must have been created for an environment the PR changes (its correlation id `<release>:<cluster>/<env>` against the PR's files, or the cluster's `base.yaml`); a change for another environment or with a malformed id is refused, and so is a PR whose files cannot be listed. A change with no correlation id passes with a warning, as before.
+- Not here: the config-change action that creates the change (CG-7), asking Clearance for per-environment protection before a change is registered (a read for that does not exist; until it does, a cluster with a Clearance runs `itsm` on every config change). Tests: `itsm_test.sh`, `change_kinds_test.sh`, `gateverdict` (Go). Docs: `change-management.md`, `release-guardrails.md`.
+
 ### The gate ledger and every reader say n/a, never a pass (CG-4)
 
 - **Ledger.** A gate that does not apply to the PR head's change kind is recorded as `n/a`, not `success`. glidepath-api's `gate-verdict` route never takes the run's word for it: when the run's classify step claims `n/a`, the route checks it against its own stored classification of the head and the `release-guardrails` matrix (the same judged kind, effective value and narrowing as the Pipelines); agree records `n/a`, anything else records `failure` with the reason "classification mismatch" (including no stored classification, no matrix, a fallback run). The direct ledger writer in `comment-pr-check-result` applies the same rule through a `GET` of the classification.

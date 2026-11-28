@@ -118,6 +118,39 @@ spec:
 
         change="$(itsm_get "${change_id}")"
         number="$(jq -r '.number' <<<"${change}")"
+
+        # CG-6: a change linked by the PR body's marker (no release record names it) is trusted only for the release it was created
+        # for. glidepath creates every change with correlation_id <release>:<cluster>/<env>; a change whose id names an
+        # environment the PR does not change is a change for a different release (a dev change cannot clear a prod PR) and is
+        # refused. A change with no correlation id (made by hand in the change tool) cannot be checked: it passes, with a warning,
+        # as before. The release record's own change is the platform's and is not re-checked.
+        if [[ -z "${record}" ]]; then
+          corr="$(jq -r '.correlationId // ""' <<<"${change}")"
+          if [[ -z "${corr}" ]]; then
+            echo "warn: change ${number} carries no glidepath correlation id (it was not created by a release), so it cannot be checked against this PR's environments" >&2
+          else
+            ref="${corr#*:}"
+            [[ "${corr}" == *:* && "${ref}" =~ ^[^/:]+/[^/:]+$ ]] \
+              || { echo "error: change ${number}'s correlation id '${corr}' is not <release>:<cluster>/<env>: it was not created for a release of this repository's environments, so it cannot clear ${pr_url}." >&2; exit 1; }
+            pr_files=""
+            for page in 1 2 3; do
+              batch="$(curl --fail --silent --show-error --max-time 10 --retry 3 --retry-connrefused \
+                -H "Authorization: Bearer ${token}" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${owner}/${repo}/pulls/${PR_NUMBER}/files?per_page=100&page=${page}" | jq -r '.[] | .filename, (.previous_filename // empty)')" \
+                || { echo "error: could not list the files of ${pr_url} to check change ${number}'s environment" >&2; exit 1; }
+              [[ -n "${batch}" ]] || break
+              pr_files+="${batch}"$'\n'
+              [[ "$(wc -l <<<"${batch}")" -ge 100 ]] || break
+            done
+            [[ "$(grep -c . <<<"${pr_files}")" -lt 300 ]] || { echo "error: ${pr_url} changes too many files to check change ${number}'s environment against" >&2; exit 1; }
+            # the environments the PR changes: <cluster>/<env>/..., and <cluster>/base.yaml (every environment of that cluster)
+            if ! awk -F/ -v c="${ref%%/*}" -v e="${ref#*/}" '($1 == c && $2 == e && NF >= 3) || ($1 == c && NF == 2 && $2 == "base.yaml") {f = 1} END {exit !f}' <<<"${pr_files}"; then
+              echo "error: change ${number} was created for ${ref} (correlation id ${corr}), but ${pr_url} does not change that environment (it changes: $(sed -nE 's#^([^/]+/[^/]+)/.*#\1#p; s#^([^/]+)/base\.yaml$#\1/*#p' <<<"${pr_files}" | sort -u | paste -sd, -)). A change for a different release cannot clear this PR." >&2
+              exit 1
+            fi
+            echo "change ${number} was created for ${ref}, an environment this PR changes"
+          fi
+        fi
         state="$(jq -r '.state' <<<"${change}")"
         approval="$(jq -r '.approval' <<<"${change}")"
         url="$(jq -r '.url' <<<"${change}")"

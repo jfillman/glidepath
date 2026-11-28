@@ -91,6 +91,9 @@ spec:
     - { name: NAMESPACE, value: $(params.namespace) }
     - { name: REFUSE_MULTIPLE_IMAGES, value: $(params.refuse-multiple-images) }
     - { name: GLIDEPATH_API_URL, value: {{ .Values.changeClassification.apiUrl | quote }} }
+    # CG-6: protection.sh decides, with Clearance's URL, whether an environment is protected (see protection_map below).
+    - { name: CLEARANCE_URL, value: {{ .Values.agentGates.clearanceUrl | quote }} }
+    - { name: PROTECTION_LIB, value: {{ include "glidepath-catalog.protectionLib" . | toJson }} }
     - { name: TOKEN_PATH, value: /var/run/secrets/kubernetes.io/serviceaccount/token }
     - name: GITHUB_TOKEN_BROKER_URL
       value: http://cdevents-broker-auth.platform-system.svc.cluster.local:8080/github-installation-token
@@ -164,6 +167,55 @@ spec:
           404) why="glidepath-api answered 404${detail:+ (${detail})}: an API older than 0.15.0 has no classification route" ;;
           *) why="glidepath-api answered HTTP ${code}${detail:+: ${detail}}" ;;
         esac
+      fi
+    fi
+    # CG-6: a gate whose matrix row narrows a config change on `unprotected-environment` (itsm) needs to know which environments
+    # of the change are protected. glidepath-api does not store that; the step adds it to the classification it holds, from
+    # files/lib/protection.sh, and only when it is sure. Unknown counts as protected: with no fact the gate runs.
+    #   Clearance configured: Clearance's core decides protection for each change it is sent, after the change is registered, so
+    #     nothing is known here: no fact (the gate runs).
+    #   No Clearance: the declaration in cicd.yaml decides (deploy.environments[].production). An environment is unprotected only
+    #     when cicd.yaml says `production: false` for it; one it does not list, an environment named `*`, a cicd.yaml that cannot
+    #     be read or does not exist are all protected.
+    protection_map() { # prints {"<cluster>/<env>": true|false} for the classification's environments, or nothing
+      (
+        set +e
+        [[ -z "${CLEARANCE_URL}" ]] || { echo "classify: Clearance decides protection once the change is registered: every environment counts as protected" >&2; exit 0; }
+        jq -e --arg g "${GATE}" '.kind == "config"' "${out}" >/dev/null 2>&1 || exit 0
+        jq -e --arg g "${GATE}" '[.gates[] | select(.name == $g) | (.narrow.config // [])[]] | index("unprotected-environment") != null' "${work}/matrix.json" >/dev/null 2>&1 || exit 0
+        eval "${PROTECTION_LIB}"
+        source "${PLATFORM_LIB}/github-app.sh"
+        set +e
+        cicd=""
+        for repo_try in "${repo_owner}/${repo_name}" "${repo_owner}/${app}"; do
+          tok="$(github_app_installation_token "${repo_try%%/*}" "${repo_try##*/}" 2>/dev/null)" || continue
+          code="$(curl -sSL --max-time 20 -o "${work}/cicd.fetched" -w '%{http_code}' -H "Authorization: Bearer ${tok}" -H "Accept: application/vnd.github.raw" \
+            "https://api.github.com/repos/${repo_try}/contents/cicd.yaml" 2>/dev/null)" || continue
+          [[ "${code}" == 200 ]] && { cicd="$(cat "${work}/cicd.fetched")"; break; }
+        done
+        [[ -n "${cicd}" ]] || { echo "classify: no readable cicd.yaml: every environment counts as protected" >&2; exit 0; }
+        envs_json="$(printf '%s' "${cicd}" | yq -o json '.deploy.environments // []' 2>/dev/null)" || exit 0
+        jq -r '.envs[] | .cluster + "/" + .env + " " + .env' "${out}" | while read -r key name; do
+          if [[ "${name}" == "*" ]]; then echo "${key} true"; continue; fi
+          # unprotected only when protection.sh reads the declaration as false AND the value is exactly false (a value it does not
+          # understand, which protection_declared also reads as "false", counts as protected here)
+          if [[ "$(protection_declared "${envs_json}" "${name}")" == false ]] \
+             && jq -e --arg e "${name}" '[(if type == "array" then .[] else empty end) | select(type == "object" and .name == $e) | .production][0] | . == false or . == "false"' <<<"${envs_json}" >/dev/null 2>&1; then
+            echo "${key} false"
+          else
+            echo "${key} true"
+          fi
+        done | jq -R -s -c 'split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: (.[1] == "true")}) | from_entries'
+      ) 2>&1
+    }
+    if [[ "${classification}" == api ]]; then
+      repo_owner="$(sed -E 's#^https?://[^/]+/([^/]+)/.*#\1#' <<<"${REPO_URL}")"
+      pmap="$(protection_map)"
+      if jq -e 'type == "object"' <<<"$(tail -1 <<<"${pmap}")" >/dev/null 2>&1; then
+        jq -c --argjson p "$(tail -1 <<<"${pmap}")" '.envs |= map(. + {protected: ($p[(.cluster + "/" + .env)] as $v | if $v == false then false else true end)})' "${out}" > "${out}.p" && mv "${out}.p" "${out}"
+        echo "classify: protection (cicd.yaml): $(tail -1 <<<"${pmap}")"
+      else
+        [[ -z "${pmap}" ]] || printf '%s\n' "${pmap}"
       fi
     fi
     source_=api

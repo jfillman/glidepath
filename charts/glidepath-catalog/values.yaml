@@ -389,7 +389,7 @@ promotionLineage:
 # run (not advise) on it; provenance never n/a for rollback or config. Registry entries only, never per cluster.
 # Published as ConfigMap release-guardrails. Each gate Pipeline reads it through its classify step (CG-3): the PR head's
 # kind from glidepath-api picks the gate's row. An entry's optional `narrow: { <kind>: [<reason>...] }` turns one of its
-# `run` kinds into n/a when a fact of the classification holds (glidepath-catalog.narrowReasons: no-values-file); never
+# `run` kinds into n/a when a fact of the classification holds (glidepath-catalog.narrowReasons: no-values-file, unprotected-environment); never
 # for image-release, never from advisory, never for sast or provenance.
 releaseGuardrails:
   - name: sast
@@ -431,6 +431,9 @@ releaseGuardrails:
     status: stub
     class: process
     required: true
+    # CG-6: a config change needs a change request only for a protected environment; every environment declared
+    # `production: false` in cicd.yaml (on a cluster with no Clearance) makes it n/a. Unknown counts as protected.
+    narrow: { config: [unprotected-environment] }
   - name: api-compat
     description: "API compatibility - the promoted image's signed API spec (cicd.yaml api.spec) diffed against the spec of the image the target environment runs, with the operations each breaking change touches and whether they are in use"
     status: real
