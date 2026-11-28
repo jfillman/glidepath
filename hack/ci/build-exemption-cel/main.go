@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/google/cel-go/cel"
+	"gopkg.in/yaml.v3"
 )
 
 const template = "../../../charts/glidepath-catalog/templates/tasks/deliver-onboarding-files.yaml"
@@ -173,31 +174,25 @@ func gatesFire() int {
 	return 0
 }
 
-var (
-	timeoutsRe = regexp.MustCompile(`(?m)^( *)timeouts:[ \t]*$`)
-	tmoKeyRe   = regexp.MustCompile(`^( +)(tasks|finally|pipeline): *["']?([^"'\s#]+)["']?`)
-)
-
-// timeouts returns the tasks, finally and pipeline values of a template's spec.timeouts block, whatever its indentation: the lines
-// below `timeouts:` that are indented deeper than it. ok is false for a template with no timeouts block.
-func timeouts(src []byte) (vals map[string]string, ok bool) {
-	m := timeoutsRe.FindSubmatchIndex(src)
-	if m == nil {
-		return nil, false
+// timeouts returns the tasks, finally and pipeline values of a template's spec.timeouts, read as YAML (any indentation, comments,
+// quoting). ok is false for a template with no timeouts. A template that does not parse is an error, never skipped.
+func timeouts(src []byte) (vals map[string]string, ok bool, err error) {
+	var doc struct {
+		Spec struct {
+			Timeouts map[string]any `yaml:"timeouts"`
+		} `yaml:"spec"`
 	}
-	base := m[3] - m[2]
+	if err := yaml.Unmarshal(src, &doc); err != nil {
+		return nil, false, err
+	}
+	if doc.Spec.Timeouts == nil {
+		return nil, false, nil
+	}
 	vals = map[string]string{}
-	for _, line := range strings.Split(string(src[m[1]:]), "\n") {
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
-		k := tmoKeyRe.FindStringSubmatch(line)
-		if k == nil || len(k[1]) <= base {
-			break
-		}
-		vals[k[2]] = k[3]
+	for k, v := range doc.Spec.Timeouts {
+		vals[k] = fmt.Sprint(v)
 	}
-	return vals, true
+	return vals, true, nil
 }
 
 // The smallest time a check task needs on top of finally: what comment-pr and the verdict take on a slow day (I-85:
@@ -218,13 +213,18 @@ func timeoutLint() int {
 		if err != nil {
 			panic(err)
 		}
-		raw, ok := timeouts(src)
+		name := filepath.Base(filepath.Dir(f)) + "/" + filepath.Base(f)
+		raw, ok, err := timeouts(src)
+		if err != nil {
+			failed++
+			fmt.Printf("FAIL %-55s does not parse as YAML: %v\n", name, err)
+			continue
+		}
 		if !ok {
 			continue
 		}
 		// Tekton takes any Go duration ("300s", "1h30m"): parse each value as one, and fail on one that is not, never skip it.
 		v := map[string]time.Duration{}
-		name := filepath.Base(filepath.Dir(f)) + "/" + filepath.Base(f)
 		bad := false
 		for key, val := range raw {
 			d, err := time.ParseDuration(val)
