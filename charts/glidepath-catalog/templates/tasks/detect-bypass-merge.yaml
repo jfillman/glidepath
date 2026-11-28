@@ -138,7 +138,10 @@ spec:
             '[.check_runs[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | {{ include "glidepath-catalog.neutralOkJq" . }} | {{ include "glidepath-catalog.needsPersonOkJq" . }}][0].conclusion // "missing"' <<<"${checks_json}")"
           # n/a for this change: its check is green or was never posted, and either way there was nothing to bypass. A red check
           # of a gate that claims n/a is still red.
-          if [[ " ${NA_GATES} " == *" ${gate} "* && ( "${conclusion}" == success || "${conclusion}" == missing ) ]]; then
+          # A check that is still running has no conclusion yet (read as "missing" above): it is not absent, so it is not skipped.
+          running="$(jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g "${gate}" \
+            '[.check_runs[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | select(.status != "completed")] | length' <<<"${checks_json}")"
+          if [[ " ${NA_GATES} " == *" ${gate} "* && "${running}" == 0 && ( "${conclusion}" == success || "${conclusion}" == missing ) ]]; then
             na_listed="${na_listed}${na_listed:+, }${gate}"
             continue
           fi

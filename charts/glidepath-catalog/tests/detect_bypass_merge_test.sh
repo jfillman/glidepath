@@ -174,6 +174,10 @@ expect "n/a negative: a red gate that applies is still a bypass" "$(bypass)" "po
 # negative: an n/a gate whose check is red is still red.
 scenario na-red sast; classified config '["manifest"]'; run gitops-gate-api
 expect "n/a negative: a red check of an n/a gate is not hidden" "$(bypass)" "sast (failure)"
+# negative: an n/a gate whose check is still running (no conclusion yet) is not skipped.
+scenario na-running ""; classified config '["manifest"]'; drop sast image-scan sbom values qa api-compat
+jq '.check_runs += [{name: "Pipelines as Code CI / sast-", status: "in_progress", conclusion: null}]' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; run gitops-gate-api
+expect "n/a negative: a running check of an n/a gate is not skipped" "$(bypass)" "sast (missing)"
 # negative: an image release has no n/a gate: a missing check is a bypass.
 scenario na-image-release ""; classified image-release '["values"]'; drop sast; run gitops-gate-api
 expect "n/a negative: an image release has no n/a gates: missing sast is a bypass" "$(bypass)" "sast (missing)"
