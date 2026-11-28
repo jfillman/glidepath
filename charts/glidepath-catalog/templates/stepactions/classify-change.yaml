@@ -190,25 +190,47 @@ spec:
         eval "${PROTECTION_LIB}"
         source "${PLATFORM_LIB}/github-app.sh"
         set +e
-        cicd=""
-        for repo_try in "${repo_owner}/${repo_name}" "${repo_owner}/${app}"; do
-          tok="$(github_app_installation_token "${repo_try%%/*}" "${repo_try##*/}" 2>/dev/null)" || continue
-          code="$(curl -sSL --max-time 20 -o "${work}/cicd.fetched" -w '%{http_code}' -H "Authorization: Bearer ${tok}" -H "Accept: application/vnd.github.raw" \
-            "https://api.github.com/repos/${repo_try}/contents/cicd.yaml" 2>/dev/null)" || continue
-          [[ "${code}" == 200 ]] && { cicd="$(cat "${work}/cicd.fetched")"; break; }
+        # What the reviewed change establishes, not what the default branch says: the PR's own head and its base. An environment is
+        # unprotected only when BOTH declare it production: false, so a PR that flips it to true (or edits its values while
+        # flipping) is protected. cicd.yaml lives in the gitops repository; only when it is CONFIRMED absent at both refs (404)
+        # is the app repository's default-branch copy used (a gitops PR cannot change that one). Any other answer (a 5xx, a
+        # token or transport failure, a file present at one ref only) leaves protection unknown: protected, itsm runs.
+        cicd_get() { # <owner/repo> <ref or ""> <outfile> -> the HTTP code (000 on any failure)
+          local t c
+          t="$(github_app_installation_token "${1%%/*}" "${1##*/}" 2>/dev/null)" || { echo 000; return; }
+          c="$(curl -sSL --max-time 20 -o "$3" -w '%{http_code}' -H "Authorization: Bearer ${t}" -H "Accept: application/vnd.github.raw" \
+            "https://api.github.com/repos/$1/contents/cicd.yaml${2:+?ref=$2}" 2>/dev/null)" || c=000
+          echo "${c}"
+        }
+        gtok="$(github_app_installation_token "${repo_owner}" "${repo_name}" 2>/dev/null)" || { echo "classify: no token to read the PR's base: every environment counts as protected" >&2; exit 0; }
+        base_sha="$(curl -sS --max-time 20 -H "Authorization: Bearer ${gtok}" -H "Accept: application/vnd.github+json" \
+          "https://api.github.com/repos/${repo_owner}/${repo_name}/pulls/${PR_NUMBER}" 2>/dev/null | jq -r '.base.sha // empty' 2>/dev/null)"
+        [[ "${base_sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "classify: the PR's base commit could not be read: every environment counts as protected" >&2; exit 0; }
+        hcode="$(cicd_get "${repo_owner}/${repo_name}" "${REVISION}" "${work}/cicd.head")"
+        bcode="$(cicd_get "${repo_owner}/${repo_name}" "${base_sha}" "${work}/cicd.base")"
+        srcs=()
+        if [[ "${hcode}" == 200 && "${bcode}" == 200 ]]; then
+          srcs=("${work}/cicd.head" "${work}/cicd.base")
+        elif [[ "${hcode}" == 404 && "${bcode}" == 404 ]]; then
+          [[ "$(cicd_get "${repo_owner}/${app}" "" "${work}/cicd.app")" == 200 ]] && srcs=("${work}/cicd.app")
+        fi
+        [[ "${#srcs[@]}" -gt 0 ]] || { echo "classify: cicd.yaml is not readable as the PR changes it (head ${hcode}, base ${bcode}): every environment counts as protected" >&2; exit 0; }
+        envs_files=()
+        for f in "${srcs[@]}"; do
+          yq -o json '.deploy.environments // []' "${f}" > "${f}.json" 2>/dev/null || { echo "classify: a cicd.yaml cannot be parsed: every environment counts as protected" >&2; exit 0; }
+          envs_files+=("${f}.json")
         done
-        [[ -n "${cicd}" ]] || { echo "classify: no readable cicd.yaml: every environment counts as protected" >&2; exit 0; }
-        envs_json="$(printf '%s' "${cicd}" | yq -o json '.deploy.environments // []' 2>/dev/null)" || exit 0
+        decl_false() { # <envs json file> <env> -> 0 only when protection.sh reads production: false and the value is exactly false
+          local ej; ej="$(cat "$1")"
+          [[ "$(protection_declared "${ej}" "$2")" == false ]] \
+            && jq -e --arg e "$2" '[(if type == "array" then .[] else empty end) | select(type == "object" and .name == $e) | .production][0] | . == false or . == "false"' <<<"${ej}" >/dev/null 2>&1
+        }
         jq -r '.envs[] | .cluster + "/" + .env + " " + .env' "${out}" | while read -r key name; do
           if [[ "${name}" == "*" ]]; then echo "${key} true"; continue; fi
-          # unprotected only when protection.sh reads the declaration as false AND the value is exactly false (a value it does not
-          # understand, which protection_declared also reads as "false", counts as protected here)
-          if [[ "$(protection_declared "${envs_json}" "${name}")" == false ]] \
-             && jq -e --arg e "${name}" '[(if type == "array" then .[] else empty end) | select(type == "object" and .name == $e) | .production][0] | . == false or . == "false"' <<<"${envs_json}" >/dev/null 2>&1; then
-            echo "${key} false"
-          else
-            echo "${key} true"
-          fi
+          # unprotected only when every source (head and base) declares it production: false, exactly
+          all_false=true
+          for ef in "${envs_files[@]}"; do decl_false "${ef}" "${name}" || all_false=false; done
+          if [[ "${all_false}" == true ]]; then echo "${key} false"; else echo "${key} true"; fi
         done | jq -R -s -c 'split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: (.[1] == "true")}) | from_entries'
       ) 2>&1
     }

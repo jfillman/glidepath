@@ -131,8 +131,13 @@ done
 echo "${url}" >> "$FX/calls"
 case "${url}" in
   */commits/*/pulls) echo '[{"number": 7}]'; exit 0 ;;
-  */contents/cicd.yaml)   # CG-6: the app's cicd.yaml (protection.sh's declaration): $CICD with $CICD_CODE (default 404)
+  */pulls/7) printf '%s' '{"base": {"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}'; exit 0 ;;
+  */gitops-shop/contents/cicd.yaml?ref=bbbb*)   # CG-6: the gitops repo's cicd.yaml at the PR's BASE: $CICD_BASE / $CICD_BASE_CODE (default: the head's)
+    printf '%s' "${CICD_BASE-${CICD:-}}" > "${out}"; printf '%s' "${CICD_BASE_CODE:-${CICD_CODE:-404}}"; exit 0 ;;
+  */gitops-shop/contents/cicd.yaml*)   # ... at the PR's HEAD: $CICD with $CICD_CODE (default 404)
     printf '%s' "${CICD:-}" > "${out}"; printf '%s' "${CICD_CODE:-404}"; exit 0 ;;
+  */acme/shop/contents/cicd.yaml*)   # the app repository's default branch: $CICD_APP / $CICD_APP_CODE (default 404)
+    printf '%s' "${CICD_APP:-}" > "${out}"; printf '%s' "${CICD_APP_CODE:-404}"; exit 0 ;;
 esac
 [[ "${API_CODE}" == 000 ]] && exit 7
 printf '%s' "${API_BODY}" > "${out}"
@@ -222,6 +227,20 @@ expect "itsm: an image release runs whatever cicd.yaml says" "$(prot itsm "$IR" 
 expect "itsm: a rollback runs whatever cicd.yaml says" "$(prot itsm "$RB" "$CICD_DEV")" "run"
 expect "itsm: a config change that needs a render check is judged an image release (runs)" "$(prot itsm "$CFGR" "$CICD_DEV")" "run"
 expect "itsm: a no-op is n/a by kind" "$(prot itsm "$NOOP" "$CICD_PROD")" "n/a"
+# What the PR establishes, not the default branch: head AND base must both say production: false
+expect "itsm: a PR that flips production false -> true (head true, base false) is protected (runs)" "$(CICD="$CICD_PROD" CICD_BASE="$CICD_DEV" prot itsm "$CFGV" "$CICD_PROD")" "run"
+expect "itsm: head false but base true is protected (runs)" "$(CICD_BASE="$CICD_PROD" prot itsm "$CFGV" "$CICD_DEV")" "run"
+expect "itsm: head and base both false is n/a" "$(CICD_BASE="$CICD_DEV" prot itsm "$CFGV" "$CICD_DEV")" "n/a"
+expect "itsm: cicd.yaml new in the PR (absent at base) is unknown: protected (runs)" "$(CICD_BASE_CODE=404 prot itsm "$CFGV" "$CICD_DEV")" "run"
+expect "itsm: cicd.yaml deleted by the PR (absent at head) is unknown: protected (runs)" "$(CICD_CODE=404 CICD_BASE="$CICD_DEV" CICD_BASE_CODE=200 prot itsm "$CFGV" "" 404)" "run"
+expect "itsm: the base cannot be read (500): protected (runs)" "$(CICD_BASE_CODE=500 prot itsm "$CFGV" "$CICD_DEV")" "run"
+# the source repository is the fallback only for a CONFIRMED absence in the gitops repository
+expect "itsm: absent in the gitops repo (404 at both refs), the app repo says false: n/a" "$(CICD_APP="$CICD_DEV" CICD_APP_CODE=200 prot itsm "$CFGV" "" 404)" "n/a"
+expect "itsm: absent in the gitops repo, the app repo says true: runs" "$(CICD_APP="$CICD_PROD" CICD_APP_CODE=200 prot itsm "$CFGV" "" 404)" "run"
+expect "itsm: the gitops read fails (500) while the app repo says false: protected (runs)" "$(CICD_APP="$CICD_DEV" CICD_APP_CODE=200 prot itsm "$CFGV" "" 500)" "run"
+expect "itsm: the gitops read fails on transport (000) while the app repo says false: protected (runs)" "$(CICD_APP="$CICD_DEV" CICD_APP_CODE=200 prot itsm "$CFGV" "" 000)" "run"
+expect "itsm: 404 at head but 500 at base, the app repo says false: protected (runs)" "$(CICD_APP="$CICD_DEV" CICD_APP_CODE=200 CICD_BASE_CODE=500 prot itsm "$CFGV" "" 404)" "run"
+expect "itsm: 404 at head but base present: protected (runs), the app repo is not asked" "$(CICD_APP="$CICD_DEV" CICD_APP_CODE=200 CICD_BASE="$CICD_DEV" CICD_BASE_CODE=200 prot itsm "$CFGV" "" 404)" "run"
 expect "itsm: with a Clearance on the cluster nothing is known before it answers: protected (runs)" "$(CLEARANCE_URL=http://clearance.example prot itsm "$CFGV" "$CICD_DEV")" "run"
 expect "itsm: the fallback (glidepath-api down) runs" "$(CICD="$CICD_DEV" CICD_CODE=200 classify itsm 000 '' | cut -d' ' -f2)" "run"
 expect "the other gates do not read cicd.yaml: sast is n/a by kind" "$(prot sast "$CFGV" "$CICD_DEV")" "n/a"
