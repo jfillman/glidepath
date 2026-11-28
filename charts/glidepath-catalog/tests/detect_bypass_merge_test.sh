@@ -26,13 +26,24 @@ render step-clearance.sh --set agentGates.clearanceUrl=http://clearance.example 
 # clearanceChecks without a clearanceUrl is the fallback: no Clearance on the cluster, agent-gates- stays.
 render step-nourl.sh --set agentGates.clearanceChecks=true
 
+# CG-4: the env that carries the matrix, its jq and glidepath-api's URL (not script text), one file each.
+helm template t charts/glidepath-catalog -f charts/glidepath-catalog/tests/values.example.yaml --show-only templates/tasks/detect-bypass-merge.yaml > "$work/task.yaml" || exit 1
+for n in GUARDRAIL_MATRIX APPLICABILITY_JQ CLASSIFICATION_API_URL; do
+  yq -r ".spec.steps[] | select(.name == \"check\") | .env[] | select(.name == \"$n\") | .value" "$work/task.yaml" > "$work/env-$n"
+  [[ -s "$work/env-$n" ]] || { echo "FAIL: the check step has no $n"; exit 1; }
+done
+echo na-tok > "$work/na-token"
+
 mkdir -p "$work/bin" "$work/lib"
 echo 'github_app_installation_token() { echo gh-token; }' > "$work/lib/github-app.sh"
 cat > "$work/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-url=""
-for a in "$@"; do [[ "$a" == http* ]] && url="$a"; done
+url="" out="" prev=""
+for a in "$@"; do [[ "$a" == http* ]] && url="$a"; [[ "$prev" == -o ]] && out="$a"; prev="$a"; done
 case "$url" in
+  */classification*)   # glidepath-api's stored classification of the merged head (cls.json): the body to -o, the code to stdout
+    [[ ! -f "$FX/cls-down" ]] || exit 7
+    if [[ -f "$FX/cls.json" ]]; then cat "$FX/cls.json" > "$out"; printf 200; else echo '{}' > "$out"; printf 404; fi ;;
   */pulls/9) cat "$FX/pr.json" ;;
   */check-runs*) cat "$FX/checks.json" ;;
   *) echo "unexpected $url" >&2; exit 22 ;;
@@ -52,6 +63,8 @@ scenario() { # <name> <red gate,...>: a merged PR whose head has every registry 
 }
 run() { # <repo> [step]
   ( cd "$FX" && PATH="$work/bin:$PATH" PLATFORM_LIB="$work/lib" GITHUB_TOKEN_BROKER_URL=x \
+      GUARDRAIL_MATRIX="$(cat "$work/env-GUARDRAIL_MATRIX")" APPLICABILITY_JQ="$(cat "$work/env-APPLICABILITY_JQ")" \
+      CLASSIFICATION_API_URL="$(cat "$work/env-CLASSIFICATION_API_URL")" NA_TOKEN_PATH="$work/na-token" \
       REPO_URL="https://github.com/jfillman/$1" PR_NUMBER=9 MERGED=true bash "$work/${2:-step.sh}" ) > "$FX/out" 2>&1
   echo $? > "$FX/rc"
 }
@@ -134,5 +147,53 @@ expect "clearance: agent-scope advisory per cluster, red: no bypass" "$(bypass)"
 # the fallback: no clearanceUrl keeps Glidepath's agent-gates- check, and never reads Clearance's names
 scenario fallback agent-gates; run gitops-gate-api step-nourl.sh
 expect "no Clearance: agent-gates- red is a bypass" "$(bypass)" "agent-gates (failure)"
+
+# ---- CG-4: n/a (change-aware release gates, spec section 6.3). A gate that does not apply to the merged head's change kind is
+# skipped and listed as n/a; a MISSING check for a gate that applies is still a bypass; with no answer from glidepath-api nothing is
+# n/a (fail closed: every required gate counts).
+classified() { # kind fileClasses-json [head]: glidepath-api's stored classification of the merged head
+  jq -n --arg k "$1" --argjson fc "$2" --arg sha "${3:-$SHA}" '{head: $sha, kind: $k, renderCheck: "none", envs: [{cluster: "hangar-prod", env: "prod", kind: $k, fileClasses: $fc}]}' > "$FX/cls.json"
+}
+drop() { local r="[]"; for g in "$@"; do r="$(jq -c --arg g "$g" '. + ["Pipelines as Code CI / " + $g + "-"]' <<<"$r")"; done
+  jq --argjson r "$r" '.check_runs |= map(select(.name as $n | $r | index($n) | not))' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; }
+NA_CONFIG="sast, image-scan, sbom, values"  # qa and api-compat are advisory by registry: not in the required set
+# a merged hand config change: the content gates and values never ran (no check), and nothing was bypassed.
+scenario na-config ""; classified config '["manifest"]'; drop sast image-scan sbom values qa api-compat; run gitops-gate-api
+expect "n/a: a config change with its n/a checks absent is no bypass" "$(bypass)" ""
+expect "n/a: exit 0 and a normal merge" "$(cat "$FX/rc")/$(grep -c 'normal merge, no bypass detected' "$FX/out")" 0/1
+expect "n/a: the n/a gates are listed, not passed" "$(grep -o 'n/a for this config change[^:]*: .*' "$FX/out" | sed 's/.*: //')" "$NA_CONFIG"
+# the n/a gates' checks are green when the PaC runs posted them (the not-applicable task): still n/a, still no bypass
+scenario na-config-green ""; classified config '["manifest"]'; run gitops-gate-api
+expect "n/a: green checks of n/a gates are no bypass and still listed n/a" "$(bypass)/$(grep -c "$NA_CONFIG" "$FX/out")" "/1"
+# negative: a gate that applies to a config change (provenance) has no check: still a bypass, and the n/a ones stay skipped.
+scenario na-applies-missing ""; classified config '["manifest"]'; drop sast image-scan sbom values qa api-compat provenance; run gitops-gate-api
+expect "n/a negative: a MISSING check for a gate that applies is still a bypass" "$(bypass)" "provenance (missing)"
+# negative: the same for a gate that applies and failed.
+scenario na-applies-red policy-validation; classified config '["manifest"]'; drop sast image-scan sbom values qa api-compat; run gitops-gate-api
+expect "n/a negative: a red gate that applies is still a bypass" "$(bypass)" "policy-validation (failure)"
+# negative: an n/a gate whose check is red is still red.
+scenario na-red sast; classified config '["manifest"]'; run gitops-gate-api
+expect "n/a negative: a red check of an n/a gate is not hidden" "$(bypass)" "sast (failure)"
+# negative: an n/a gate whose check is still running (no conclusion yet) is not skipped.
+scenario na-running ""; classified config '["manifest"]'; drop sast image-scan sbom values qa api-compat
+jq '.check_runs += [{name: "Pipelines as Code CI / sast-", status: "in_progress", conclusion: null}]' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; run gitops-gate-api
+expect "n/a negative: a running check of an n/a gate is not skipped" "$(bypass)" "sast (missing)"
+# negative: an image release has no n/a gate: a missing check is a bypass.
+scenario na-image-release ""; classified image-release '["values"]'; drop sast; run gitops-gate-api
+expect "n/a negative: an image release has no n/a gates: missing sast is a bypass" "$(bypass)" "sast (missing)"
+# values is judged when a values file changed.
+scenario na-values ""; classified config '["values"]'; drop values; run gitops-gate-api
+expect "n/a negative: a config change touching a values file judges values: missing is a bypass" "$(bypass)" "values (missing)"
+# fail closed: no classification stored for the head (merged past the checks, nothing ever classified it), an unreachable API, a
+# classification of another head: nothing is n/a.
+scenario na-none ""; drop sast image-scan sbom values qa api-compat; run gitops-gate-api
+expect "n/a fail closed: no stored classification: every required gate counts" "$(bypass)" "sast (missing), image-scan (missing), sbom (missing), values (missing)"
+scenario na-down ""; classified config '["manifest"]'; touch "$FX/cls-down"; drop sast; run gitops-gate-api
+expect "n/a fail closed: glidepath-api unreachable: missing sast is a bypass" "$(bypass)" "sast (missing)"
+scenario na-other-head ""; classified config '["manifest"]' 2222222222222222222222222222222222222222; drop sast; run gitops-gate-api
+expect "n/a fail closed: another head's classification does not count" "$(bypass)" "sast (missing)"
+# a repository that is not gitops-<app>: nothing to ask, nothing n/a
+scenario na-not-gitops ""; classified config '["manifest"]'; drop sast; run backstage
+expect "n/a: not a gitops repository: missing sast is a bypass" "$(bypass)" "sast (missing)"
 
 [[ "${fail}" == 0 ]] && echo "PASS detect_bypass_merge_test" || exit 1

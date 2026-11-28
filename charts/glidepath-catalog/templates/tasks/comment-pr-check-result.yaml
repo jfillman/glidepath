@@ -215,6 +215,8 @@ spec:
         classification_source="$(run_result classification-source)"
         classification_reason="$(run_result classification-reason)"
         not_applicable=false
+        # CG-4: what this run's classify step claimed, for the promotion-ready step, which checks an n/a claim before it is recorded.
+        [[ -d "${gate_work}" ]] && printf '%s|%s|%s' "${classification_source}" "${change_kind}" "${applicability}" > "${gate_work}/claim"
         # ADR-0021 phase 4: on an eligible rollback the content gates run their check as
         # <task>-advisory with onError: continue. The PipelineRun then succeeds, but
         # $(tasks.status) still reads "Failed" (Tekton 1.x counts an ignored failure as a
@@ -546,11 +548,16 @@ spec:
 {{- if eq (include "glidepath-catalog.gateLedgerWriter" .) "api" }}
         - { name: GLIDEPATH_API_URL, value: {{ .Values.promotion.gateLedger.apiUrl | quote }} }
 {{- end }}
+        # CG-4: what the PR head's change kind makes of each gate (glidepath-catalog.naLookup), asked of glidepath-api as this
+        # task's own account, the way the classify step asked.
+        - { name: NA_TOKEN_PATH, value: /var/run/secrets/kubernetes.io/serviceaccount/token }
+        {{- include "glidepath-catalog.naEnv" . | nindent 8 }}
       script: |
         #!/usr/bin/env bash
         set -uo pipefail
         source "${PLATFORM_LIB}/github-app.sh"
         {{- include "glidepath-catalog.advisoryGatesByApp" . | nindent 8 }}
+        {{- include "glidepath-catalog.naLookup" . | nindent 8 }}
         W="${GATE_WORK:-/workspace/gate}"
         verdict="$(cat "${W}/verdict" 2>/dev/null || true)"
         pr_number="$(cat "${W}/pr" 2>/dev/null || true)"
@@ -587,16 +594,38 @@ spec:
         pr="$(gh_ "https://api.github.com/repos/${owner}/${repo}/pulls/${pr_number}")" || exit 0
         head_sha="$(jq -r .head.sha <<<"${pr}")"
         [[ "$(jq -r '.state + " " + (.merged | tostring)' <<<"${pr}")" == "open false" ]] || { echo "#${pr_number} is not open"; exit 0; }
-        [[ "$(jq -r .head.ref <<<"${pr}")" == release-* ]] || { echo "#${pr_number} is not a release PR"; exit 0; }
         # A newer commit's gates decide; this run verified an older one.
         [[ -z "${REVISION}" || "${REVISION}" == "${head_sha}" ]] || { echo "${GATE_NAME} ran on ${REVISION:0:7}, the PR is at ${head_sha:0:7}"; exit 0; }
-        # Only a Flight environment's release file is promoted (a cloud pin PR keeps its own copy at deploy).
-        # The file list is fetched on its own. This step runs without -e and never fails the gate, so a failed read is handled here: no
-        # promotion is asked and the log says the read failed (it must not read as "no release file"); `/retest <gate>-` asks again.
-        pr_files="$(gh_ "https://api.github.com/repos/${owner}/${repo}/pulls/${pr_number}/files?per_page=100")" \
-          || { echo "warn: could not read #${pr_number}'s files from GitHub: no promotion asked (\`/retest ${GATE_NAME}-\` asks again)" >&2; exit 0; }
-        jq -e '[.[].filename | select(test("^[^/]+/[^/]+/release\\.yaml$"))] | length > 0' >/dev/null <<<"${pr_files}" \
-          || { echo "#${pr_number} changes no <cluster>/<env>/release.yaml: nothing to promote"; exit 0; }
+        # CG-4 (change-aware release gates, spec section 6.2): what kind of change this is decides whether the PR promotes
+        # anything, not the name of its branch: a config change (or a no-op) promotes nothing, and a hand PR on any branch that
+        # changes an image is an image release. The kind is glidepath-api's stored classification of this head. When it did not
+        # answer, the old rule stands (fail closed): only a release-* branch can be a release PR.
+        na_lookup "${app}" "${pr_number}" "${head_sha}"
+        [[ "${NA_SOURCE}" == api ]] || echo "change kind: ${NA_NOTE}: judged as an image release, and only a release-* branch promotes (fail closed)"
+        skip=""
+        if [[ "${NA_SOURCE}" == api ]]; then
+          [[ "${NA_KIND}" == image-release || "${NA_KIND}" == rollback ]] || skip="#${pr_number} is a ${NA_RAW_KIND} change (judged ${NA_KIND}): it promotes nothing, so there is nothing to wait for or ask"
+        else
+          [[ "$(jq -r .head.ref <<<"${pr}")" == release-* ]] || skip="#${pr_number} is not a release PR"
+        fi
+{{- if ne (include "glidepath-catalog.gateLedgerWriter" .) "api" }}
+        # n/a is never taken from the run's word. This run's classify step claimed it (the claim file); it is recorded only when
+        # glidepath-api's stored classification and the matrix say the same (with writer api, glidepath-api's gate-verdict route
+        # makes the same check itself). Anything else is a failure: "classification mismatch".
+{{- end }}
+{{- if ne (include "glidepath-catalog.gateLedgerWriter" .) "api" }}
+        claim="$(cat "${W}/claim" 2>/dev/null || true)"
+        if [[ "${verdict}" == success && "${claim##*|}" == n/a ]]; then
+          IFS='|' read -r claim_source claim_kind _ <<<"${claim}"
+          if [[ "${NA_SOURCE}" == api && "${claim_source}" == api && "${claim_kind}" == "${NA_RAW_KIND}" && " ${NA_GATES} " == *" ${GATE_NAME} "* ]]; then
+            verdict=n/a
+            echo "${GATE_NAME} is n/a for this ${NA_RAW_KIND} change: the run, glidepath-api's classification and the matrix agree"
+          else
+            verdict=failure
+            echo "classification mismatch: this run says ${GATE_NAME} is n/a for a ${claim_kind:-?} change (source ${claim_source:-?}), glidepath-api says ${NA_RAW_KIND:-nothing stored} (n/a here: ${NA_GATES:-none}): recorded as a failure" >&2
+          fi
+        fi
+{{- end }}
 
 {{- if eq (include "glidepath-catalog.gateLedgerWriter" .) "api" }}
 
@@ -660,11 +689,21 @@ spec:
           sleep 1
         done
 {{- end }}
+        # Nothing below applies to a PR that promotes nothing: the verdict is recorded above (an n/a gate of a config change says
+        # n/a in the ledger), and the fan-in stops here.
+        [[ -z "${skip}" ]] || { echo "${skip}"; exit 0; }
+        # Only a Flight environment's release file is promoted (a cloud pin PR keeps its own copy at deploy).
+        # The file list is fetched on its own. This step runs without -e and never fails the gate, so a failed read is handled here: no
+        # promotion is asked and the log says the read failed (it must not read as "no release file"); `/retest <gate>-` asks again.
+        pr_files="$(gh_ "https://api.github.com/repos/${owner}/${repo}/pulls/${pr_number}/files?per_page=100")" \
+          || { echo "warn: could not read #${pr_number}'s files from GitHub: no promotion asked (\`/retest ${GATE_NAME}-\` asks again)" >&2; exit 0; }
+        jq -e '[.[].filename | select(test("^[^/]+/[^/]+/release\\.yaml$"))] | length > 0' >/dev/null <<<"${pr_files}" \
+          || { echo "#${pr_number} changes no <cluster>/<env>/release.yaml: nothing to promote"; exit 0; }
         # A gate advisory for this app (releaseGuardrailOverridesByApp) keeps its red check, but finishing last it must
         # still ask, or a release whose advisory gate happened to finish after the required ones would never promote.
         advisory="$(advisory_gates_for_app "${app}")"
         [[ -z "${advisory}" ]] || echo "advisory for ${app} (catalog releaseGuardrailOverridesByApp), not waited for: ${advisory}"
-        [[ "${verdict}" == success ]] || gate_advisory_for_app "${app}" "${GATE_NAME}" \
+        [[ "${verdict}" == success || "${verdict}" == n/a ]] || gate_advisory_for_app "${app}" "${GATE_NAME}" \
           || { echo "${GATE_NAME} is not green: no promotion"; exit 0; }
 
         checks="$(gh_ "https://api.github.com/repos/${owner}/${repo}/commits/${head_sha}/check-runs?per_page=100&filter=latest")" || exit 0
@@ -694,7 +733,8 @@ spec:
               esac
             done
           fi
-          [[ "${c}" == success ]] || waiting="${waiting}${waiting:+, }${gate} (${c})"
+          # n/a is satisfied: the gate had nothing to judge in this change (CG-4), as a green check says.
+          [[ "${c}" == success || "${c}" == n/a ]] || waiting="${waiting}${waiting:+, }${gate} (${c})"
         done
         [[ -z "${waiting}" ]] || { echo "not every required gate is green on ${head_sha:0:7} yet: ${waiting}"; exit 0; }
         case "$(newest image-promotion)" in

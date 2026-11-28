@@ -52,7 +52,12 @@ same as its siblings). On a confirmed outcome, it:
    "checked by name" approach `detect-bypass-merge.yaml` already uses, off the same
    single source of truth (add/remove a gate there, this Task needs no change).
 4. Computes `bypass`: true iff the PR merged while any gate's check wasn't `success` -
-   identical definition to `detect-bypass-merge.yaml`'s own break-glass detection.
+   identical definition to `detect-bypass-merge.yaml`'s own break-glass detection. Since the
+   change-aware gates (CG-4) a gate that did not apply to the head's change kind is recorded as
+   `gate_<name>: n/a` (its check was green, or never posted) and never sets `bypass`; a missing
+   check for a gate that applies still does. The record also carries `changeKind`, glidepath-api's
+   stored classification of the head (empty when it did not answer, and then nothing is n/a). See
+   [release-guardrails.md](release-guardrails.md#change-kinds-cg-2-2026-11-23-the-gates-read-it-since-cg-3).
 5. Emits one OTLP log record: a JSON object (app/env/cluster/status, git url/revision,
    chain-id, every timestamp, PR url/number/title, merged-by, approvers, one flat
    `gate_<name>` key per entry in `.Values.releaseGuardrails` - e.g. `gate_sast`,

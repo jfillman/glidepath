@@ -253,6 +253,16 @@ func main() {
 		Base: env("RESULTS_URL", "http://tekton-results-relay.platform-system.svc.cluster.local:8080"),
 		HTTP: tracing.Client(&http.Client{Timeout: 30 * time.Second}),
 	}
+	// POST and GET /v1/apps/{app}/pulls/{n}/classification: a gitops pull request head's change kind, read from its diff with the
+	// broker's read-only token, stored write-once in the app's namespace (change-kind-pr-<n>) as this account. The gate-verdict
+	// route reads the same store to check a run's n/a claim.
+	changeKind := &changekind.Service{
+		Owner:   githubOwner,
+		GitHub:  func(app string) changekind.Reader { return broker.Session(app) },
+		Records: releases.Reader{CS: cs},
+		Store:   changekind.KubeStore{CS: cs},
+		Now:     time.Now,
+	}
 	s := &server.Server{
 		Auth:     &auth.Auth{Reviewer: auth.NewKubeReviewer(cs), Delegates: delegates, OIDC: people},
 		Apps:     &apps.Resolver{CS: cs, TTL: 5 * time.Minute},
@@ -331,17 +341,14 @@ func main() {
 		},
 		// POST and GET /v1/apps/{app}/pulls/{n}/classification: a gitops pull request head's change kind, read from its diff with the
 		// broker's read-only token, stored write-once in the app's namespace (change-kind-pr-<n>) as this account.
-		ChangeKind: &changekind.Service{
-			Owner:   githubOwner,
-			GitHub:  func(app string) changekind.Reader { return broker.Session(app) },
-			Records: releases.Reader{CS: cs},
-			Store:   changekind.KubeStore{CS: cs},
-			Now:     time.Now,
-		},
+		ChangeKind: changeKind,
 		// POST /v1/apps/{app}/pipelineruns/{name}/gate-verdict: the gate ledger, written as this account (pipeline trust T4, W-8).
 		GateVerdict: &gateverdict.Service{
 			Store:           gateverdict.KubeStore{Dyn: dyn, CS: cs},
 			ServiceAccounts: splitList(env("GATE_VERDICT_SERVICE_ACCOUNTS", "pipeline-runner")),
+			// A run's n/a claim is checked against this API's own stored classification and the release-guardrails matrix (CG-4).
+			Classifications: changeKind,
+			Matrix:          gateverdict.KubeStore{Dyn: dyn, CS: cs},
 			Now:             time.Now,
 		},
 		Events: store,

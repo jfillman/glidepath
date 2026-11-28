@@ -49,6 +49,15 @@ spec:
               path: token
               audience: glidepath-promoter
               expirationSeconds: 3600
+    # CG-4: this account's own token (the API server's audience), to ask glidepath-api for the PR head's stored classification so that
+    # PROM-03 can say n/a for a gate that did not apply (docs/admin/registries.md). Without the grant to read classifications
+    # (docs/admin/release-guardrails.md "Change kinds") glidepath-api refuses, and every gate reads as its check run says.
+    - name: classification-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: token
+              expirationSeconds: 600
     - name: flight-read
       secret:
         secretName: flight-registry-read
@@ -74,7 +83,10 @@ spec:
       volumeMounts:
         - { name: promote-work, mountPath: /workspace/promote }
         - { name: promoter-token, mountPath: /var/run/secrets/promoter, readOnly: true }
+        - { name: classification-token, mountPath: /var/run/secrets/classification, readOnly: true }
       env:
+        - { name: NA_TOKEN_PATH, value: /var/run/secrets/classification/token }
+        {{- include "glidepath-catalog.naEnv" . | nindent 8 }}
         - name: GROUND_HOST
           value: {{ .Values.registries.ground.host | quote }}
         {{- with .Values.registries.ground.namespace }}
@@ -95,6 +107,7 @@ spec:
         refuse() { printf '%s' "$1" > "${W}/reason"; echo "error: $1" >&2; exit 1; }
         {{- include "glidepath-catalog.promoterGitHub" . | nindent 8 }}
         {{- include "glidepath-catalog.advisoryGatesByApp" . | nindent 8 }}
+        {{- include "glidepath-catalog.naLookup" . | nindent 8 }}
 
         [[ "${REPO_URL}" =~ ^https://github\.com/([A-Za-z0-9-]+)/(gitops-([a-z0-9][a-z0-9-]*))(\.git)?/?$ ]] \
           || refuse "${REPO_URL} is not a gitops-<app> repository"
@@ -144,6 +157,12 @@ spec:
         # "<PaC application name> / <gate>-", under the current name or an earlier one (catalog pipelinesAsCode).
         pac_apps={{ include "glidepath-catalog.pacAppNames" . | squote }}
         ext_checks={{ include "glidepath-catalog.externalChecks" . | squote }}
+        # CG-4 (spec section 6.3): a gate that does not apply to this head's change kind has a green check that judged nothing. It
+        # is logged and snapshotted into the promotion attestation as n/a, never as a pass. The kind is glidepath-api's stored
+        # classification; with no answer nothing is n/a and every gate reads as its check run says (fail closed).
+        na_lookup "${app}" "${PR_NUMBER}" "${head_sha}"
+        if [[ "${NA_SOURCE}" == api ]]; then echo "change kind: ${NA_RAW_KIND} (judged ${NA_KIND}); n/a for it: ${NA_GATES:-none}"
+        else echo "change kind: ${NA_NOTE}: no gate is shown as n/a"; fi
         deadline=$(( SECONDS + ${GATE_WAIT_SECONDS:-300} ))
         while :; do
           checks="$(gh_ "https://api.github.com/repos/${owner}/${repo}/commits/${head_sha}/check-runs?per_page=100")" \
@@ -153,9 +172,11 @@ spec:
             gate_advisory_for_app "${app}" "${gate}" && continue
             c="$(jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g "${gate}" \
               '[.check_runs[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | {{ include "glidepath-catalog.neutralOkJq" . }}] | sort_by(.started_at) | last | if . == null then "missing" elif .status != "completed" then .status else .conclusion end' <<<"${checks}")"
+            # n/a: its check is green or was never posted, and there was nothing for it to judge. A red or running one is not n/a.
+            [[ "${c}" == success || "${c}" == missing ]] && [[ " ${NA_GATES} " == *" ${gate} "* ]] && c="n/a"
             gates="${gates}${gates:+,}${gate}=${c}"
             case "${c}" in
-              success) ;;
+              success|n/a) ;;
               queued|in_progress) pending="${pending}${pending:+, }${gate} (${c})" ;;
               *) red="${red}${red:+, }${gate} (${c})" ;;
             esac

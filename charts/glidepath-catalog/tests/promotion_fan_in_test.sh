@@ -39,7 +39,13 @@ cp "$work/task.yaml" "$work/task-api.yaml"
 helm template t charts/glidepath-catalog -f charts/glidepath-catalog/tests/values.example.yaml \
   --show-only templates/tasks/comment-pr-check-result.yaml | yq -e '.spec.steps[] | select(.name == "promotion-ready")' >/dev/null 2>&1 \
   && { echo "FAIL: promotion-ready renders with promotion off"; fail=1; }
+# CG-4: the env that carries the matrix, its jq and glidepath-api's URL (not script text), one file each.
+for n in GUARDRAIL_MATRIX APPLICABILITY_JQ CLASSIFICATION_API_URL; do
+  yq -r ".spec.steps[] | select(.name == \"promotion-ready\") | .env[] | select(.name == \"$n\") | .value" "$work/task-direct.yaml" > "$work/env-$n"
+  [[ -s "$work/env-$n" ]] || { echo "FAIL: the promotion-ready step has no $n"; exit 1; }
+done
 echo t > "$work/broker-token"
+echo na-tok > "$work/na-token"
 echo gv-tok > "$work/gv-token"
 
 mkdir -p "$work/bin" "$work/lib"
@@ -66,6 +72,13 @@ case "$method $url" in
     [[ ! -f "$FX/gv-down" ]] || exit 7
     cat "$FX/gv.json" > "${out:-/dev/stdout}" 2>/dev/null || echo '{}' > "${out:-/dev/stdout}"
     [[ -z "$fmt" ]] || printf '%s' "$(cat "$FX/gv-code" 2>/dev/null || echo 200)"
+    exit 0 ;;
+  "GET http://glidepath-api"*/classification*)
+    # CG-4: glidepath-api's stored classification of the PR head (cls.json, HTTP cls-code, default 200 when it exists, else 404).
+    printf '%s %s\n' "$url" "$auth" >> "$FX/cls-calls"
+    [[ ! -f "$FX/cls-down" ]] || exit 7
+    if [[ -f "$FX/cls.json" ]]; then cat "$FX/cls.json" > "${out:-/dev/stdout}"; [[ -z "$fmt" ]] || printf '200'
+    else echo '{}' > "${out:-/dev/stdout}"; [[ -z "$fmt" ]] || printf '404'; fi
     exit 0 ;;
   "POST http://el-cdevents-broker"*) printf '%s\n' "$data" >> "$FX/events"; exit 0 ;;
   "GET "*/pulls/53/files*) [[ ! -f "$FX/files-fail" ]] || exit 22; cat "$FX/files.json" ;;
@@ -124,6 +137,8 @@ run() {
   ( cd "$FX" && PATH="$work/bin:$PATH" PLATFORM_LIB="$work/lib" GATE_WORK="$FX/gate" GITHUB_TOKEN_BROKER_URL=x \
       CDEVENTS_BROKER_URL=http://el-cdevents-broker.platform-system.svc.cluster.local:8080 \
       GLIDEPATH_API_URL=http://glidepath-api.platform-system.svc.cluster.local:8080 \
+      GUARDRAIL_MATRIX="$(cat "$work/env-GUARDRAIL_MATRIX")" APPLICABILITY_JQ="$(cat "$work/env-APPLICABILITY_JQ")" \
+      CLASSIFICATION_API_URL="$(cat "$work/env-CLASSIFICATION_API_URL")" NA_TOKEN_PATH="$work/na-token" \
       REPO_URL="https://github.com/jfillman/gitops-${APP:-gate-api}" REVISION="${REV-$SHA}" GATE_NAME="$GATE" \
       PIPELINE_RUN_NAME="$GATE-x1" NAMESPACE="app-${APP:-gate-api}-cicd" bash "$work/${STEP:-step.sh}" ) > "$FX/out" 2>&1
   echo $? > "$FX/rc"
@@ -271,6 +286,69 @@ scenario no-release-file; echo '[{"filename":"hangar-prod/prod/values.yaml"}]' >
 expect "no-release-file: no event" "$(events)" 0
 expect "no-release-file: exit 0" "$(cat "$FX/rc")" 0
 
+# ---- CG-4: n/a (change-aware release gates, spec section 6.2). The run's classify step claims a gate does not apply (the claim file);
+# the direct writer records n/a only when glidepath-api's stored classification (GET) and the matrix say the same, and a claim that
+# does not hold is recorded as a failure. n/a counts as satisfied in the fan-in. What kind the PR is, not its branch name, decides
+# whether it promotes anything; with no answer from glidepath-api the old rule stands: only a release-* branch.
+classified() { # kind fileClasses-json [renderCheck]: glidepath-api's stored classification of the head
+  jq -n --arg k "$1" --argjson fc "$2" --arg rc "${3:-none}" --arg sha "$SHA" \
+    '{head: $sha, kind: $k, renderCheck: $rc, envs: [{cluster: "hangar-prod", env: "prod", kind: $k, fileClasses: $fc}]}' > "$FX/cls.json"
+}
+claims() { printf '%s' "$1" > "$FX/gate/claim"; }   # <source>|<kind>|<applicability>, as the comment step writes it
+ledger_verdict() { jq -r --arg k "gate.${SHA:0:12}.${GATE}" '.data[$k] // "none"' "$FX/patches" 2>/dev/null || echo none; }
+# a hand config change on a branch that is not release-*: this gate (sbom) is n/a, recorded n/a, nothing is promoted or asked.
+scenario na-config; jq '.head.ref = "fix-replicas"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified config '["manifest"]'; claims 'api|config|n/a'; run
+expect "na-config: ledger says n/a (never success)" "$(ledger_verdict)" "n/a"
+expect "na-config: asked glidepath-api with the task's own token" "$(grep -c 'na-tok' "$FX/cls-calls")" 1
+expect "na-config: it promotes nothing: no event, exit 0" "$(events)/$(cat "$FX/rc")" 0/0
+expect "na-config: says what kind it is" "$(grep -c 'is a config change' "$FX/out")" 1
+# the same on a release-* branch, edited in release.yaml (a #96-style replicas change): still a config change, still promotes nothing.
+scenario na-config-release-branch; classified config '["manifest"]'; claims 'api|config|n/a'; run
+expect "na-config-release-branch: ledger n/a, no event" "$(ledger_verdict)/$(events)" "n/a/0"
+# negative: the run says n/a, glidepath-api's stored classification says an image release: a failure, never n/a, never a promotion.
+scenario na-mismatch; classified image-release '["values"]'; claims 'api|config|n/a'; run
+expect "na-mismatch: ledger says failure" "$(ledger_verdict)" failure
+expect "na-mismatch: says classification mismatch" "$(grep -c 'classification mismatch' "$FX/out")" 1
+expect "na-mismatch: no event" "$(events)" 0
+# negative: the run says n/a for a gate that applies to the kind (provenance on a config change): a failure.
+scenario na-applies; GATE=provenance; classified config '["manifest"]'; claims 'api|config|n/a'; run
+expect "na-applies: ledger says failure" "$(ledger_verdict)" failure
+# negative: the run named another kind than the one stored.
+scenario na-wrong-kind; classified config '["manifest"]'; claims 'api|no-op|n/a'; run
+expect "na-wrong-kind: ledger says failure" "$(ledger_verdict)" failure
+# fail closed: glidepath-api does not answer, so the claim cannot be checked: a failure, not n/a. (Unreachable, 404, a fallback claim.)
+scenario na-down; touch "$FX/cls-down"; claims 'api|config|n/a'; run
+expect "na-down: ledger says failure" "$(ledger_verdict)" failure
+scenario na-404; claims 'api|config|n/a'; run
+expect "na-404: ledger says failure" "$(ledger_verdict)" failure
+scenario na-fallback-claim; classified config '["manifest"]'; claims 'fallback|image-release|n/a'; run
+expect "na-fallback-claim: ledger says failure" "$(ledger_verdict)" failure
+# a gate that ran (applicability run) on an image release records success as before.
+scenario na-run; classified image-release '["values"]'; claims 'api|image-release|run'; run
+expect "na-run: success, one event" "$(ledger_verdict)/$(events)" "success/1"
+# narrowing: values on a config change that touches no values file is n/a; the same change touching a values file is judged.
+scenario na-values-narrowed values; classified config '["manifest"]'; claims 'api|config|n/a'; run
+expect "na-values-narrowed: n/a" "$(ledger_verdict)" "n/a"
+scenario na-values-judged values; classified config '["values"]'; claims 'api|config|n/a'; run
+expect "na-values-judged: a values file changed, so n/a is a mismatch" "$(ledger_verdict)" failure
+# fan-in: an n/a peer in the ledger is satisfied (its check is not waited for), and nothing else is: a failed peer still holds.
+scenario na-peer; classified image-release '["values"]'; claims 'api|image-release|run'
+jq '.items[1].data["gate.111111111111.values"] = "n/a"' "$FX/records.json" > "$FX/x" && mv "$FX/x" "$FX/records.json"
+jq '.check_runs |= map(if .name == "Pipelines as Code CI / values-" then .status = "in_progress" | .conclusion = null else . end)' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; run
+expect "na-peer: an n/a peer counts: one event" "$(events)" 1
+scenario na-peer-failed; classified image-release '["values"]'; claims 'api|image-release|run'
+jq '.items[1].data["gate.111111111111.values"] = "failure"' "$FX/records.json" > "$FX/x" && mv "$FX/x" "$FX/records.json"; run
+expect "na-peer-failed: no event" "$(events)" 0
+# the kind, not the branch: a hand image edit on a branch that is not release-* promotes (glidepath-api says image-release)...
+scenario kind-not-branch; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified image-release '["values"]'; claims 'api|image-release|run'; run
+expect "kind-not-branch: image-release on a non-release branch: one event" "$(events)" 1
+# ...a rollback does too, and with no answer from glidepath-api the old rule stands (a non-release branch promotes nothing).
+scenario kind-rollback; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified rollback '["values"]'; claims 'api|rollback|run'; run
+expect "kind-rollback: one event" "$(events)" 1
+scenario kind-unanswered; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; touch "$FX/cls-down"; run
+expect "kind-unanswered: a non-release branch promotes nothing" "$(events)" 0
+expect "kind-unanswered: says it judged an image release (fail closed)" "$(grep -c 'judged as an image release' "$FX/out")" 1
+
 # releaseGuardrailOverridesByApp: image-scan is red (the trixie base CVEs) on every scenario below.
 scan_red() { jq '.check_runs |= map(if .name == "Pipelines as Code CI / image-scan-" then .conclusion = "failure" else . end)' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; }
 # backstage, sbom last and green, image-scan red: image-scan is advisory for backstage, so it asks.
@@ -410,6 +488,16 @@ expect "api-superseded: no event, exit 0" "$(events)/$(cat "$FX/rc")" 0/0
 expect "api-superseded: says a later run decides" "$(grep -c 'that run decides' "$FX/out")" 1
 scenario api-no-record; gv no-record success; run
 expect "api-no-record: decides from the check runs: one event, exit 0" "$(events)/$(cat "$FX/rc")" 1/0
+
+# CG-4: glidepath-api records n/a (it checked the run's claim against its stored classification and the matrix itself): the step
+# takes its answer, never checks again, and an n/a gate is satisfied. A config change promotes nothing.
+scenario api-na; classified config '["manifest"]'; claims 'api|config|n/a'; gv recorded n/a '{"gate.111111111111.sbom":"n/a"}'; run
+expect "api-na: says n/a was recorded" "$(grep -c 'gate ledger: recorded gate.111111111111.sbom=n/a' "$FX/out")" 1
+expect "api-na: a config change promotes nothing" "$(events)/$(cat "$FX/rc")" 0/0
+scenario api-na-image; classified image-release '["values"]'; gv recorded n/a '{"gate.111111111111.sbom":"n/a"}'; run
+expect "api-na-image: n/a is green for the fan-in: one event" "$(events)" 1
+scenario api-na-mismatch; gv recorded failure '{"gate.111111111111.sbom":"failure"}'; claims 'api|config|n/a'; run
+expect "api-na-mismatch: glidepath-api's failure decides, no event" "$(events)" 0
 
 # unanswered: unreachable, 503 after the retries, an older API (404), a refusal (403). Decides from the check runs alone, and fails
 # visibly at the end.

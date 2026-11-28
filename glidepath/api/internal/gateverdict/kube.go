@@ -89,3 +89,12 @@ func (k KubeStore) PatchRecord(ctx context.Context, ns, name, rv string, data ma
 	}
 	return err
 }
+
+// Guardrails is the release-guardrails ConfigMap's matrix.json (every ServiceAccount may read it).
+func (k KubeStore) Guardrails(ctx context.Context) ([]byte, error) {
+	cm, err := k.CS.CoreV1().ConfigMaps(GuardrailsNamespace).Get(ctx, GuardrailsConfigMap, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return []byte(cm.Data[GuardrailsKey]), nil
+}

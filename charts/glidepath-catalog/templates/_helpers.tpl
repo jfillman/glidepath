@@ -354,6 +354,59 @@ def gate_plan($g; $c):
 {{- end -}}
 
 {{- /*
+glidepath-catalog.naEnv (CG-4): the env a reader of a PR head's change kind needs (docs/admin/release-guardrails.md "Change kinds",
+spec section 6.3), as step `env` entries: the release-guardrails matrix this catalog rendered, the jq definitions that evaluate it
+(glidepath-catalog.applicabilityJq), and glidepath-api's URL. As env vars, not script text: a Task's scripts share one argument
+that Linux caps (tests/task_script_size_test.py). Used with glidepath-catalog.naLookup.
+*/ -}}
+{{- define "glidepath-catalog.naEnv" -}}
+- name: GUARDRAIL_MATRIX
+  value: {{ include "glidepath-catalog.guardrailMatrix" . | quote }}
+- name: APPLICABILITY_JQ
+  value: {{ include "glidepath-catalog.applicabilityJq" . | quote }}
+- name: CLASSIFICATION_API_URL
+  value: {{ .Values.changeClassification.apiUrl | quote }}
+{{- end -}}
+
+{{- /*
+glidepath-catalog.naLookup (CG-4): the shell function every reader of the gates uses to learn what a PR head's change kind makes of
+each gate (spec section 6.3). na_lookup <app> <pr> <head> asks glidepath-api for the head's stored classification (GET: it never
+computes one here) and evaluates the matrix with the gate_plan the Pipelines used. It sets
+  NA_SOURCE    api, or fallback when glidepath-api did not answer a classification of exactly that head
+  NA_RAW_KIND  the classification's own kind ("" on fallback)
+  NA_KIND      the kind the gates judged (judged_kind: an unknown kind and a config change needing a render check are an image
+               release); image-release on fallback
+  NA_GATES     the gates that are n/a for it, space separated ("" on fallback); gates another App reports are never n/a here
+  NA_NOTE      why it fell back
+Fail closed: with no answer nothing is n/a and the kind is image-release, the behaviour before change kinds. Needs
+glidepath-catalog.naEnv's variables and NA_TOKEN_PATH (a ServiceAccount token glidepath-api accepts).
+*/ -}}
+{{- define "glidepath-catalog.naLookup" -}}
+na_lookup() {
+  NA_SOURCE=fallback; NA_RAW_KIND=""; NA_KIND=image-release; NA_GATES=""; NA_NOTE=""
+  local out code plan
+  [[ -r "${NA_TOKEN_PATH:-}" && -n "${CLASSIFICATION_API_URL:-}" ]] || { NA_NOTE="no token or URL to ask glidepath-api with"; return 0; }
+  out="$(mktemp)"
+  code="$(curl --silent --max-time 20 --retry 2 --retry-connrefused -o "${out}" -w '%{http_code}' \
+    -H "Authorization: Bearer $(cat "${NA_TOKEN_PATH}")" -H "Accept: application/json" \
+    "${CLASSIFICATION_API_URL}/v1/apps/$1/pulls/$2/classification?head=$3")" || code=000
+  plan=""
+  if [[ "${code}" == 200 ]]; then
+    printf '%s\n' "${APPLICABILITY_JQ}" > "${out}.jq"
+    cat >> "${out}.jq" <<'JQ'
+select(.head == $h and (.kind | type) == "string") as $c
+| {raw: $c.kind, kind: judged_kind($c),
+   na: [$m.gates[] | select(.check == null and (gate_plan(.; $c).a == "n/a")) | .name]}
+JQ
+    plan="$(jq -c --argjson m "${GUARDRAIL_MATRIX}" --arg h "$3" -f "${out}.jq" < "${out}" 2>/dev/null)"
+  fi
+  rm -f "${out}" "${out}.jq"
+  if [[ -z "${plan}" ]]; then NA_NOTE="glidepath-api gave no classification of ${3:0:12} (HTTP ${code})"; return 0; fi
+  NA_SOURCE=api; NA_RAW_KIND="$(jq -r .raw <<<"${plan}")"; NA_KIND="$(jq -r .kind <<<"${plan}")"; NA_GATES="$(jq -r '.na | join(" ")' <<<"${plan}")"
+}
+{{- end -}}
+
+{{- /*
 glidepath-catalog.gatePlan (CG-3): which paths one gate's Pipeline needs, from its effective matrix row, as JSON
 { "run": bool, "advisory": bool, "na": bool, "required": bool }. run/advisory: some kind gives that value (the hard tasks, the
 -advisory copies); na: some kind is n/a or the entry narrows (the not-applicable task). A gate missing from this cluster's

@@ -81,11 +81,14 @@ spec:
           value: $(params.timeout-seconds)
         - name: SELF_GATE
           value: $(params.self-gate)
+        - { name: NA_TOKEN_PATH, value: /var/run/secrets/kubernetes.io/serviceaccount/token }
+        {{- include "glidepath-catalog.naEnv" . | nindent 8 }}
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
         source "${PLATFORM_LIB}/github-app.sh"
         {{- include "glidepath-catalog.advisoryGatesByApp" . | nindent 8 }}
+        {{- include "glidepath-catalog.naLookup" . | nindent 8 }}
 
         owner="$(echo "${REPO_URL}" | sed -E 's#https?://github\.com/([^/]+)/.*#\1#')"
         repo="$(echo "${REPO_URL}" | sed -E 's#https?://github\.com/[^/]+/([^/.]+).*#\1#')"
@@ -101,6 +104,18 @@ spec:
           [[ "${g}" == "${SELF_GATE}" ]] || gate_advisory_for_app "${repo#gitops-}" "${g}" || sibling_gates+=("${g}")
         done
 
+        # CG-4 (change-aware release gates, spec section 6.3): a sibling that does not apply to this head's change kind is n/a,
+        # which is satisfied: it is not waited for, and its check (green by construction) is not a pass this gate relies on. The kind
+        # is glidepath-api's stored classification of the head, asked for the PR of this commit. With no answer nothing is n/a and
+        # every sibling is waited for, as before change kinds (fail closed).
+        NA_GATES=""
+        if [[ "${repo}" == gitops-* ]]; then
+          pr_number="$(curl --silent --max-time 15 --retry 3 --retry-connrefused -H "Authorization: Bearer ${token}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${owner}/${repo}/commits/${REVISION}/pulls" | jq -r '.[0].number // empty' 2>/dev/null || true)"
+          if [[ "${pr_number}" =~ ^[0-9]+$ ]]; then na_lookup "${repo#gitops-}" "${pr_number}" "${REVISION}" || true; else NA_NOTE="no pull request found for ${REVISION:0:12}"; NA_SOURCE=fallback; fi
+          [[ "${NA_SOURCE}" == api ]] || echo "change kind: ${NA_NOTE}: every sibling is waited for"
+          [[ -z "${NA_GATES}" ]] || echo "n/a for this ${NA_RAW_KIND} change, satisfied: ${NA_GATES}"
+        fi
         echo "Waiting on sibling guardrail checks for ${REVISION}: ${sibling_gates[*]}"
         deadline=$(( $(date +%s) + TIMEOUT_SECONDS ))
 
@@ -132,6 +147,8 @@ spec:
             conclusion="$(jq -r '.conclusion // empty' <<<"${run_json}")"
 
             if [[ "${status}" != "completed" ]]; then
+              # An n/a sibling whose check was never posted (or has not finished) is satisfied; one that reports red is not.
+              [[ " ${NA_GATES} " == *" ${gate} "* && "${status}" == missing ]] && continue
               pending+=("${gate}")
               continue
             fi

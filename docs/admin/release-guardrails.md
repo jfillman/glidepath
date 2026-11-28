@@ -292,7 +292,26 @@ same frozen classification and the same matrix, so concurrent writers write the 
 current head and only while some gate is n/a or the comment already exists (an image release gets none). A head that
 glidepath-api did not answer for marks an existing comment "unavailable at <head>", so an earlier head's answer never
 stands for it. A gate that runs
-keeps its own comment. In the gate ledger an n/a run still records `success` until CG-4 adds `n/a`.
+keeps its own comment.
+
+**What the ledger and the readers show (CG-4).** The gate ledger (`gate.<sha12>.<gate>` in the release record) records the
+verdict **`n/a`** beside `success` and `failure` for a gate that did not apply, never `success`. Nothing takes the run's word
+for it: the verdict is recorded as `n/a` only when the run's classify step, glidepath-api's own stored classification of the
+head and the `release-guardrails` matrix (with the gate's narrowing) say the same; otherwise it is recorded as `failure`, reason
+"classification mismatch" (a run cannot claim n/a for a gate that applies, nor after glidepath-api did not answer). Every reader that
+decides from gate results reads the same classification (`GET`, never computing one) and the matrix, and shows n/a as n/a, never
+as a pass; with no answer from glidepath-api nothing is n/a (the head is judged an image release):
+
+| Reader | n/a |
+|---|---|
+| promotion fan-in (`comment-pr-check-result`) | an `n/a` ledger entry is satisfied; a PR whose kind is not `image-release` or `rollback` promotes nothing (registries.md) |
+| `promote` PROM-03 | logs `gate=n/a`, and puts `n/a` in the promotion attestation's `gates` snapshot |
+| `detect-bypass-merge` | a gate that is n/a for the merged head's kind is skipped and listed as n/a; a **missing** check for a gate that applies is still a bypass, and so is a red check of any gate |
+| `release-log-emit` | conclusion `n/a` for that gate (`gate_<name>`), a `changeKind` field on the record; n/a never sets `bypass` |
+| `wait-for-release-guardrails` | an n/a sibling is satisfied: not waited for when its check was never posted |
+| release PR body (`open-release-pr`) | the Governance checks table has one column per change kind (what each gate does for it), the release's own kind marked |
+
+Tower's Release Record and gate counts ("N passed, K n/a of M") are a Tower change (CG-7), not in the catalog.
 
 Triggers are unchanged by CG-3: the gates still fire on `release-*` branches (CG-8 widens them to every PR), and a release
 PR (an image release or a rollback) runs exactly as before.

@@ -97,8 +97,27 @@ Why it works without a polling pod or a lock:
 - **Exactly once.** The event id is a hash of repository, PR, head commit and the number of earlier
   `image-promotion-` check runs on it; the PipelineRun is named after it, so two gates that both see the set complete
   start one run. After a refused or failed attempt, the next gate to finish asks again under a new id. The id counts every `image-promotion` check run on the commit (`filter=all`, up to 1000 runs; GitHub's default listing keeps only the newest per name, which made every retry after the second reuse one id and the Trigger refuse the name), and a finished run whose check run carries that id (`external_id` `promote-<id>-promote`) moves the attempt on too. After ten finished promotions on one commit nothing starts and the PR carries a comment saying so; a new commit starts over. Not covered: a promotion that refused before it read the PR (a broker refusal, an unreadable PR) opens no check run and leaves no trace a gate can read (the runs live in the catalog namespace, which a gate has no grant on), so a retry of that kind reuses the id and the Trigger refuses the name; the fix is a glidepath-api read of promote runs, not a cluster read from a task.
-- **Skipped:** a stale commit (the PR moved on), a merged or closed PR, a branch that is not `release-*`, a PR that
-  changes no `<cluster>/<env>/release.yaml` (cloud pin PRs copy at deploy), a commit already promoted or promoting.
+- **Skipped:** a stale commit (the PR moved on), a merged or closed PR, a PR whose **kind** is not `image-release` or
+  `rollback` (a config change or a no-op promotes nothing), a PR that changes no `<cluster>/<env>/release.yaml` (cloud pin PRs
+  copy at deploy), a commit already promoted or promoting. The kind is glidepath-api's stored classification of the head
+  ([release-guardrails.md](release-guardrails.md#change-kinds-cg-2-2026-11-23-the-gates-read-it-since-cg-3)), asked for with
+  the task's own ServiceAccount token (`GET /v1/apps/{app}/pulls/{n}/classification`); it replaces the old test "the branch is
+  `release-*`", so a hand edit of an image on any branch is an image release. When glidepath-api does not answer, the step
+  judges an image release and keeps the old test (only a `release-*` branch promotes): fail closed.
+- **n/a is satisfied.** A gate that does not apply to the head's change kind records the verdict `n/a` in the ledger, and an
+  `n/a` entry counts as green in the fan-in and in `promote`'s PROM-03 (below), never as a pass. With `promotion.gateLedger.writer: direct`
+  the step checks the run's claim itself: it records `n/a` only when the run's classify step, glidepath-api's stored classification
+  and the `release-guardrails` matrix agree (same kind, and the matrix says `n/a` for this gate and kind, with narrowing); any
+  other claim is recorded as `failure` with the reason "classification mismatch". With `writer: api` glidepath-api makes the same check in
+  the `gate-verdict` route ([api.md](api.md#gate-verdicts)). The ledger is written for any PR that has a release record,
+  including a config change that then promotes nothing, so its n/a gates say `n/a` there.
+- **PROM-03 shows n/a.** `promote` asks glidepath-api for the head's classification (a projected token for the
+  `glidepath-promoter` account) and logs and snapshots each gate that did not apply as `gate=n/a` (for example
+  `values=n/a` on an image release that changes only `release.yaml`; the promotion attestation's `gates` field carries
+  it). A gate is n/a there only when its check is green or was never posted; a red or still-running check refuses as before,
+  and a missing check of a gate that applies is refused. For the account to be answered, glidepath-api must let it read
+  classifications (`glidepath-promoter` of the catalog namespace as a `glidepath-api` reader, `api.readers.serviceAccounts`
+  in glidepath-control-plane); without that the answer is 403 and every gate reads as its check run says (green is `success`, as before change kinds).
 - **A gate advisory for this app only** (catalog `releaseGuardrailOverridesByApp`,
   [release-guardrails.md](release-guardrails.md#one-app-only-releaseguardrailoverridesbyapp-2026-10-28)) is not part
   of "every required gate" for that app, here or in `promote`'s PROM-03: its check still runs and can be red, and the

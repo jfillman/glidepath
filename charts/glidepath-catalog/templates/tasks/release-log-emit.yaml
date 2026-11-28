@@ -111,12 +111,15 @@ spec:
           value: $(params.pr-created-at)
         - name: FINISHED_AT
           value: $(params.finished-at)
+        - { name: NA_TOKEN_PATH, value: /var/run/secrets/kubernetes.io/serviceaccount/token }
+        {{- include "glidepath-catalog.naEnv" . | nindent 8 }}
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
         source "${PLATFORM_LIB}/otel.sh"
         source "${PLATFORM_LIB}/github-app.sh"
         {{- include "glidepath-catalog.advisoryGatesByApp" . | nindent 8 }}
+        {{- include "glidepath-catalog.naLookup" . | nindent 8 }}
 
         if [[ -z "${PR_URL}" ]]; then
           echo "[release-log-emit] no pr-url (app onboarded before this field existed) - skipping, nothing to enrich" >&2
@@ -163,6 +166,12 @@ spec:
         # override is keyed; APP_NAME only when the repo is not named that way.
         log_app="${APP_NAME}"; [[ "${repo}" == gitops-* ]] && log_app="${repo#gitops-}"
         for g in $(advisory_gates_for_app "${log_app}"); do required_gates=${required_gates/" ${g} "/" "}; done
+        # CG-4 (change-aware release gates, spec section 6.3): a gate that did not apply to this head's change kind is recorded
+        # with the conclusion n/a, never as a pass, and never sets bypass. The kind is glidepath-api's stored classification of the
+        # head (GET). With no answer nothing is n/a and the record reads as before (change_kind is then empty). A MISSING check for
+        # a gate that applies is still a bypass.
+        if [[ "${repo}" == gitops-* ]]; then na_lookup "${repo#gitops-}" "${pr_number}" "${head_sha}" || true; else NA_SOURCE=fallback; NA_RAW_KIND=""; NA_GATES=""; NA_NOTE="not a gitops-<app> repository"; fi
+        [[ "${NA_SOURCE}" == api ]] || echo "[release-log-emit] change kind: ${NA_NOTE}: no gate is recorded as n/a" >&2
         # "<PaC application name> / <gate>-", under the current name or an earlier one (catalog pipelinesAsCode).
         pac_apps={{ include "glidepath-catalog.pacAppNames" . | squote }}
         ext_checks={{ include "glidepath-catalog.externalChecks" . | squote }}
@@ -173,10 +182,12 @@ spec:
           # confirmed live 2026-09-06 this was silently broken since 9706649 the day before.
           conclusion="$(jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g "${gate}" \
             '[.check_runs[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | {{ include "glidepath-catalog.neutralOkJq" . }}][0].conclusion // "missing"' <<<"${checks_json}")"
+          # n/a: the gate had nothing to judge (its check is green or never posted). A red check of it stays red.
+          if [[ " ${NA_GATES} " == *" ${gate} "* && ( "${conclusion}" == success || "${conclusion}" == missing ) ]]; then conclusion="n/a"; fi
           gate_key="gate_$(echo "${gate}" | tr '-' '_')"
           gates_json="$(jq -nc --argjson gates "${gates_json}" --arg k "${gate_key}" --arg v "${conclusion}" \
             '$gates + {($k): $v}')"
-          if [[ "${conclusion}" != "success" && "${merged}" == "true" && "${required_gates}" == *" ${gate} "* ]]; then
+          if [[ "${conclusion}" != "success" && "${conclusion}" != "n/a" && "${merged}" == "true" && "${required_gates}" == *" ${gate} "* ]]; then
             bypass="true"
           fi
         done
@@ -225,6 +236,7 @@ spec:
           --arg flowStartTime "${FLOW_START_TIME}" \
           --arg prCreatedAt "${PR_CREATED_AT}" \
           --arg finishedAt "${FINISHED_AT}" \
+          --arg changeKind "${NA_RAW_KIND}" \
           --arg prUrl "${PR_URL}" \
           --arg prNumber "${pr_number}" \
           --arg prTitle "${pr_title}" \
@@ -238,7 +250,7 @@ spec:
             flow_start_time: $flowStartTime, pr_created_at: $prCreatedAt, finished_at: $finishedAt,
             pr_url: $prUrl, pr_number: $prNumber, pr_title: $prTitle, merged_by: $mergedBy,
             approvers: ($approversCsv | split(",") | map(select(length > 0)) | join(", ")),
-            bypass: $bypass
+            bypass: $bypass, changeKind: $changeKind
           } + (if $clearanceId != "" then {clearance_id: $clearanceId, clearance_tree: $clearanceTree} else {} end) + $gates')"
 
         # Bounded-cardinality only: one value per app x env x outcome x bypass, never

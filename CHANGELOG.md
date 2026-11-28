@@ -4,6 +4,14 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### The gate ledger and every reader say n/a, never a pass (CG-4)
+
+- **Ledger.** A gate that does not apply to the PR head's change kind is recorded as `n/a`, not `success`. glidepath-api's `gate-verdict` route never takes the run's word for it: when the run's classify step claims `n/a`, the route checks it against its own stored classification of the head and the `release-guardrails` matrix (the same judged kind, effective value and narrowing as the Pipelines); agree records `n/a`, anything else records `failure` with the reason "classification mismatch" (including no stored classification, no matrix, a fallback run). The direct ledger writer in `comment-pr-check-result` applies the same rule through a `GET` of the classification.
+- **Fan-in.** `n/a` is satisfied. The skip "branch is not `release-*`" becomes "kind is not `image-release` or `rollback`" (with no answer from glidepath-api the old branch test stands). The verdict is now recorded before that skip, so an n/a gate of a config change says n/a in the ledger.
+- **Readers.** `promote` PROM-03 logs and snapshots `gate=n/a` into the promotion attestation; `detect-bypass-merge` skips and lists a gate that is n/a for the merged head's kind (a missing check for a gate that applies is still a bypass); `release-log-emit` records conclusion `n/a` and a `changeKind` field and never sets `bypass` for it; `wait-for-release-guardrails` treats n/a as satisfied; the release PR's gate table has one column per change kind. All fail closed: no answer from glidepath-api means no gate is n/a.
+- `promote` needs to be answered by glidepath-api to show n/a: add `glidepath-promoter` of the catalog namespace to `api.readers.serviceAccounts`; without it the gates read as their checks say, as before.
+- Not here: Tower's Release Record and gate counts (CG-7). Tests: `gateverdict` (Go), `promotion_fan_in_test.sh`, `promote_test.sh`, `detect_bypass_merge_test.sh`. Docs: `registries.md`, `release-guardrails.md`, `api.md`, `release-log.md`.
+
 ### clearance-gate starts again: the Task is split in two (place-scripts argument limit)
 
 - Since CG-3 the `clearance-gate` Task could not start: Tekton's `place-scripts` init container gets every script of a pod in one `sh -c` argument, Linux caps one argument at 131072 bytes, and with the `classify` StepAction inlined the Task's came to 131559 bytes on eks-dev (`exec /bin/sh: argument list too long`, before any step ran). The CI guard read only the Task's own `script:` fields and missed the StepAction.
