@@ -42,7 +42,10 @@ case "${url}" in
     [[ -z "${CLS_DOWN:-}" ]] || exit 7
     if [[ -n "${CLS}" ]]; then printf '%s' "${CLS}" > "${out}"; printf 200; else echo '{}' > "${out}"; printf 404; fi ;;
   */repos/o/gitops-app/pulls/77) printf '%s' "${API_PR}" ;;
-  */repos/o/gitops-app/issues/77/comments*) printf '%s' "${API_COMMENTS}" ;;
+  */repos/o/gitops-app/issues/77/comments*\&page=2) [[ "${API_COMMENTS_P2:-}" != FAIL ]] || exit 22; printf '%s' "${API_COMMENTS_P2:-[]}" ;;
+  */repos/o/gitops-app/issues/77/comments*\&page=3) printf '%s' "${API_COMMENTS_P3:-[]}" ;;
+  */repos/o/gitops-app/issues/77/comments*\&page=1) printf '%s' "${API_COMMENTS}" ;;
+  */repos/o/gitops-app/issues/77/comments*) printf '%s' '[]' ;;
   *) echo "curl stub: unexpected URL ${url}" >&2; exit 22 ;;
 esac
 STUB
@@ -98,7 +101,7 @@ run() {
 check() { [[ "$2" == $3 ]] || { echo "FAIL $1: got '$2' want '$3'"; [[ -s "${tmp}/stderr" ]] && sed 's/^/    /' "${tmp}/stderr" | tail -5; fail=1; }; }
 bypass_why() { grep -o 'BYPASS DETECTED.*' "${tmp}/stderr" | sed 's/.*needs: //'; }
 
-export CLS CLS_DOWN API_PR API_COMMENTS POLICY WEBHOOK
+export API_COMMENTS_P2 API_COMMENTS_P3 CLS CLS_DOWN API_PR API_COMMENTS POLICY WEBHOOK
 CLS="$(cls config)"; CLS_DOWN=""; WEBHOOK=""
 API_PR="$(pr jfillman "${S}")"; API_COMMENTS="[$(comment reviewed-merge "${HEAD_SHA}")]"; POLICY="$(policy true '["jfillman"]')"
 
@@ -180,6 +183,20 @@ check "with no platform App login configured no comment is evidence (fail closed
 unset EVIDENCE_LOGINS
 API_PR="$(pr jfillman "${S}")"
 API_COMMENTS="[$(comment reviewed-merge "${HEAD_SHA}")]"
+
+# comment pagination: the provenance comment can be past the first 100 comments
+filler() { jq -cn '[range(0;100) | {user: {type: "User", login: "someone"}, body: "chatter"}]'; }
+API_PR="$(pr stranger "${S}")"
+API_COMMENTS="$(filler)"; API_COMMENTS_P2="[$(comment gitsign "${HEAD_SHA}")]"
+check "gitsign evidence on page 2 is found (no false bypass for a merger who is not on the list)" "$(run)" "0 gitsign"
+API_COMMENTS_P2="$(filler)"; API_COMMENTS_P3="[$(comment gitsign "${HEAD_SHA}")]"
+check "gitsign evidence on page 3 is found" "$(run)" "0 gitsign"
+API_COMMENTS_P2=FAIL
+check "a comment page that cannot be read fails the task (never read as no evidence)" "$(run)" "1 "
+API_COMMENTS="$(filler)"; API_COMMENTS_P2="[]"; API_COMMENTS_P3="[]"
+check "no evidence on any page keeps the stricter fallback (a bypass for this merger)" "$(run)" "0 bypass"
+unset API_COMMENTS_P2 API_COMMENTS_P3
+API_PR="$(pr jfillman "${S}")"; API_COMMENTS="[$(comment reviewed-merge "${HEAD_SHA}")]"
 
 # --- policy ---------------------------------------------------------------------------------------------------------------------
 POLICY="$(policy false '["jfillman"]')"

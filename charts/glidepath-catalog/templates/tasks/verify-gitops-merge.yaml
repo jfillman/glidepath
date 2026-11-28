@@ -127,11 +127,21 @@ spec:
         fi
 
         # Which half of provenance passed: the gate's own comment, a bot's, for this head.
-        evidence="$(gh_get "/issues/${PR_NUMBER}/comments?per_page=100" | jq -r --arg head "${head_sha}" --arg logins "${EVIDENCE_LOGINS:-}" '
+        # Every page of the PR's comments (the provenance comment may be past the first 100); more than 1000 comments, or a page
+        # that cannot be read, fails the task rather than treating evidence as absent.
+        comments="[]"
+        for page in 1 2 3 4 5 6 7 8 9 10; do
+          batch="$(gh_get "/issues/${PR_NUMBER}/comments?per_page=100&page=${page}")" || fail "could not read page ${page} of PR #${PR_NUMBER}'s comments"
+          [[ "$(jq 'length' <<<"${batch}")" -gt 0 ]] || break
+          comments="$(jq -c --argjson b "${batch}" '. + $b' <<<"${comments}")"
+          [[ "$(jq 'length' <<<"${batch}")" -ge 100 ]] || break
+          [[ "${page}" != 10 ]] || fail "PR #${PR_NUMBER} has 1000 or more comments; the provenance comment cannot be searched for"
+        done
+        evidence="$(jq -r --arg head "${head_sha}" --arg logins "${EVIDENCE_LOGINS:-}" '
           ($logins | ascii_downcase | split(",") | map(select(length > 0))) as $apps
           | [.[] | select(.user.type == "Bot" and ((.user.login // "") | ascii_downcase | IN($apps[])) and (.body | contains("<!-- glidepath:gate:provenance -->")))
            | (.body | capture("<!-- glidepath:signature (?<j>\\{[^\\n]*\\}) -->")? | .j | fromjson? // empty)
-           | select(.path == "gitops-pr" and .commit == $head)] | last | .via // empty' 2>/dev/null || true)"
+           | select(.path == "gitops-pr" and .commit == $head)] | last | .via // empty' <<<"${comments}" 2>/dev/null || true)"
         if [[ "${evidence}" == gitsign ]]; then
           echo "PR #${PR_NUMBER}: provenance verified every commit via gitsign before the merge; nothing is left to check"
           verdict gitsign; exit 0
