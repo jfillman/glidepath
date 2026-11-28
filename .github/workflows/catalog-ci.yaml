@@ -278,6 +278,9 @@ jobs:
       - uses: azure/setup-helm@v4
       - run: pip install pyyaml
       - run: charts/glidepath-catalog/tests/verify_commit_signature_test.sh
+      # CG-5: the config variant - the gitops PR's own commits and reviews, and its merge after it lands.
+      - run: charts/glidepath-catalog/tests/verify_gitops_change_test.sh
+      - run: charts/glidepath-catalog/tests/verify_gitops_merge_test.sh
       - run: charts/glidepath-catalog/tests/comment_signature_marker_test.sh
       - run: charts/glidepath-catalog/tests/comment_failure_excerpt_test.sh
 

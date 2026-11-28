@@ -279,7 +279,9 @@ spec:
             if [[ "${GATE_NAME}" == "provenance" ]]; then
               signature="$(echo "${taskrun_results}" | jq -r '[.items[].status.results[]? | select(.name == "signature-detail")][0].value // empty')"
               signature="$(jq -ce 'select(type == "object" and .v == 1)' <<<"${signature}" 2>/dev/null || true)"
-              if [[ -n "${signature}" && "${signature}" != *"--"* ]]; then
+              # "--" (a repository name may hold it) would close the HTML comment early: written as JSON escapes, which a reader's parser restores.
+              signature="${signature//--/\\u002d\\u002d}"
+              if [[ -n "${signature}" ]]; then
                 body="${body}"$'\n'"<!-- glidepath:signature ${signature} -->"
               fi
             fi

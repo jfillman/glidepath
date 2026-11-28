@@ -304,50 +304,11 @@ spec:
         fi
         [[ -n "${gm_mergers}" ]] || fail "the release-signing policy for ${APP_NAME} enables the GitHub-merge path but has no githubMerge.allowedMergers entries - refusing to verify against an empty allowlist"
 
-        # 1. Signature. git splits the commit into signature + signed payload exactly as it
-        #    signs it (a hand-rolled split got the trailing newline wrong on GitHub's
-        #    newline-less messages - BADSIG on every real one); gpgv checks it against a
-        #    keyring that holds only GitHub's web-flow keys, baked into the toolbox image
-        #    with a fingerprint assert, never fetched at verify time. git's own exit code
-        #    is not used: it reads an expired key's valid signature (EXPKEYSIG) as bad.
-        keyring="${WEB_FLOW_KEYRING:-/etc/glidepath/github-web-flow.gpg}"
-        [[ -s "${keyring}" ]] || fail "the GitHub web-flow keyring ${keyring} is missing from the toolbox image"
-        gpg_wrapper="$(mktemp)"
-        cat > "${gpg_wrapper}" <<'WRAP'
-        #!/usr/bin/env bash
-        # git calls: <program> --keyid-format=long --status-fd=1 --verify <sigfile> -
-        sig=""; prev=""
-        for a in "$@"; do [[ "${prev}" == "--verify" ]] && sig="${a}"; prev="${a}"; done
-        exec gpgv --status-fd 1 --keyring "${WEB_FLOW_KEYRING_PATH}" "${sig}" -
-        WRAP
-        chmod +x "${gpg_wrapper}"
-        gpg_status="$(WEB_FLOW_KEYRING_PATH="${keyring}" git -c gpg.program="${gpg_wrapper}" verify-commit --raw "${app_sha}" 2>&1 || true)"
-        status_lines="$(grep -E '^\[GNUPG:\] ' <<<"${gpg_status}" || true)"
-        if grep -qE '^\[GNUPG:\] (BADSIG|ERRSIG|NO_PUBKEY|REVKEYSIG) ' <<<"${status_lines}"; then
-          fail "${app_slug}@${app_sha:0:12}: the OpenPGP signature does not verify against GitHub's web-flow keys ($(grep -oE '^\[GNUPG:\] (BADSIG|ERRSIG|NO_PUBKEY|REVKEYSIG) [0-9A-F]+' <<<"${status_lines}" | head -1 | cut -d' ' -f2-)) - signed by an unknown key, or altered after signing"
-        fi
-        [[ "$(grep -cE '^\[GNUPG:\] VALIDSIG ' <<<"${status_lines}")" == "1" ]] \
-          || fail "${app_slug}@${app_sha:0:12}: gpgv reported no single valid signature: ${status_lines:-(no status output)}"
-        # VALIDSIG <signing fpr> <date> <sig timestamp> <expiry> <ver> <reserved> <pk algo> <hash algo> <class> <primary fpr>
-        read -r _ _ _ _ sig_ts _ _ _ _ _ _ primary_fpr <<<"$(grep -E '^\[GNUPG:\] VALIDSIG ' <<<"${status_lines}")"
-        # Pinned web-flow keys: the primary fingerprint, and the last signature time it is
-        # accepted for (0 = no limit). The 2017 key expired when GitHub rotated on
-        # 2024-01-16T20:00:00Z (its own expiry, 1705435200). A new key fails closed with its
-        # fingerprint in the message: add it here AND to the toolbox keyring
-        # (catalog/toolbox/github-web-flow.asc + the Dockerfile's assert), then rebuild.
-        case "${primary_fpr}" in
-          968479A1AFF927E37D1A566BB5690EEEBB952194) key_not_after=0 ;;
-          5DE3E0509C47EA3CF04A42D34AEE18F83AFDEB23) key_not_after=1705435200 ;;
-          *) fail "${app_slug}@${app_sha:0:12}: signed by unknown GitHub key ${primary_fpr} - GitHub may have rotated its web-flow key; see docs/admin/commit-signing.md (Rotation)" ;;
-        esac
-        if (( key_not_after > 0 && sig_ts >= key_not_after )); then
-          fail "${app_slug}@${app_sha:0:12}: signed by GitHub's retired web-flow key ${primary_fpr} after it expired (signature time ${sig_ts})"
-        fi
-        key_id="${primary_fpr: -16}"
+        {{- include "glidepath-catalog.webFlowVerifyShell" . | nindent 8 }}
 
-        # 2. Committer. GitHub's merge button commits as GitHub itself.
-        grep -qE '^committer GitHub <noreply@github\.com> ' <<<"${commit_headers}" \
-          || fail "${app_slug}@${app_sha:0:12}: web-flow-signed but the committer is $(grep -m1 '^committer ' <<<"${commit_headers}" | sed -E 's/^committer (.*) [0-9]+ [-+][0-9]{4}$/\1/'), not GitHub <noreply@github.com>"
+        # 1-2. The signature (GitHub's pinned web-flow keys, never fetched at verify time) and the committer (GitHub itself):
+        #      the shared check, glidepath-catalog.webFlowVerifyShell. It sets key_id.
+        web_flow_verify "${app_sha}" "${app_slug}@${app_sha:0:12}"
 
         # 3. It is a PR's own merge: a merged PR into this repo's default branch whose
         #    merge_commit_sha is this commit. Nothing else has a merge_commit_sha pointing
