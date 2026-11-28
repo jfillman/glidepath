@@ -4,6 +4,12 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### Resync through a PR, not a push to main (CG-10)
+
+- **`POST /v1/apps/{app}/onboarding/resync`** and its fleet form **`POST /v1/onboarding/resync`** (glidepath-api 0.17.0, tier T2, platform admin: verb `resync` on `onboarding.glidepath.hangar.io`, the new `glidepath-api-onboarding-admin` ClusterRole bound by `api.onboardingAdmins`). They start the app's new `resync-onboarding` run (TriggerTemplate in glidepath-app, Pipeline `resync-pr` and Task `propose-resync` in the catalog), which opens a pull request on the app repository that changes one line of `cicd.yaml`, `# glidepath-resync: <version>`. A person merges it and the existing push trigger fires `onboarding-resync`: a reviewed merge Clearance can vouch for, instead of the direct push to `main` the old procedure told admins to make. The API pushes and opens nothing.
+- `api.catalogVersion` (control plane chart) is the stamp a request without a `version` writes. Idempotent by `Idempotency-Key`; one open PR per version; an already-stamped `cicd.yaml` is left alone.
+- Not here: option (b), the API creating the `onboarding-resync` run itself. Tests: `server` onboarding tests and `onboarding` (Go), `propose_resync_test.sh`, the app-chart checks-only fixture. Docs: `api.md`, `onboarding-mechanics.md`; `api/openapi.yaml` and the contract regenerated.
+
 ### Every gitops gate runs on every PR to main (CG-8, CG-9)
 
 - Every `OT/gitops-repo/pull-request-<gate>.yaml` carries one trigger, `event == "pull_request" && target_branch == "main"`: no `release-*` branch clause, no changed-file predicate (clearance-gate and values lose theirs; the deployable-files predicate lives in the classifier). A PR that changes nothing deployable (onboarding resync, Release Record, docs, `.tekton/`-only) classifies as no-op and every gate but `agent-gates` reports n/a, so every required check reports on every PR and the guardrail ruleset can be enforced.

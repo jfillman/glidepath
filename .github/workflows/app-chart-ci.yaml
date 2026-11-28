@@ -143,9 +143,9 @@ jobs:
             --set platformIdentity.registerPipelinesAsCode=true --set cloudIdentity.awsAccountId=012345678901 \
             > /tmp/rendered-checks-only.yaml
           python3 hack/ci/assert_app_render.py /tmp/rendered-checks-only.yaml \
-            --absent Trigger TriggerTemplate PersistentVolumeClaim AppProject ApplicationSet Application \
+            --absent Trigger TriggerTemplate:promote-release TriggerTemplate:rollback-release PersistentVolumeClaim AppProject ApplicationSet Application \
             --absent Repository:gitops-fixture-app ServiceAccount:glidepath-cloud-deployer \
-            --present Repository:fixture-app ServiceAccount:pipeline-runner \
+            --present Repository:fixture-app ServiceAccount:pipeline-runner TriggerTemplate:resync-onboarding \
             --present ConfigMap:onboarding-templates-app-repo ConfigMap:fixture-app-policy-config
           # pipelines without build is refused (GP-CHECKS-001), not rendered.
           printf '%s\n' 'pipelines: { ci: { trigger: { source: git, event: push, branch: main }, steps: [{ stage: build }] } }' > /tmp/fixtures/checks-only-flows.yaml

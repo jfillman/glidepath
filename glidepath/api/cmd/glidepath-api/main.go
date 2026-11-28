@@ -82,6 +82,7 @@ import (
 	"github.com/glidepath/api/internal/lineage"
 	"github.com/glidepath/api/internal/live"
 	"github.com/glidepath/api/internal/metrics"
+	"github.com/glidepath/api/internal/onboarding"
 	"github.com/glidepath/api/internal/pipelineruns"
 	"github.com/glidepath/api/internal/previews"
 	"github.com/glidepath/api/internal/refprotection"
@@ -314,6 +315,13 @@ func main() {
 			// (docs/admin/api.md#promotion-lineage). Information only: a release is never refused for lacking it.
 			LineageTimeout: time.Duration(envInt("LINEAGE_TIMEOUT_SECONDS", 5)) * time.Second,
 			Lineage:        &lineage.Resolver{Sources: []lineage.Source{lineage.ClusterSource{Live: liveRuns}, lineage.ArchiveSource{Results: runArchive}}},
+		},
+		// Platform-admin resync of the onboarding files: starts the app's resync-onboarding run (a PR a person merges).
+		Onboarding: &onboarding.Client{
+			Owner:     githubOwner,
+			Version:   env("CATALOG_VERSION", ""),
+			Templates: environments.NewKubeTemplates(dyn),
+			Runs:      pipelineruns.NewKubeStore(dyn),
 		},
 		// A cicd.yaml change, validated by the glidepath-validate sidecar (`glidepath validate --serve`, the chart's
 		// cicdValidatorImage) on the pod's loopback: one copy of the rules, the one the PR check runs.

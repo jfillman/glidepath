@@ -1,0 +1,36 @@
+# templates/pipelines/resync-pr.yaml (CG-10) - one Task, wrapped in a Pipeline because every PipelineRun glidepath-api
+# starts references a Pipeline through the cluster resolver (the shape the cluster's admission policy admits). Started by the
+# app's `resync-onboarding` TriggerTemplate (glidepath-app) from POST /v1/apps/{app}/onboarding/resync.
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: resync-pr
+  labels:
+    {{- include "glidepath-catalog.labels" . | nindent 4 }}
+    hangar.io/catalog: "true"
+spec:
+  params:
+    - name: git-url
+      type: string
+    - name: version
+      type: string
+    - name: initiator
+      type: string
+      default: ""
+  results:
+    - name: pr-url
+      value: $(tasks.propose-resync.results.pr-url)
+    - name: outcome
+      value: $(tasks.propose-resync.results.outcome)
+  tasks:
+    - name: propose-resync
+      taskRef:
+        resolver: cluster
+        params:
+          - { name: kind, value: task }
+          - { name: name, value: propose-resync }
+          - { name: namespace, value: {{ .Release.Namespace }} }
+      params:
+        - { name: git-url, value: $(params.git-url) }
+        - { name: version, value: $(params.version) }
+        - { name: initiator, value: $(params.initiator) }

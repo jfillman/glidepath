@@ -1,0 +1,154 @@
+# templates/tasks/propose-resync.yaml (CG-10, change-aware release gates section 12.1 option (a)) - see Glidepath
+# docs/admin/onboarding-mechanics.md, "Resync through a PR".
+#
+# Opens a pull request on the app repo (or an InfraService's gitops-infra repo, where its cicd.yaml lives) that changes ONE
+# line of cicd.yaml, `# glidepath-resync: <version>`. A person merges it; the merge is a push to `main` that changes
+# cicd.yaml, which is the trigger the app's own onboarding-resync PipelineRun already has, so the resync runs from a reviewed
+# merge and not from a direct push to main (Clearance counts a direct push as unvouched). Nothing here pushes to main, merges,
+# or runs deliver-onboarding-files itself.
+#
+# Same identity and token as deliver-onboarding-files: a single-repo GitHub App installation token minted per run from the
+# broker (audience github-installation-token), pipeline-runner, nothing new to grant.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: propose-resync
+  labels:
+    {{- include "glidepath-catalog.labels" . | nindent 4 }}
+    hangar.io/catalog: "true"
+spec:
+  params:
+    - name: git-url
+      type: string
+      description: The repository whose cicd.yaml is stamped (the app repo; gitops-infra-<name> for an InfraService).
+    - name: version
+      type: string
+      description: The stamp's value (the catalog version being delivered, or any label). Letters, digits, . _ + - only.
+    - name: initiator
+      type: string
+      default: ""
+      description: Who asked, for the PR body.
+  results:
+    - name: pr-url
+      description: The pull request that carries the stamp ("" when the repository is already stamped with this version).
+    - name: outcome
+      description: opened, already-open or already-stamped.
+  volumes:
+    - name: github-token-broker-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: github-token-broker-token
+              audience: github-installation-token
+              expirationSeconds: 600
+  steps:
+    - name: propose-resync
+      image: {{ .Values.toolboxImage }}
+      imagePullPolicy: IfNotPresent
+      volumeMounts:
+        - name: github-token-broker-token
+          mountPath: /var/run/secrets/platform
+          readOnly: true
+      env:
+        - name: GITHUB_TOKEN_BROKER_URL
+          value: http://cdevents-broker-auth.platform-system.svc.cluster.local:8080/github-installation-token
+        - name: GIT_URL
+          value: $(params.git-url)
+        - name: VERSION
+          value: $(params.version)
+        - name: INITIATOR
+          value: $(params.initiator)
+        - name: RESULT_PR_URL
+          value: $(results.pr-url.path)
+        - name: RESULT_OUTCOME
+          value: $(results.outcome.path)
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        {{- include "glidepath-catalog.gitAuth" . | nindent 8 }}
+        source "${PLATFORM_LIB}/github-app.sh"
+        source "${PLATFORM_LIB}/retry.sh"
+
+        # The value ends up in a branch name, a commit and a line of a YAML file: nothing but a plain label.
+        if ! [[ "${VERSION}" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$ ]]; then
+          echo "version '${VERSION}' is not a plain label (letters, digits, . _ + -; at most 64 characters)" >&2
+          exit 1
+        fi
+        owner="$(echo "${GIT_URL}" | sed -E 's#https?://github\.com/([^/]+)/.*#\1#')"
+        repo="$(echo "${GIT_URL}" | sed -E 's#https?://github\.com/[^/]+/([^/.]+).*#\1#')"
+        stamp="# glidepath-resync: ${VERSION}"
+        # The branch is keyed by a digest of the exact version: 1.0.0+x and 1.0.0-x are two versions, and a version git would
+        # refuse in a ref name (1..2, 1., 1.lock) is still a plain label here.
+        if command -v sha256sum >/dev/null 2>&1; then digest="$(printf '%s' "${VERSION}" | sha256sum | cut -c1-12)"
+        else digest="$(printf '%s' "${VERSION}" | shasum -a 256 | cut -c1-12)"; fi
+        branch="glidepath-resync-${digest}"
+        : > "${RESULT_PR_URL}"
+
+        token="$(github_app_installation_token "${owner}" "${repo}")"
+        git_auth "${token}"
+        gh_api() { curl --fail --silent --show-error --retry 3 --retry-connrefused --max-time 20 \
+          -H "Authorization: Bearer ${token}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
+
+        workdir="$(mktemp -d)"
+        clone_url="https://${GIT_HOST}/${owner}/${repo}.git"
+        with_retry 3 -- git clone --quiet --depth 1 --single-branch "${clone_url}" "${workdir}/repo"
+        cd "${workdir}/repo"
+        base="$(git symbolic-ref --short HEAD)"
+        # The onboarding-resync trigger watches pushes to main only (files/onboarding-templates/app-repo/onboarding-resync.yaml): a stamp
+        # merged anywhere else would start nothing, and this Task would have said it would.
+        if [[ "${base}" != main ]]; then
+          echo "${owner}/${repo}: the default branch is '${base}', and the onboarding-resync trigger only fires on a push to main; not proposing a stamp that would start nothing" >&2
+          exit 1
+        fi
+
+        if [[ ! -f cicd.yaml ]]; then
+          echo "${owner}/${repo} has no cicd.yaml on ${base}: nothing to stamp, and nothing would fire a resync" >&2
+          exit 1
+        fi
+        if grep -qxF -- "${stamp}" cicd.yaml; then
+          echo "${owner}/${repo}: cicd.yaml already carries '${stamp}' on ${base}; nothing to propose (use another label to resync again)"
+          echo already-stamped > "${RESULT_OUTCOME}"
+          exit 0
+        fi
+
+        # One open resync PR per version at most: the branch name is the version's.
+        existing="$(gh_api "https://api.github.com/repos/${owner}/${repo}/pulls?head=${owner}:${branch}&state=open" | jq -r '.[0].html_url // empty')"
+        if [[ -n "${existing}" ]]; then
+          echo "${owner}/${repo}: resync PR already open: ${existing}"
+          printf '%s' "${existing}" > "${RESULT_PR_URL}"
+          echo already-open > "${RESULT_OUTCOME}"
+          exit 0
+        fi
+
+        # Replace the stamp line in place (a later resync is one changed line), or append it. The file's other bytes are untouched.
+        if grep -q '^# glidepath-resync:' cicd.yaml; then
+          sed -E "s|^# glidepath-resync:.*\$|${stamp}|" cicd.yaml > cicd.yaml.new
+          cat cicd.yaml.new > cicd.yaml && rm cicd.yaml.new
+        else
+          [[ -z "$(tail -c1 cicd.yaml)" ]] || printf '\n' >> cicd.yaml
+          printf '%s\n' "${stamp}" >> cicd.yaml
+        fi
+        changed="$(git diff --numstat -- cicd.yaml | awk '{print $1 "+" $2}')"
+        # 1+0 an added stamp, 1+1 a replaced one, 2+1 an added one after a last line that had no newline (git counts that line too).
+        if [[ "${changed}" != "1+1" && "${changed}" != "1+0" && "${changed}" != "2+1" ]]; then
+          echo "refusing to push: the stamp changed more than one line of cicd.yaml" >&2
+          git diff --stat >&2
+          exit 1
+        fi
+
+        git config user.name "glidepath onboarding automation"
+        git config user.email "onboarding@glidepath.invalid"
+        git checkout -q -b "${branch}"
+        git add cicd.yaml
+        git commit --quiet -m "$(printf 'Resync onboarding files: %s\n\nOne line of cicd.yaml: the stamp that makes this merge fire the onboarding-resync PipelineRun, which delivers the platform catalog'"'"'s current .tekton/ files in a PR of its own. No developer action beyond merging.' "${VERSION}")"
+        with_retry 3 -- git push --quiet --force "${clone_url}" "${branch}"
+
+        pr_body="$(jq -n \
+          --arg title "Resync onboarding files (${VERSION})" \
+          --arg body "Changes one line of cicd.yaml, \`${stamp}\`. Merging it is a push to ${base} that changes cicd.yaml, which starts this Application's onboarding-resync run: it delivers the platform catalog's current .tekton/ files, as a pull request on this repository and on its gitops repository. Asked for by ${INITIATOR:-the platform} through glidepath-api (POST /v1/apps/<app>/onboarding/resync). See docs/admin/onboarding-mechanics.md." \
+          --arg head "${branch}" --arg base "${base}" \
+          '{title: $title, body: $body, head: $head, base: $base}')"
+        url="$(gh_api -X POST "https://api.github.com/repos/${owner}/${repo}/pulls" -d "${pr_body}" | jq -r '.html_url')"
+        echo "${owner}/${repo}: opened ${url}"
+        printf '%s' "${url}" > "${RESULT_PR_URL}"
+        echo opened > "${RESULT_OUTCOME}"
