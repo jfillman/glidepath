@@ -74,13 +74,13 @@ expect "release-log-emit bypass set (no qa)" "$(grep -o 'required_gates=".*"' "$
   'required_gates=" sast image-scan provenance sbom values itsm policy-validation agent-gates "'
 expect "wait-for-release-guardrails siblings (no qa)" "$(grep -o 'for g in .*; do' "${tmp}/wait-for-release-guardrails.sh")" \
   'for g in "sast" "image-scan" "provenance" "sbom" "values" "itsm" "policy-validation" "agent-gates" ; do'
-grep -q '| `qa` | [^|]* | real, advisory - reports without blocking' "${tmp}/open-release-pr.sh" \
+grep -q '| `qa` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | real, advisory - reports without blocking' "${tmp}/open-release-pr.sh" \
   || { echo "FAIL: the PR body table does not mark qa advisory"; fail=1; }
-grep -q '| `api-compat` | [^|]* | real, advisory - reports without blocking' "${tmp}/open-release-pr.sh" \
+grep -q '| `api-compat` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | real, advisory - reports without blocking' "${tmp}/open-release-pr.sh" \
   || { echo "FAIL: the PR body table does not mark api-compat advisory"; fail=1; }
-grep -q '| `sast` | [^|]* | real |' "${tmp}/open-release-pr.sh" || { echo "FAIL: the PR body table does not mark sast real"; fail=1; }
-grep -q '| `itsm` | [^|]* | not yet real' "${tmp}/open-release-pr.sh" || { echo "FAIL: the PR body table does not mark itsm a stub"; fail=1; }
-grep -q '| `policy-validation` | [^|]* | real |' "${tmp}/open-release-pr.sh" || { echo "FAIL: the PR body table does not mark policy-validation real"; fail=1; }
+grep -q '| `sast` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | real |' "${tmp}/open-release-pr.sh" || { echo "FAIL: the PR body table does not mark sast real"; fail=1; }
+grep -q '| `itsm` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | not yet real' "${tmp}/open-release-pr.sh" || { echo "FAIL: the PR body table does not mark itsm a stub"; fail=1; }
+grep -q '| `policy-validation` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | real |' "${tmp}/open-release-pr.sh" || { echo "FAIL: the PR body table does not mark policy-validation real"; fail=1; }
 
 # ---- a cluster's overrides: qa required, sbom, values and policy-validation advisory (a map, so the list is untouched)
 cat > "${tmp}/override-values.yaml" <<'YAML'
@@ -193,10 +193,10 @@ table_for() { # app
   APP_NAME="$1" bash "${tmp}/table.sh"
 }
 table_for backstage > "${tmp}/table-backstage.md"; table_for gate-api > "${tmp}/table-other.md"
-grep -q '^| `image-scan` | [^|]* | real, advisory for backstage - its check can fail without holding this release' "${tmp}/table-backstage.md" \
+grep -q '^| `image-scan` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | real, advisory for backstage - its check can fail without holding this release' "${tmp}/table-backstage.md" \
   || { echo "FAIL: the backstage PR body table does not mark image-scan advisory for backstage"; cat "${tmp}/table-backstage.md"; fail=1; }
-grep -q '^| `sbom` | [^|]* | real |$' "${tmp}/table-backstage.md" || { echo "FAIL: the backstage table changed sbom too"; fail=1; }
-grep -q '^| `image-scan` | [^|]* | real |$' "${tmp}/table-other.md" || { echo "FAIL: another app's table marks image-scan advisory"; fail=1; }
+grep -q '^| `sbom` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | real |$' "${tmp}/table-backstage.md" || { echo "FAIL: the backstage table changed sbom too"; fail=1; }
+grep -q '^| `image-scan` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | real |$' "${tmp}/table-other.md" || { echo "FAIL: another app's table marks image-scan advisory"; fail=1; }
 expect "PR body table: only the image-scan row differs" "$(diff "${tmp}/table-backstage.md" "${tmp}/table-other.md" | grep -c '^[<>]')" 2
 # the ruleset for gitops-backstage leaves image-scan out; for any other repo it stays.
 rs_repo() { hack/apply-guardrail-ruleset.sh --dry-run -f "${tmp}/perapp-values.yaml" "$1" | grep -v '^#' \

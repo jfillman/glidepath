@@ -760,6 +760,17 @@ record, so no task account needs a ConfigMap write for the ledger. It is not for
   (`status.pipelineSpec.tasks`) is done (or skipped by a `when` expression, directly or through a parent; a task skipped because the run was cancelled, stopped or timed out is not done) and the only failed ones are `-advisory` tasks, otherwise `failure`. Only TaskRuns owned by this run (its uid) count. A success past
   `startTime` + `timeouts.tasks` (else `timeouts.pipeline`) is `failure`; within 60 s of it nothing is recorded (`deferred`). A run without a
   pull request or commit, or not of a gitops repository: 422 `GP-GV-422`.
+- **`n/a` (change-aware release gates, CG-4).** A gate that does not apply to the head's change kind is recorded as `n/a`, never as
+  `success`, but never on the run's word. When a green run's classify step (its TaskRun results `change-kind`, `applicability`,
+  `classification-source`) says `n/a`, the route checks the claim against glidepath-api's own stored classification of that head
+  (the `change-kind-pr-<n>` ConfigMap, [Change classification](#change-classification)) and the `release-guardrails` ConfigMap
+  of the catalog namespace (`platform-catalog`, `matrix.json`), recomputing the gate's applicability with the catalog's rules (the
+  judged kind: an unknown kind, or a config change needing a render check, is an image release; the gate's effective value; the
+  gate's `narrow` facts). Agree (same kind, the matrix says `n/a`, the run claimed it from glidepath-api's answer): the verdict is `n/a`. Disagree, or
+  anything cannot be checked (no stored classification, no matrix, a run that fell back, a store that is not configured): the verdict
+  is `failure` with the reason "classification mismatch: ..." and that is what the ledger holds. A run that claims `run` or `advisory`
+  is `success` as before, and a failed task is `failure` whatever it claims. glidepath-api reads the matrix as its own account
+  (every ServiceAccount may read the ConfigMap).
 - **Write.** A merge patch of `gate.<sha12>.<gate>` and `gateRun.<sha12>.<gate>` (`<created> <run> <uid>`) into the release record whose `prUrl` is
   that pull request, carrying the record's `resourceVersion`, retried up to 5 times on a conflict, as glidepath-api's own account
   (glidepath-app's Role `glidepath-api-gate-ledger`: `configmaps` `patch` in the app's namespace; the control plane's `gate-ledger-writes`

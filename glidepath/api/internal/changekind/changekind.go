@@ -263,6 +263,15 @@ func (s *Service) Get(ctx context.Context, app *apps.App, n int, head string) (*
 	return &Answer{Classification: *c, Outcome: Stored}, nil
 }
 
+// Stored is the stored classification of pull request n at head in namespace ns, nil when there is none (a read for a caller that
+// is not a route: gateverdict checks a run's n/a claim against it).
+func (s *Service) Stored(ctx context.Context, ns string, n int, head string) (*Classification, error) {
+	if err := validate(n, head); err != nil {
+		return nil, err
+	}
+	return s.stored(ctx, ns, n, head)
+}
+
 // Classify is POST: the stored classification of pull request n at head, computed and stored on the first ask. dry computes
 // (or reads) and writes nothing.
 func (s *Service) Classify(ctx context.Context, app *apps.App, n int, head string, dry bool) (*Answer, error) {

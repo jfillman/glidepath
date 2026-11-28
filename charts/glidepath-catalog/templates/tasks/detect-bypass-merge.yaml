@@ -74,11 +74,14 @@ spec:
         - name: MERGED
           value: $(params.merged)
         - { name: AGENT_LOGINS, value: {{ join "," .Values.agentGates.agentLogins | quote }} }
+        - { name: NA_TOKEN_PATH, value: /var/run/secrets/kubernetes.io/serviceaccount/token }
+        {{- include "glidepath-catalog.naEnv" . | nindent 8 }}
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
         source "${PLATFORM_LIB}/github-app.sh"
         {{- include "glidepath-catalog.advisoryGatesByApp" . | nindent 8 }}
+        {{- include "glidepath-catalog.naLookup" . | nindent 8 }}
 
         if [[ "${MERGED}" != "true" ]]; then
           echo "PR closed without merging - not a bypass candidate, nothing to check."
@@ -111,6 +114,14 @@ spec:
         # Checked by name (not "were all check-runs green") so an unrelated future
         # Check some other tool adds can't cause a false positive/negative.
         failed_checks=""
+        # CG-4 (change-aware release gates, spec section 6.3): a gate that does not apply to the merged head's change kind has
+        # nothing to be bypassed; it is skipped and listed as n/a. The kind is glidepath-api's stored classification of that head
+        # (GET: nothing is computed here). With no answer nothing is n/a and every required gate counts, as before change kinds:
+        # a head no gate ever classified (merged straight past the checks) is judged as an image release. A MISSING check for a
+        # gate that applies is still a bypass.
+        na_listed=""
+        if [[ -n "${app}" ]]; then na_lookup "${app}" "${PR_NUMBER}" "${head_sha}" || true; else NA_SOURCE=fallback; NA_GATES=""; NA_NOTE="not a gitops-<app> repository"; fi
+        [[ "${NA_SOURCE}" == api ]] || echo "change kind: ${NA_NOTE}: every required gate counts"
         # "<PaC application name> / <gate>-", under the current name or an earlier one (catalog pipelinesAsCode).
         pac_apps={{ include "glidepath-catalog.pacAppNames" . | squote }}
         ext_checks={{ include "glidepath-catalog.externalChecks" . | squote }}
@@ -125,6 +136,12 @@ spec:
           # 2026-09-06 this was silently broken since 9706649 the day before.
           conclusion="$(jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g "${gate}" --argjson person "${person}" \
             '[.check_runs[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | {{ include "glidepath-catalog.neutralOkJq" . }} | {{ include "glidepath-catalog.needsPersonOkJq" . }}][0].conclusion // "missing"' <<<"${checks_json}")"
+          # n/a for this change: its check is green or was never posted, and either way there was nothing to bypass. A red check
+          # of a gate that claims n/a is still red.
+          if [[ " ${NA_GATES} " == *" ${gate} "* && ( "${conclusion}" == success || "${conclusion}" == missing ) ]]; then
+            na_listed="${na_listed}${na_listed:+, }${gate}"
+            continue
+          fi
           if [[ "${conclusion}" != "success" ]]; then
             failed_checks="${failed_checks}${failed_checks:+, }${gate} (${conclusion})"
           fi
@@ -132,10 +149,12 @@ spec:
 
         if [[ -z "${failed_checks}" ]]; then
           echo "All governance checks passed on ${head_sha} - normal merge, no bypass detected."
+          [[ -z "${na_listed}" ]] || echo "n/a for this ${NA_RAW_KIND} change (not a pass, nothing to judge): ${na_listed}"
           exit 0
         fi
 
         echo "BYPASS DETECTED: PR #${PR_NUMBER} merged by ${merged_by} despite: ${failed_checks}" >&2
+        [[ -z "${na_listed}" ]] || echo "n/a for this ${NA_RAW_KIND} change (skipped, not a pass): ${na_listed}"
 
         WEBHOOK_URL="$(cat /var/run/secrets/slack/slack-webhook-url 2>/dev/null || true)"
         if [[ -z "${WEBHOOK_URL}" ]]; then

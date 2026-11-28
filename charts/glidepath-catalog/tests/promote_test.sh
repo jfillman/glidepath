@@ -27,6 +27,12 @@ for st in yaml.safe_load(open(f"{w}/task.yaml"))["spec"]["steps"]:
         open(f"{w}/{st['name']}.sh", "w").write(s)
 sa = yaml.safe_load(open(f"{w}/sa.yaml"))["spec"]
 open(f"{w}/copy.sh", "w").write(sa["script"])
+# CG-4: the release step's env that carries the matrix, its jq and glidepath-api's URL (not script text), one file each.
+for st in yaml.safe_load(open(f"{w}/task.yaml"))["spec"]["steps"]:
+    if st["name"] == "release":
+        for e in st["env"]:
+            if e["name"] in ("GUARDRAIL_MATRIX", "APPLICABILITY_JQ", "CLASSIFICATION_API_URL"):
+                open(f"{w}/env-{e['name']}", "w").write(e["value"])
 open(f"{w}/copy.env", "w").write("".join(f"export {e['name']}='{e['value']}'\n" for e in sa["env"] if "$(" not in e["value"]))
 PY
 # The release step again, rendered with a per-app advisory gate (backstage: image-scan).
@@ -40,9 +46,10 @@ mkdir -p "$work/bin"
 cat > "$work/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 # Serves $FX/<route> for the URL; logs "METHOD URL [body]" to $FX/calls. -w '\n%{http_code}' gets "\n200".
-method=GET url="" data="" wcode=0
+method=GET url="" data="" wcode=0 out=""
 while (( $# )); do
   case "$1" in
+    -o) out="$2"; shift ;;
     -X) method="$2"; shift ;;
     -d) data="$2"; shift ;;
     -w) wcode=1; shift ;;
@@ -58,6 +65,7 @@ route() {
     "POST "*promoter-token) echo broker ;;
     "GET "*/issues/*/comments*) echo comments.json ;;
     "POST "*/issues/*/comments|"PATCH "*/issues/comments/*) echo empty.json ;;
+    "GET "*/classification*) echo classification.json ;;
     "GET "*/pulls/*/files*) echo files.json ;;
     "GET "*/pulls/*) echo pr.json ;;
     "GET "*/contents/*) echo release.yaml ;;
@@ -71,6 +79,10 @@ route() {
   esac
 }
 r="$(route)"
+if [[ -n "$out" ]]; then   # -o <file> -w '%{http_code}': the body goes to the file, the code to stdout (a missing fixture is a 404)
+  if [[ -f "$FX/$r" ]]; then cat "$FX/$r" > "$out"; printf '200'; else echo '{}' > "$out"; printf '404'; fi
+  exit 0
+fi
 if [[ "$r" == broker ]]; then printf '{"token":"t"}'; else cat "$FX/$r" 2>/dev/null || { echo "{}"; exit 22; }; fi
 [[ "$r" == checks.first.json ]] && rm -f "$FX/checks.first.json"   # served once: the next read sees checks.json
 (( wcode )) && printf '\n200'
@@ -100,6 +112,8 @@ scenario() { # name -> fresh fixture dir in $FX, defaults for a promotable relea
 }
 run_step() { # step-file -> runs it with the fakes; exit code in $rc
   ( export PATH="$work/bin:$PATH" PROMOTE_WORK="$FX/w" PROMOTER_TOKEN_FILE="$work/sa-token" \
+      GUARDRAIL_MATRIX="$(cat "$work/env-GUARDRAIL_MATRIX")" APPLICABILITY_JQ="$(cat "$work/env-APPLICABILITY_JQ")" \
+      CLASSIFICATION_API_URL="$(cat "$work/env-CLASSIFICATION_API_URL")" NA_TOKEN_PATH="${NA_TOKEN_PATH-$work/sa-token}" \
       PROMOTER_TOKEN_URL=http://broker/promoter-token REPO_URL="${REPO_URL:-https://github.com/jfillman/gitops-boarding-api}" \
       PR_NUMBER=7 RUN_NAME=promote-run-abc GROUND_HOST=ghcr.io GROUND_NAMESPACE= FLIGHT_HOST=ghcr.io FLIGHT_NAMESPACE="${FLIGHT_NAMESPACE-riley-roooo}" REQUEST_ID=promote-run-abc
     # shellcheck disable=SC1091
@@ -182,6 +196,53 @@ fi
 scenario notgitops; REPO_URL=https://github.com/jfillman/boarding-api expect_refusal not-gitops "not a gitops-<app>"
 scenario notrelease; echo '[{"filename":"README.md"}]' > "$FX/files.json"
 expect_refusal not-release "not a release PR"
+
+# --- CG-4: n/a (change-aware release gates, spec section 6.3). A gate that does not apply to the PR head's change kind has a green
+# check that judged nothing: PROM-03 logs it and snapshots it into the promotion attestation as n/a, never as a pass. The kind is
+# glidepath-api's stored classification (GET); with no answer nothing is n/a.
+classified() { # kind fileClasses-json [renderCheck]: glidepath-api's stored classification of the PR head
+  jq -n --arg k "$1" --argjson fc "$2" --arg rc "${3:-none}" --arg sha "$SHA" \
+    '{head: $sha, kind: $k, renderCheck: $rc, envs: [{cluster: "hangar-prod", env: "prod", kind: $k, fileClasses: $fc}]}' > "$FX/classification.json"
+}
+gates_of() { ( source "$FX/w/release.env"; printf '%s' "$GATES" ); }
+# a hand config change (replicas) that edits release.yaml: the content gates and values are n/a, the integrity and process gates ran.
+scenario na-config; classified config '["manifest"]'; run_step release.sh
+if (( rc != 0 )); then echo "FAIL: na-config: refused: $(cat "$FX/w/reason" 2>/dev/null)"; fail=1
+else
+  g="$(gates_of)"
+  [[ "$g" == *sast=n/a* && "$g" == *image-scan=n/a* && "$g" == *sbom=n/a* && "$g" == *values=n/a* ]] || { echo "FAIL: na-config: the gates that did not apply are not n/a: $g"; fail=1; }
+  [[ "$g" == *provenance=success* && "$g" == *policy-validation=success* && "$g" == *itsm=success* && "$g" == *agent-gates=success* ]] \
+    || { echo "FAIL: na-config: the gates that applied are not success: $g"; fail=1; }
+  [[ "$g" != *sast=success* && "$g" != *values=success* ]] || { echo "FAIL: na-config: an n/a gate is also shown as a pass: $g"; fail=1; }
+  grep -q 'n/a for it: .*sast' "$FX/out" && grep -q 'promoting .*gates: .*sast=n/a' "$FX/out" || { echo "FAIL: na-config: the log does not say gate=n/a: $(grep -E 'change kind|promoting' "$FX/out")"; fail=1; }
+fi
+# the values gate applies to a config change that touches a values file: success, not n/a.
+scenario na-values; classified config '["values"]'; run_step release.sh
+g="$(gates_of 2>/dev/null)"; [[ "$g" == *values=success* && "$g" == *sast=n/a* ]] || { echo "FAIL: na-values: values must still be judged when a values file changed: $g"; fail=1; }
+# a rollback and an image release: every gate was judged. Nothing is n/a (the content gates of a rollback run as advisory).
+for k in image-release rollback; do
+  scenario "na-$k"; classified "$k" '["values"]'; run_step release.sh
+  g="$(gates_of 2>/dev/null)"; [[ -n "$g" && "$g" != *n/a* ]] || { echo "FAIL: na-$k: nothing is n/a for a $k: $g"; fail=1; }
+done
+# a config change that needs a render check is judged as an image release (the render backstop is not built): nothing n/a.
+scenario na-render; classified config '["manifest"]' required; run_step release.sh
+g="$(gates_of 2>/dev/null)"; [[ -n "$g" && "$g" != *n/a* ]] || { echo "FAIL: na-render: a config change needing a render is an image release: $g"; fail=1; }
+# fail closed: glidepath-api does not answer (no classification route, an error, a classification of another head, no token): no n/a.
+scenario na-down; rm -f "$FX/classification.json"; run_step release.sh
+g="$(gates_of 2>/dev/null)"; [[ -n "$g" && "$g" != *n/a* ]] || { echo "FAIL: na-down: no answer must mean no n/a: $g"; fail=1; }
+grep -q 'no gate is shown as n/a' "$FX/out" || { echo "FAIL: na-down: the log does not say why nothing is n/a"; fail=1; }
+scenario na-other-head; classified config '["manifest"]'; jq '.head = "2222222222222222222222222222222222222222"' "$FX/classification.json" > "$FX/x" && mv "$FX/x" "$FX/classification.json"; run_step release.sh
+g="$(gates_of 2>/dev/null)"; [[ -n "$g" && "$g" != *n/a* ]] || { echo "FAIL: na-other-head: another head's classification must not count: $g"; fail=1; }
+scenario na-no-token; classified config '["manifest"]'; NA_TOKEN_PATH=/nonexistent run_step release.sh
+g="$(gates_of 2>/dev/null)"; [[ -n "$g" && "$g" != *n/a* ]] || { echo "FAIL: na-no-token: no token must mean no n/a: $g"; fail=1; }
+# negative: n/a is only ever for a green (or never-posted) check. A red check of a gate the matrix calls n/a still refuses, and a
+# gate that applies and has no check is still refused.
+scenario na-red; classified config '["manifest"]'
+jq '.check_runs |= map(if .name == "Pipelines as Code CI / sast-" then .conclusion = "failure" else . end)' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"
+expect_refusal na-red "sast (failure).*PROM-03"
+scenario na-applicable-missing; classified config '["manifest"]'
+jq '.check_runs |= map(select(.name != "Pipelines as Code CI / provenance-"))' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"
+expect_refusal na-applicable-missing "provenance (missing)"
 
 # --- releaseGuardrailOverridesByApp: image-scan red on every scenario here ------------------------------------------
 app_scenario() { # name app: a promotable release of <app> with image-scan red

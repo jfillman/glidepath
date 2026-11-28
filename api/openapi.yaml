@@ -643,6 +643,9 @@ paths:
         (`<created> <run> <uid>`) into the release record whose prUrl is that pull request, with the record's resourceVersion (retried on
         a conflict), as glidepath-api's own account: once per run (`already-recorded` after that), and never over the entry of a
         run created later (`superseded`). No record: `no-record`. `ledger` is this commit's `gate.<sha12>.*` entries after the call.
+        A gate that does not apply to the head's change kind is recorded as `n/a`: when a green run's classify step claims it, the verdict is
+        `n/a` only if glidepath-api's own stored classification of the head and the release-guardrails matrix agree, else `failure` with
+        the reason `classification mismatch`.
         With `dryRun=true` nothing is written.
       x-glidepath-tier: T1
       parameters:
@@ -1292,7 +1295,7 @@ components:
         sha: { type: string }
         pullRequest: { type: integer }
         prUrl: { type: string }
-        verdict: { type: string, enum: [success, failure], description: "The verdict recorded (already-recorded: the one recorded before); absent when deferred" }
+        verdict: { type: string, enum: [success, failure, n/a], description: "The verdict recorded (already-recorded: the one recorded before); absent when deferred. n/a: the gate does not apply to the head's change kind, recorded only when the run's classify step, glidepath-api's stored classification and the release-guardrails matrix agree; a claim that does not hold is failure, reason `classification mismatch`" }
         record: { type: string, description: The release record's ConfigMap name }
         key: { type: string, description: "gate.<sha12>.<gate>" }
         reason: { type: string }

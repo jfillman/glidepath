@@ -181,11 +181,11 @@ expect "none: itsm-check is the stub" "$(tasks itsm-check < "${tmp}/none.yaml")"
 expect "none: no itsm-implement" "$(tasks bypass-merge-check < "${tmp}/none.yaml")" "resolve-merged-pr detect-bypass-merge mark-release-merged"
 expect "none: no itsm-close" "$(tasks release-rollback-notify < "${tmp}/none.yaml")" "notify-backstage"
 grep -q 'name: itsm-gate' "${tmp}/none.yaml" && { echo "FAIL: itsm-gate rendered without a provider"; fail=1; }
-grep -q '| `itsm` | [^|]* | not yet real' <(script_of open-release-pr < "${tmp}/none.yaml") || { echo "FAIL: none: PR body must call itsm a stub"; fail=1; }
+grep -q '| `itsm` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | not yet real' <(script_of open-release-pr < "${tmp}/none.yaml") || { echo "FAIL: none: PR body must call itsm a stub"; fail=1; }
 expect "servicenow: itsm-check verifies" "$(tasks itsm-check < "${tmp}/sn.yaml")" "verify-change not-applicable"
 expect "servicenow: implement after merge" "$(tasks bypass-merge-check < "${tmp}/sn.yaml")" "resolve-merged-pr detect-bypass-merge mark-release-merged itsm-implement+continue"
 expect "servicenow: close on rollback" "$(tasks release-rollback-notify < "${tmp}/sn.yaml")" "notify-backstage itsm-close-rolled-back+continue"
-grep -q '| `itsm` | [^|]* | real |' <(script_of open-release-pr < "${tmp}/sn.yaml") || { echo "FAIL: servicenow: PR body must call itsm real"; fail=1; }
+grep -q '| `itsm` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | real |' <(script_of open-release-pr < "${tmp}/sn.yaml") || { echo "FAIL: servicenow: PR body must call itsm real"; fail=1; }
 render --set itsm.provider=webhook --set itsm.webhook.url="${base}/webhook" --set releaseGuardrailOverrides.itsm.required=false > "${tmp}/wh.yaml"
 expect "webhook, not required: advisory" "$(tasks itsm-check < "${tmp}/wh.yaml")" "verify-change-advisory+continue not-applicable"
 grep -q 'ITSM_WEBHOOK_URL' "${tmp}/wh.yaml" || { echo "FAIL: webhook url not rendered"; fail=1; }

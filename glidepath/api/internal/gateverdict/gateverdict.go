@@ -12,7 +12,9 @@
 //   - gate: the gate-name parameter of the caller's own comment-pr TaskRun (what the Pipeline passed it);
 //   - verdict: the Pipeline's DAG tasks and their TaskRuns, with comment-pr's rule: success when every DAG task is done and
 //     every failed one is an -advisory task (ADR-0021); a success past the tasks timeout is a failure, and within a minute of
-//     it nothing is recorded (the same rule as the promotion-ready step).
+//     it nothing is recorded (the same rule as the promotion-ready step). A green run whose classify step says n/a is recorded as
+//     n/a only when glidepath-api's own stored classification of the head and the release-guardrails matrix say the same (CG-4,
+//     applicability.go); otherwise it is a failure, "classification mismatch".
 //
 // One write per PipelineRun: beside gate.<sha12>.<gate> the same patch writes gateRun.<sha12>.<gate> = "<created> <run> <uid>". A
 // second call for the same run writes nothing; a run older than the one that wrote last writes nothing (a slow old run cannot
@@ -107,6 +109,10 @@ type Service struct {
 	Store Store
 	// ServiceAccounts are the task accounts (names in the app's own -cicd namespace) that may ask.
 	ServiceAccounts []string
+	// Classifications and Matrix check a run's n/a claim (applicability.go). Without either, an n/a claim is a classification
+	// mismatch: a failure, never n/a.
+	Classifications Classifications
+	Matrix          Guardrails
 	Now             func() time.Time
 }
 
@@ -140,8 +146,12 @@ func (s *Service) Record(ctx context.Context, c *auth.Caller, ns, name string, d
 		return nil, err
 	}
 	a.Verdict, a.Reason = verdict(run, trs)
-	deferred := ""
 	if a.Verdict == "success" {
+		// n/a is never taken from the run: its claim is checked against the stored classification and the matrix.
+		a.Verdict, a.Reason = s.check(ctx, ns, a, run, trs)
+	}
+	deferred := ""
+	if a.Verdict == "success" || a.Verdict == NA {
 		if left, ok := tasksLeft(run, s.Now()); ok {
 			switch {
 			case left < 0:
