@@ -8,8 +8,8 @@
 # Every pull request to main runs it (change-aware release gates, CG-8; before that I-84 option (a) widened it from
 # release branches to deployable files). The trigger carries no file or branch judgement: it is the one expression every
 # gitops gate shares. A PR that changes no environment (.tekton/, releases/, docs) is green with
-# "nothing to register". The release gates (sast, sbom, image-scan, ...) fire the same way and report n/a when the
-# classifier finds no image change. Delivered only to apps whose deploy.target is k8s-rollout (the
+# "nothing to register". The release gates (sast, sbom, image-scan, ...) fire the same way; each does what the
+# classifier's change kind and the gate matrix say (n/a for a PR with nothing deployable). Delivered only to apps whose deploy.target is k8s-rollout (the
 # registry entry's `targets`). app-name picks the app repo's cicd.yaml (the environment's chart, which environments
 # are protected) and the namespace each environment renders into.
 apiVersion: tekton.dev/v1

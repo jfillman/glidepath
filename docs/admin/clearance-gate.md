@@ -23,8 +23,9 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
   on **every pull request to `main`**, whatever its branch or files: the one trigger expression every gitops gate shares
   (change-aware release gates CG-8; before it, owner decision I-84 option (a) widened it from `release-*` branches to
   deployable files). A PR that changes no environment the fetch step recognises (`.tekton/`, `releases/`, docs) is green
-  with "nothing to register". The other release gates (sast, sbom, image-scan, provenance, ...) fire the same way and
-  report n/a when the classifier finds no image change. The trigger is tested with cel-go in `hack/ci/build-exemption-cel`.
+  with "nothing to register". The other release gates (sast, sbom, image-scan, provenance, ...) fire the same way; what each
+  does is the classifier's call and the gate matrix's (`release-guardrails.md`): every gate but `agent-gates` is n/a for a PR
+  with nothing deployable, and for a config change each follows its own row and narrowing. The trigger is tested with cel-go in `hack/ci/build-exemption-cel`.
 - **A PR that is not a release** (a person's or an agent's hand edit): there is no release record for it, so the proposer is
   the PR's author and its provenance is the agent gates' verdict on the PR (as for any PR); the tier comes from the rendered
   diff exactly as for a release (a `replicas` change to the Rollout is tier 2, held for one owner who is not the author; a
@@ -361,8 +362,8 @@ What a required check does:
 - **A release to an environment Clearance does not protect** is registered and cleared at tier 0 (`unprotected`), so
   requiring the check does not stop it. Only a cluster with no Clearance still skips an environment that is not
   `production: true` (`skipped`). Tests: `clearance_gate_protection_test.sh`, `clearance_gate_parity_test.sh`.
-- **Not a release PR** (a replicas change, say): the check is unaffected, and the other release gates report n/a for a
-  change with no image (CG-3, CG-8).
+- **Not a release PR** (a replicas change, say): the check is unaffected, and the other release gates follow the
+  matrix for a config change (`release-guardrails.md`: the image gates are n/a, the others run or narrow per their row; CG-3, CG-8).
 
 **Parity with Clearance's Argo CD plugin.** The task renders the tree the plugin renders, so the clearance a PR earned
 is found by tree at sync. `tests/clearance_gate_parity_test.sh` (catalog CI) holds it against the plugin's recorded

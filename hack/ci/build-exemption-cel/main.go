@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/cel-go/cel"
 )
@@ -173,13 +174,13 @@ func gatesFire() int {
 }
 
 var (
-	tmoRe  = regexp.MustCompile(`(?m)^    (tasks|finally|pipeline): "(\d+)m"`)
+	tmoRe  = regexp.MustCompile(`(?m)^    (tasks|finally|pipeline): "?([^"\s#]+)"?`)
 	hasFin = regexp.MustCompile(`(?m)^  timeouts:`)
 )
 
 // The smallest time a check task needs on top of finally: what comment-pr and the verdict take on a slow day (I-85:
 // cicd-validate went red when comment-pr took 3m21s of a 5m tasks budget shared with finally).
-const checkBudgetMinutes = 5
+const checkBudget = 5 * time.Minute
 
 // timeoutLint: Tekton counts finally against timeouts.tasks, so tasks >= finally + the check budget and
 // pipeline >= tasks + finally, for every onboarding template that sets them.
@@ -198,22 +199,32 @@ func timeoutLint() int {
 		if !hasFin.Match(src) {
 			continue
 		}
-		v := map[string]int{}
+		// Tekton takes any Go duration ("300s", "1h30m"): parse each value as one, and fail on one that is not, never skip it.
+		v := map[string]time.Duration{}
+		name := filepath.Base(filepath.Dir(f)) + "/" + filepath.Base(f)
+		bad := false
 		for _, m := range tmoRe.FindAllSubmatch(src, -1) {
-			n := 0
-			fmt.Sscanf(string(m[2]), "%d", &n)
-			v[string(m[1])] = n
+			d, err := time.ParseDuration(string(m[2]))
+			if err != nil {
+				failed++
+				bad = true
+				fmt.Printf("FAIL %-55s timeouts.%s %q is not a duration\n", name, m[1], m[2])
+				continue
+			}
+			v[string(m[1])] = d
+		}
+		if bad {
+			continue
 		}
 		tasks, fin, pipe := v["tasks"], v["finally"], v["pipeline"]
 		if fin == 0 {
-			continue
+			continue // no finally (a pipeline-only budget): nothing for tasks to reserve room for
 		}
 		checked++
-		name := filepath.Base(filepath.Dir(f)) + "/" + filepath.Base(f)
-		if tasks < fin+checkBudgetMinutes || (pipe != 0 && pipe < tasks+fin) || (pipe == 0 && tasks != 0) {
+		if tasks < fin+checkBudget || (pipe != 0 && pipe < tasks+fin) || (pipe == 0 && tasks != 0) {
 			failed++
-			fmt.Printf("FAIL %-55s tasks=%dm finally=%dm pipeline=%dm (need tasks >= finally+%dm, pipeline set and >= tasks+finally)\n",
-				name, tasks, fin, pipe, checkBudgetMinutes)
+			fmt.Printf("FAIL %-55s tasks=%v finally=%v pipeline=%v (need tasks >= finally+%v, pipeline set and >= tasks+finally)\n",
+				name, tasks, fin, pipe, checkBudget)
 		}
 	}
 	if checked < 10 {
