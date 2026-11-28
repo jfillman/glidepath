@@ -30,6 +30,8 @@ case "${url}" in
   */repos/o/gitops-app/pulls/77/commits*page=1) printf '%s' "${API_COMMITS}" ;;
   */repos/o/gitops-app/pulls/77/commits*) printf '%s' '[]' ;;
   */repos/o/gitops-app/pulls/77/reviews*page=1) printf '%s' "${API_REVIEWS}" ;;
+  */repos/o/gitops-app/pulls/77/reviews*page=2*) printf '%s' "${API_REVIEWS_P2:-[]}" ;;
+  */repos/o/gitops-app/pulls/77/reviews*page=3*) printf '%s' "${API_REVIEWS_P3:-[]}" ;;
   */repos/o/gitops-app/pulls/77/reviews*) printf '%s' '[]' ;;
   */repos/o/gitops-app/pulls/77) printf '%s' "${API_PR}" ;;
   *) echo "curl stub: unexpected URL ${url}" >&2; exit 22 ;;
@@ -92,7 +94,7 @@ run() {
 }
 check() { [[ "$2" == $3 ]] || { echo "FAIL $1: got '$2' want '$3'"; [[ -s "${tmp}/stderr" ]] && sed 's/^/    /' "${tmp}/stderr" | tail -5; fail=1; }; }
 
-export API_COMMITS API_PR API_REVIEWS API_COMMIT_PULLS POLICY APP_CONFIG GITSIGN_OK PRN
+export API_REVIEWS_P2 API_REVIEWS_P3 API_COMMITS API_PR API_REVIEWS API_COMMIT_PULLS POLICY APP_CONFIG GITSIGN_OK PRN
 API_REVIEWS='[]'; APP_CONFIG=''; GITSIGN_OK=''; API_COMMIT_PULLS='[{"number":77}]'; PRN=77
 
 # --- 1. gitsign: every commit signed ------------------------------------------------------------------------------------------
@@ -164,6 +166,19 @@ POLICY="$(policy true sloppy '["jfillman"]' 0)"
 check "an unknown mode fails closed" "$(run "${S}")" "1||FAIL: release-signing policy for app: githubMerge.mode 'sloppy' is not merger or strict"
 POLICY="$(policy true merger '["jfillman"]' '"x"')"
 check "a requiredApprovals that is not a number fails closed" "$(run "${S}")" "1||FAIL: release-signing policy for app: githubMerge.requiredApprovals*"
+
+# review pagination: the approvals are read to the end, and 300 reviews (a full third page) cannot be, so that fails closed
+POLICY="$(policy true merger '["jfillman","riley-roooo"]' 1)"; API_COMMITS="$(commits_of "${S}")"; API_PR="$(pr_of "${S}" jfillman User 1)"
+noise() { jq -cn --arg c "${S}" --argjson n "$1" '[range(0;$n) | {user: {login: ("outsider-\(.)")}, state: "COMMENTED", commit_id: $c, submitted_at: "2026-11-20T00:00:00Z"}]'; }
+API_REVIEWS="$(jq -c --argjson a "[$(review riley-roooo APPROVED "${S}" 2026-11-20T01:00:00Z)]" '$a + .' <<<"$(noise 99)")"; API_REVIEWS_P2="$(noise 100)"; API_REVIEWS_P3="$(noise 99)"
+check "299 reviews with an early qualifying approval pass" "$(run "${S}")" "0|reviewed-merge|"
+API_REVIEWS_P3="$(noise 100)"
+check "300 reviews (a full third page) fail closed even with a qualifying approval" "$(run "${S}")" "1||FAIL: gitops PR #77 has 300 or more reviews*"
+API_REVIEWS_P3="$(jq -c --argjson w "[$(review riley-roooo CHANGES_REQUESTED "${S}" 2026-11-20T02:00:00Z)]" '. + $w' <<<"$(noise 99)")"
+check "a withdrawal as review 300 is read (299 + it is still on page 3, which is full: fail closed)" "$(run "${S}")" "1||FAIL: *300 or more reviews*"
+API_REVIEWS_P3='[]'; API_REVIEWS_P2="$(jq -c --argjson w "[$(review riley-roooo CHANGES_REQUESTED "${S}" 2026-11-20T02:00:00Z)]" '. + $w' <<<"$(noise 99)")"
+check "a withdrawal on page 2 is read: the approval is gone" "$(run "${S}")" "1||FAIL: *0 qualifying*"
+API_REVIEWS_P2='[]'; API_REVIEWS_P3='[]'
 
 # a mix: some commits gitsign-signed, one not, approved: passes by review
 POLICY="$(policy true merger '["jfillman","riley-roooo"]' 1)"; API_COMMITS="$(commits_of "${G}" "${S}")"; API_PR="$(pr_of "${S}" jfillman User 2)"; GITSIGN_OK="${G}"
