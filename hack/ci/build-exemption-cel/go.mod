@@ -2,7 +2,10 @@ module github.com/jfillman/glidepath/hack/ci/build-exemption-cel
 
 go 1.22
 
-require github.com/google/cel-go v0.22.1
+require (
+	github.com/google/cel-go v0.22.1
+	gopkg.in/yaml.v3 v3.0.1
+)
 
 require (
 	cel.dev/expr v0.18.0 // indirect
