@@ -174,9 +174,31 @@ func gatesFire() int {
 }
 
 var (
-	tmoRe  = regexp.MustCompile(`(?m)^    (tasks|finally|pipeline): *["']?([^"'\s#]+)["']?`)
-	hasFin = regexp.MustCompile(`(?m)^  timeouts:`)
+	timeoutsRe = regexp.MustCompile(`(?m)^( *)timeouts:[ \t]*$`)
+	tmoKeyRe   = regexp.MustCompile(`^( +)(tasks|finally|pipeline): *["']?([^"'\s#]+)["']?`)
 )
+
+// timeouts returns the tasks, finally and pipeline values of a template's spec.timeouts block, whatever its indentation: the lines
+// below `timeouts:` that are indented deeper than it. ok is false for a template with no timeouts block.
+func timeouts(src []byte) (vals map[string]string, ok bool) {
+	m := timeoutsRe.FindSubmatchIndex(src)
+	if m == nil {
+		return nil, false
+	}
+	base := m[3] - m[2]
+	vals = map[string]string{}
+	for _, line := range strings.Split(string(src[m[1]:]), "\n") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		k := tmoKeyRe.FindStringSubmatch(line)
+		if k == nil || len(k[1]) <= base {
+			break
+		}
+		vals[k[2]] = k[3]
+	}
+	return vals, true
+}
 
 // The smallest time a check task needs on top of finally: what comment-pr and the verdict take on a slow day (I-85:
 // cicd-validate went red when comment-pr took 3m21s of a 5m tasks budget shared with finally).
@@ -196,22 +218,23 @@ func timeoutLint() int {
 		if err != nil {
 			panic(err)
 		}
-		if !hasFin.Match(src) {
+		raw, ok := timeouts(src)
+		if !ok {
 			continue
 		}
 		// Tekton takes any Go duration ("300s", "1h30m"): parse each value as one, and fail on one that is not, never skip it.
 		v := map[string]time.Duration{}
 		name := filepath.Base(filepath.Dir(f)) + "/" + filepath.Base(f)
 		bad := false
-		for _, m := range tmoRe.FindAllSubmatch(src, -1) {
-			d, err := time.ParseDuration(string(m[2]))
+		for key, val := range raw {
+			d, err := time.ParseDuration(val)
 			if err != nil {
 				failed++
 				bad = true
-				fmt.Printf("FAIL %-55s timeouts.%s %q is not a duration\n", name, m[1], m[2])
+				fmt.Printf("FAIL %-55s timeouts.%s %q is not a duration\n", name, key, val)
 				continue
 			}
-			v[string(m[1])] = d
+			v[key] = d
 		}
 		if bad {
 			continue
