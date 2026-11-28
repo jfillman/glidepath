@@ -54,6 +54,8 @@ for d in yaml.safe_load_all(open(path)):
                 vals.append("ROLLBACK-ELIGIBLE")
             if w["input"].endswith(".results.applicability)"):
                 vals.append(",".join(w["values"]))
+            if w["input"].endswith(".results.judged-kind)"):
+                vals.append("judged-%s-%s" % (w["operator"], ",".join(w["values"])))
         out.append("%s%s@%s" % (t["name"], "+continue" if t.get("onError") == "continue" else "", "/".join(vals) or "-"))
     print(" ".join(out))
 PY
@@ -71,7 +73,7 @@ expect "qa-check (required)" "$(shape "$work/required.yaml" qa-check)" \
 expect "api-compat-check (advisory by registry)" "$(shape "$work/default.yaml" api-compat-check)" \
   "first=extract-promoted-image:api-compat compare-api-advisory+continue@advisory not-applicable@n/a"
 expect "provenance-check" "$(shape "$work/default.yaml" provenance-check)" \
-  "first=classify:provenance verify@run verify-provenance@run not-applicable@n/a"
+  "first=classify:provenance verify@run/judged-notin-config verify-provenance@run/judged-notin-config verify-gitops-change@run/judged-in-config not-applicable@n/a"
 expect "values-check" "$(shape "$work/default.yaml" values-check)" \
   "first=fetch:values render@run,advisory validate@run,advisory not-applicable@n/a"
 expect "policy-validation-check" "$(shape "$work/default.yaml" policy-validation-check)" \
@@ -107,7 +109,7 @@ done
 yq 'select(.kind == "StepAction" and .metadata.name == "classify-change") | .spec.script' "$work/default.yaml" > "$work/classify.sh"
 [[ -s "$work/classify.sh" ]] || { echo "FAIL: no classify-change StepAction rendered"; exit 1; }
 mkdir -p "$work/res" "$work/bin" "$work/lib" "$work/sa"
-for r in change-kind applicability change-reason gate-table classification-source rollback-applicability classification-reason; do
+for r in change-kind judged-kind applicability change-reason gate-table classification-source rollback-applicability classification-reason; do
   sed -i.bak "s#\$(step.results.${r}.path)#${work}/res/${r}#g" "$work/classify.sh"
 done
 grep -q 'step.results' "$work/classify.sh" && { echo "FAIL: an unreplaced result path in the classify script"; fail=1; }
@@ -227,6 +229,19 @@ expect "values is not narrowed by protection" "$(prot values "$CFGV" "$CICD_DEV"
 expect "a production: false environment narrows nothing else: provenance runs" "$(prot provenance "$CFGV" "$CICD_DEV")" "run"
 expect "every gate's invocation records the same itsm answer (values reads protection too)" "$(prot values "$CFGV" "$CICD_DEV" >/dev/null; jq -r '.itsm' "$work/res/gate-table")" "n/a:unprotected-environment"
 expect "the gate table agrees" "$(prot itsm "$CFGV" "$CICD_DEV" >/dev/null; jq -r '.itsm' "$work/res/gate-table")" "n/a:unprotected-environment"
+# CG-5: judged-kind is what provenance's config variant `when`s read. Only a config change that needs no render check, answered by the API
+# for this head, is judged config; every doubt is judged an image release (the two image checks keep running).
+jk() { classify provenance "$1" "$2" >/dev/null; cat "$work/res/judged-kind"; }
+expect "judged-kind: a config change" "$(jk 200 "$CFGV")" "config"
+expect "judged-kind: an image release" "$(jk 200 "$IR")" "image-release"
+expect "judged-kind: a rollback" "$(jk 200 "$RB")" "rollback"
+expect "judged-kind: a no-op" "$(jk 200 "$NOOP")" "no-op"
+expect "judged-kind: a config change that needs a render check is an image release" "$(jk 200 "$CFGR")" "image-release"
+expect "judged-kind: an unknown kind is an image release" "$(jk 200 "$(cls future-kind "[]")")" "image-release"
+expect "judged-kind: glidepath-api answering 403 is an image release" "$(jk 403 '{"error": "no"}')" "image-release"
+expect "judged-kind: glidepath-api unreachable is an image release" "$(jk 000 '')" "image-release"
+expect "judged-kind: an answer for another head is an image release" "$(jk 200 "$(cls config '[]' | jq -c '.head = "3333333333333333333333333333333333333333"')")" "image-release"
+expect "judged-kind: a source-repo pin PR is an image release" "$(classify provenance 200 "$CFGV" https://github.com/acme/shop >/dev/null; cat "$work/res/judged-kind")" "image-release"
 
 classify values 200 "$CFGM" >/dev/null
 expect "values n/a names its reason" "$(cat "$work/res/change-reason")" \

@@ -1139,6 +1139,9 @@ Task's own params repo-url, revision and pr-number and the volume github-token-b
 - name: applicability
   description: "CG-3: run | advisory | n/a for this gate - the gate Pipeline's `when`s read it."
   value: $(steps.classify.results.applicability)
+- name: judged-kind
+  description: "CG-5: the kind the gates judged (an unknown kind, an unavailable classification and a change whose images only a render can show are image-release); a gate's config variant runs only for config."
+  value: $(steps.classify.results.judged-kind)
 - name: change-reason
   description: "CG-3: why, in one line."
   value: $(steps.classify.results.change-reason)
@@ -1215,4 +1218,99 @@ gate's row must never advise, and a gate that is not required never runs (requir
 {{- fail (printf "releaseGuardrails: %s is required but its kinds row advises; its Pipeline picks the hard or advisory path from required - set required: false instead of advisory kinds (docs/admin/release-guardrails.md, \"Change kinds\")" .gate) -}}
 {{- end -}}
 {{- $p | toJson -}}
+{{- end -}}
+
+{{- /*
+glidepath-catalog.signingPolicyShell (CG-5, docs/admin/commit-signing.md "A config change"): the shell function load_signing_policy, the
+release-signing policy of one app as verify-commit-signature reads it, for the two Tasks that judge a gitops PR itself
+(verify-gitops-change, verify-gitops-merge). Needs `fail` (a function that exits non-zero), kubectl, jq, and the env APP_NAME,
+APP_NAMESPACE (the app's -cicd namespace) and CATALOG_NAMESPACE. It sets
+  allowed_emails    the gitsign signers allowed for the app, one per line
+  gm_enabled        "true" only when the GitHub-merge path is on for the app
+  gm_mode           merger | strict (cicd.yaml can only tighten it, to strict)
+  gm_approvals      whole number: the higher of the policy's requiredApprovals and cicd.yaml's
+  gm_mergers        allowed GitHub logins, lowercase, one per line
+The same merge rules as verify-commit-signature; only what a config change needs is read here.
+*/ -}}
+{{- define "glidepath-catalog.signingPolicyShell" -}}
+load_signing_policy() {
+  local policy_doc policy app_config dev_mode dev_approvals
+  policy_doc="$(kubectl get configmap release-signing-policy -n "${CATALOG_NAMESPACE}" -o jsonpath='{.data.policy\.json}')" || policy_doc=""
+  [[ -n "${policy_doc}" ]] || fail "release-signing-policy in ${CATALOG_NAMESPACE} has no policy.json - the catalog chart renders it; refusing to judge a change without a policy"
+  policy="$(jq -c --arg app "${APP_NAME}" '(.defaults // {}) * (.apps[$app] // {})' <<<"${policy_doc}")" || fail "release-signing-policy is not JSON"
+  allowed_emails="$(jq -r '(.allowedCommitSigners // [])[] | strings' <<<"${policy}" | sed -E 's/^\s+|\s+$//g' | { grep -v '^$' || true; })"
+  gm_enabled="$(jq -r '.githubMerge.enabled // false' <<<"${policy}")"
+  gm_mode="$(jq -r '.githubMerge.mode // "merger"' <<<"${policy}")"
+  gm_approvals="$(jq -r '.githubMerge.requiredApprovals // 0' <<<"${policy}")"
+  gm_mergers="$(jq -r '(.githubMerge.allowedMergers // [])[] | strings | ascii_downcase' <<<"${policy}" | sed -E 's/^\s+|\s+$//g' | { grep -v '^$' || true; })"
+  # The app's own cicd.yaml can only TIGHTEN: strict wins over merger, the higher approval count wins.
+  app_config="$(kubectl get configmap "${APP_NAME}-policy-config" -n "${APP_NAMESPACE}" -o json 2>/dev/null || echo '{}')"
+  dev_mode="$(jq -r '.data["github-merge-mode"] // ""' <<<"${app_config}")"
+  dev_approvals="$(jq -r '.data["github-merge-required-approvals"] // "0"' <<<"${app_config}")"
+  [[ "${dev_mode}" == "strict" ]] && gm_mode="strict"
+  [[ "${dev_approvals}" =~ ^[0-9]+$ ]] || dev_approvals=0
+  [[ "${gm_approvals}" =~ ^[0-9]+$ ]] || fail "release-signing policy for ${APP_NAME}: githubMerge.requiredApprovals '${gm_approvals}' is not a whole number"
+  (( dev_approvals > gm_approvals )) && gm_approvals="${dev_approvals}"
+  [[ "${gm_mode}" == "merger" || "${gm_mode}" == "strict" ]] || fail "release-signing policy for ${APP_NAME}: githubMerge.mode '${gm_mode}' is not merger or strict"
+  return 0
+}
+{{- end -}}
+
+{{- /*
+glidepath-catalog.webFlowVerifyShell (CG-5): the shell function web_flow_verify <sha> <label>, the check that a commit is one GitHub's
+web-flow key signed as GitHub itself, shared by verify-commit-signature (an app commit's merge) and verify-gitops-merge (a gitops PR's
+merge, after it lands) so the pinned keys live in one place. Run inside a git repository that holds <sha>. It calls `fail <message>`
+(a function that exits) for a signature that does not verify against the keyring baked into the toolbox image, an unknown or retired
+key, or a committer that is not GitHub, and otherwise sets key_id (the last 16 hex of the key's fingerprint). Env: WEB_FLOW_KEYRING
+(default /etc/glidepath/github-web-flow.gpg). Tests: tests/verify_commit_signature_test.sh (real recorded commits).
+*/ -}}
+{{- define "glidepath-catalog.webFlowVerifyShell" -}}
+web_flow_verify() { # <sha> <label>
+  local sha="$1" label="$2" keyring gpg_wrapper gpg_status status_lines sig_ts primary_fpr key_not_after
+  local headers; headers="$(git cat-file commit "${sha}" | sed '/^$/q')"
+  # 1. Signature. git splits the commit into signature + signed payload exactly as it
+  #    signs it (a hand-rolled split got the trailing newline wrong on GitHub's
+  #    newline-less messages - BADSIG on every real one); gpgv checks it against a
+  #    keyring that holds only GitHub's web-flow keys, baked into the toolbox image
+  #    with a fingerprint assert, never fetched at verify time. git's own exit code
+  #    is not used: it reads an expired key's valid signature (EXPKEYSIG) as bad.
+  keyring="${WEB_FLOW_KEYRING:-/etc/glidepath/github-web-flow.gpg}"
+  [[ -s "${keyring}" ]] || fail "the GitHub web-flow keyring ${keyring} is missing from the toolbox image"
+  gpg_wrapper="$(mktemp)"
+  cat > "${gpg_wrapper}" <<'WRAP'
+#!/usr/bin/env bash
+# git calls: <program> --keyid-format=long --status-fd=1 --verify <sigfile> -
+sig=""; prev=""
+for a in "$@"; do [[ "${prev}" == "--verify" ]] && sig="${a}"; prev="${a}"; done
+exec gpgv --status-fd 1 --keyring "${WEB_FLOW_KEYRING_PATH}" "${sig}" -
+WRAP
+  chmod +x "${gpg_wrapper}"
+  gpg_status="$(WEB_FLOW_KEYRING_PATH="${keyring}" git -c gpg.program="${gpg_wrapper}" verify-commit --raw "${sha}" 2>&1 || true)"
+  status_lines="$(grep -E '^\[GNUPG:\] ' <<<"${gpg_status}" || true)"
+  if grep -qE '^\[GNUPG:\] (BADSIG|ERRSIG|NO_PUBKEY|REVKEYSIG) ' <<<"${status_lines}"; then
+    fail "${label}: the OpenPGP signature does not verify against GitHub's web-flow keys ($(grep -oE '^\[GNUPG:\] (BADSIG|ERRSIG|NO_PUBKEY|REVKEYSIG) [0-9A-F]+' <<<"${status_lines}" | head -1 | cut -d' ' -f2-)) - signed by an unknown key, or altered after signing"
+  fi
+  [[ "$(grep -cE '^\[GNUPG:\] VALIDSIG ' <<<"${status_lines}")" == "1" ]] \
+    || fail "${label}: gpgv reported no single valid signature: ${status_lines:-(no status output)}"
+  # VALIDSIG <signing fpr> <date> <sig timestamp> <expiry> <ver> <reserved> <pk algo> <hash algo> <class> <primary fpr>
+  read -r _ _ _ _ sig_ts _ _ _ _ _ _ primary_fpr <<<"$(grep -E '^\[GNUPG:\] VALIDSIG ' <<<"${status_lines}")"
+  # Pinned web-flow keys: the primary fingerprint, and the last signature time it is
+  # accepted for (0 = no limit). The 2017 key expired when GitHub rotated on
+  # 2024-01-16T20:00:00Z (its own expiry, 1705435200). A new key fails closed with its
+  # fingerprint in the message: add it here AND to the toolbox keyring
+  # (catalog/toolbox/github-web-flow.asc + the Dockerfile's assert), then rebuild.
+  case "${primary_fpr}" in
+    968479A1AFF927E37D1A566BB5690EEEBB952194) key_not_after=0 ;;
+    5DE3E0509C47EA3CF04A42D34AEE18F83AFDEB23) key_not_after=1705435200 ;;
+    *) fail "${label}: signed by unknown GitHub key ${primary_fpr} - GitHub may have rotated its web-flow key; see docs/admin/commit-signing.md (Rotation)" ;;
+  esac
+  if (( key_not_after > 0 && sig_ts >= key_not_after )); then
+    fail "${label}: signed by GitHub's retired web-flow key ${primary_fpr} after it expired (signature time ${sig_ts})"
+  fi
+  key_id="${primary_fpr: -16}"
+
+  # 2. Committer. GitHub's merge button commits as GitHub itself.
+  grep -qE '^committer GitHub <noreply@github\.com> ' <<<"${headers}" \
+    || fail "${label}: web-flow-signed but the committer is $(grep -m1 '^committer ' <<<"${headers}" | sed -E 's/^committer (.*) [0-9]+ [-+][0-9]{4}$/\1/'), not GitHub <noreply@github.com>"
+}
 {{- end -}}

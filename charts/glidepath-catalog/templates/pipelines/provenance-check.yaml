@@ -44,9 +44,12 @@ spec:
         not required for cloud targets, and a pin commit carries no X-App-Commit trailer.
   tasks:
     # CG-3 (docs/admin/release-guardrails.md "Change kinds"): the classify step as a small first task of its own, since the
-    # two checks below run in parallel (the one extra pod of change kinds). provenance is locked to run for an image
-    # release, a rollback and a config change (its config variant is CG-5; until then a config change meets the image
-    # release checks), and is n/a only for a change with nothing deployable in it.
+    # checks below run in parallel (the one extra pod of change kinds). provenance is locked to run for an image
+    # release, a rollback and a config change, and is n/a only for a change with nothing deployable in it.
+    # CG-5 (docs/admin/commit-signing.md, "A config change"): a change JUDGED a config change (judged-kind: a config change
+    # that needs no render check, from glidepath-api's answer) brings no new image, so the app commit and the SLSA half do
+    # not apply and verify-gitops-change judges the gitops PR itself instead. Every other judgement - an image release, a
+    # rollback, an unknown kind, an unavailable classification (judged-kind image-release) - keeps the two image checks.
     {{- $plan := include "glidepath-catalog.singlePathPlan" (dict "root" . "gate" "provenance") | fromJson }}
     - name: classify
       taskRef:
@@ -66,6 +69,7 @@ spec:
       when:
         - { input: $(params.commit-signature), operator: notin, values: ["false"] }
         {{- include "glidepath-catalog.applicabilityWhen" (dict "from" "classify" "values" (list "run")) | nindent 8 }}
+        - { input: $(tasks.classify.results.judged-kind), operator: notin, values: ["config"] }
       taskRef:
         resolver: cluster
         params:
@@ -83,11 +87,33 @@ spec:
       runAfter: [classify]
       when:
         {{- include "glidepath-catalog.applicabilityWhen" (dict "from" "classify" "values" (list "run")) | nindent 8 }}
+        - { input: $(tasks.classify.results.judged-kind), operator: notin, values: ["config"] }
       taskRef:
         resolver: cluster
         params:
           - { name: kind, value: task }
           - { name: name, value: verify-image-provenance }
+          - { name: namespace, value: {{ .Release.Namespace }} }
+      params:
+        - { name: repo-url, value: $(params.repo-url) }
+        - { name: revision, value: $(params.revision) }
+        - { name: pr-number, value: $(params.pr-number) }
+        - { name: app-namespace, value: $(params.app-namespace) }
+        - { name: app-name, value: $(params.app-name) }
+
+    # CG-5: the config variant. Runs only when the classify step answered run and judged the head a config change; its results
+    # (signature-detail, findings-summary) are read by the PR comment like verify's.
+    - name: verify-gitops-change
+      runAfter: [classify]
+      when:
+        - { input: $(params.commit-signature), operator: notin, values: ["false"] }
+        {{- include "glidepath-catalog.applicabilityWhen" (dict "from" "classify" "values" (list "run")) | nindent 8 }}
+        - { input: $(tasks.classify.results.judged-kind), operator: in, values: ["config"] }
+      taskRef:
+        resolver: cluster
+        params:
+          - { name: kind, value: task }
+          - { name: name, value: verify-gitops-change }
           - { name: namespace, value: {{ .Release.Namespace }} }
       params:
         - { name: repo-url, value: $(params.repo-url) }

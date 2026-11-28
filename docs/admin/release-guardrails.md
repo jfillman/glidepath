@@ -340,7 +340,7 @@ The matrix with the chart defaults (`effective`, the `release-guardrails` Config
 | `sbom` | content | run | advisory | n/a | n/a |
 | `api-compat` | content | advisory (`required: false`) | advisory | n/a | n/a |
 | `qa` | content | advisory (`required: false`) | advisory | n/a | n/a |
-| `provenance` | integrity | run (locked) | run (never n/a) | run (never n/a) | n/a |
+| `provenance` | integrity | run (locked) | run (never n/a) | run (never n/a): the config variant, the gitops PR's own signatures or reviews ([commit-signing.md](commit-signing.md#a-config-change-cg-5)) | n/a |
 | `values` | integrity | run | run | run | n/a |
 | `policy-validation` | integrity | run | run | run | n/a |
 | `agent-gates` (or `agent-identity`, `agent-scope`) | integrity | run | run | run | run |
