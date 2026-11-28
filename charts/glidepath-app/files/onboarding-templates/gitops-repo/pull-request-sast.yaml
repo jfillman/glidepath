@@ -27,9 +27,12 @@ metadata:
   annotations:
     # on-cel-expression, not on-event/on-target-branch - PaC ignores those two entirely
     # once a CEL expression is present, so this expression has to carry the whole
-    # condition. release-<sha>-<timestamp> (open-release-pr.yaml's branch convention)
-    # distinguishes a real release-promotion PR from any other PR (e.g. onboarding-resync,
-    # which has no promoted image to scan).
+    # condition. Every gitops gate carries this identical expression: every PR to main, whatever its
+    # branch or files (change-aware release gates, CG-8), so every required check reports on every PR and
+    # an enforced ruleset can merge a PR that changes nothing deployable. What the gate does for the PR
+    # is the classifier's call (classify-change): a release PR runs it, a PR with nothing deployable
+    # (onboarding-resync, Release Record, docs) reports "n/a". hack/ci/build-exemption-cel asserts the
+    # expressions are identical.
     #
     # Per-commit verification is intentional, not restricted to body.action == "opened":
     # that restriction was tried once to stop duplicate PR comments on a second commit,
@@ -45,12 +48,10 @@ metadata:
     # source_branch replace the body fields (2026-11-01): a /retest comment's issue_comment
     # body has no pull_request key either, so has(body.pull_request) skipped every check on a
     # bare /retest; PaC fills the branches from the PR for a comment.
-    # `!startsWith("release-record-")` (2026-10-09): Tower's Release Record poller opens
-    # PRs on this repo from release-record-<app>-<hash> branches that only add
-    # releases/<app>@<version>.yaml - no image is promoted, so every image-centric gate
-    # failed on them ("no release.yaml changed"), 135 of 284 historical
-    # extract-promoted-image runs. Those PRs are not releases; the gates don't apply.
-    pipelinesascode.tekton.dev/on-cel-expression: 'event == "pull_request" && target_branch == "main" && source_branch.startsWith("release-") && !source_branch.startsWith("release-record-")'
+    # release-record-* PRs (Tower's Release Record poller, which only adds releases/<app>@<version>.yaml)
+    # used to be excluded here (2026-10-09). They now fire like every PR and classify as no-op, so each
+    # gate reports n/a and the PR can merge under an enforced ruleset.
+    pipelinesascode.tekton.dev/on-cel-expression: 'event == "pull_request" && target_branch == "main"'
     pipelinesascode.tekton.dev/max-keep-runs: "5"
 spec:
   pipelineRef:

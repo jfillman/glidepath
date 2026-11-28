@@ -4,6 +4,13 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### Every gitops gate runs on every PR to main (CG-8, CG-9)
+
+- Every `OT/gitops-repo/pull-request-<gate>.yaml` carries one trigger, `event == "pull_request" && target_branch == "main"`: no `release-*` branch clause, no changed-file predicate (clearance-gate and values lose theirs; the deployable-files predicate lives in the classifier). A PR that changes nothing deployable (onboarding resync, Release Record, docs, `.tekton/`-only) classifies as no-op and every gate but `agent-gates` reports n/a, so every required check reports on every PR and the guardrail ruleset can be enforced.
+- The I-85 timeouts (`tasks >= finally + check budget`, `pipeline >= tasks + finally`) already held in every template; they are now a CI lint.
+- `hack/ci/build-exemption-cel` asserts the eleven gitops gate triggers are identical and fire for `release-record-*`, `.tekton/`-only, `releases/`-only and docs-only PRs, and runs the timeout lint over every onboarding template.
+- Rollout: templates reach an app's gitops repo on its next helm upgrade and a resync PR. Re-run `hack/apply-guardrail-ruleset.sh` only after every resync has merged. Docs: `release-guardrails.md`, `clearance-gate.md`, `github-ruleset.md`.
+
 ### itsm on a config change: protected requires a change request, unprotected is n/a (CG-6)
 
 - **Narrowing.** `itsm` has `narrow: { config: [unprotected-environment] }`. The classify step reads each changed environment's protection through `files/lib/protection.sh` and adds `protected` to the classification it holds (glidepath-api does not store it): with a Clearance on the cluster, or a `cicd.yaml` that is missing or unreadable, nothing is known and everything counts as protected, so `itsm` runs; with no Clearance an environment is unprotected only when `cicd.yaml` says `production: false` (exactly), and the change is n/a only when every environment it changes is. An image release, a rollback, a render-check config change and any doubt always run.

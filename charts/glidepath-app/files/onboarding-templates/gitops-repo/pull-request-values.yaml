@@ -1,8 +1,8 @@
 # BOILERPLATE - real. The values-validation gate: runs the validator image (default: Airframe's
 # airframe-validate) against the values files this PR changes. See pull-request-sbom.yaml for the shared pattern.
 #
-# Unlike the release-branch-only gates, this runs on EVERY pull request to main that touches a values.yaml, so a
-# human's or an agent's hand edit is checked the same as a release PR. `files.all` is PaC's changed-file list.
+# Fires on every pull request to main, like every gitops gate (CG-8); a human's or an agent's hand edit is checked the
+# same as a release PR, and a PR the classifier finds has no values change reports n/a (the Pipeline's classify step).
 # It also runs when only a release.yaml changes (deploy.releaseFile, D9/AF-5), so every release PR carries this
 # check and detect-bypass-merge never reads it as "missing". With no values.yaml in the change, validate-values
 # passes with a note.
@@ -15,7 +15,7 @@ metadata:
   labels:
     hangar.io/app: "<APP_NAME>"
   annotations:
-    pipelinesascode.tekton.dev/on-cel-expression: 'event == "pull_request" && target_branch == "main" && files.all.exists(f, f.endsWith("values.yaml") || f.endsWith("release.yaml") || f.endsWith("/base.yaml"))'
+    pipelinesascode.tekton.dev/on-cel-expression: 'event == "pull_request" && target_branch == "main"'
     pipelinesascode.tekton.dev/max-keep-runs: "5"
 spec:
   pipelineRef:
