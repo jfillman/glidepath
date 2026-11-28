@@ -169,7 +169,7 @@ spec:
         esac
       fi
     fi
-    # CG-6: a gate whose matrix row narrows a config change on `unprotected-environment` (itsm) needs to know which environments
+    # CG-6: when a gate's matrix row narrows a config change on `unprotected-environment` (itsm), every invocation needs to know which environments
     # of the change are protected. glidepath-api does not store that; the step adds it to the classification it holds, from
     # files/lib/protection.sh, and only when it is sure. Unknown counts as protected: with no fact the gate runs.
     #   Clearance configured: Clearance's core decides protection for each change it is sent, after the change is registered, so
@@ -181,8 +181,9 @@ spec:
       (
         set +e
         [[ -z "${CLEARANCE_URL}" ]] || { echo "classify: Clearance decides protection once the change is registered: every environment counts as protected" >&2; exit 0; }
-        jq -e --arg g "${GATE}" '.kind == "config"' "${out}" >/dev/null 2>&1 || exit 0
-        jq -e --arg g "${GATE}" '[.gates[] | select(.name == $g) | (.narrow.config // [])[]] | index("unprotected-environment") != null' "${work}/matrix.json" >/dev/null 2>&1 || exit 0
+        jq -e '.kind == "config"' "${out}" >/dev/null 2>&1 || exit 0
+        # any gate that narrows on it: every gate's invocation records the same protection facts (and so the same gate table)
+        jq -e '[.gates[] | (.narrow.config // [])[]] | index("unprotected-environment") != null' "${work}/matrix.json" >/dev/null 2>&1 || exit 0
         eval "${PROTECTION_LIB}"
         source "${PLATFORM_LIB}/github-app.sh"
         set +e

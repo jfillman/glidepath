@@ -225,12 +225,13 @@ expect "itsm: the fallback (glidepath-api down) runs" "$(CICD="$CICD_DEV" CICD_C
 expect "the other gates do not read cicd.yaml: sast is n/a by kind" "$(prot sast "$CFGV" "$CICD_DEV")" "n/a"
 expect "values is not narrowed by protection" "$(prot values "$CFGV" "$CICD_DEV")" "run"
 expect "a production: false environment narrows nothing else: provenance runs" "$(prot provenance "$CFGV" "$CICD_DEV")" "run"
+expect "every gate's invocation records the same itsm answer (values reads protection too)" "$(prot values "$CFGV" "$CICD_DEV" >/dev/null; jq -r '.itsm' "$work/res/gate-table")" "n/a:unprotected-environment"
 expect "the gate table agrees" "$(prot itsm "$CFGV" "$CICD_DEV" >/dev/null; jq -r '.itsm' "$work/res/gate-table")" "n/a:unprotected-environment"
 
 classify values 200 "$CFGM" >/dev/null
 expect "values n/a names its reason" "$(cat "$work/res/change-reason")" \
   "not applicable: no values, release or base file changed (config: prod-1/staging: what changed)"
-expect "the asked route" "$(cat "$work/fx/calls")" "http://api/v1/apps/shop/pulls/7/classification?head=${H}"
+expect "the asked route" "$(grep /classification "$work/fx/calls")" "http://api/v1/apps/shop/pulls/7/classification?head=${H}"
 expect "the gate table (agent-gates runs on every kind; no Clearance App checks, no image-promotion)" "$(cat "$work/res/gate-table")" \
   '{"sast":"n/a:kind:config","image-scan":"n/a:kind:config","provenance":"run","sbom":"n/a:kind:config","values":"n/a:no-values-file","itsm":"run","api-compat":"n/a:kind:config","qa":"n/a:kind:config","policy-validation":"run","agent-gates":"run","clearance-gate":"advisory"}'
 expect "the classification's own reason" "$(cat "$work/res/classification-reason")" "prod-1/staging: what changed"
@@ -254,7 +255,7 @@ expect "a source-repo pin PR is not classified" "$(classify sast 200 "$CFGM" htt
 expect "a source-repo pin PR asks nothing" "$(wc -l < "$work/fx/calls" | tr -d ' ')" "0"
 # A retest hands over PaC's template text: the PR is found from the commit.
 classify sast 200 "$CFGM" https://github.com/acme/gitops-shop '{{ pull_request_number }}' >/dev/null
-expect "an unsubstituted PR number is resolved from the commit" "$(tail -1 "$work/fx/calls")" "http://api/v1/apps/shop/pulls/7/classification?head=${H}"
+expect "an unsubstituted PR number is resolved from the commit" "$(grep /classification "$work/fx/calls" | tail -1)" "http://api/v1/apps/shop/pulls/7/classification?head=${H}"
 # No gate named: nothing asked, run.
 classify "" 200 "$CFGM" >/dev/null
 expect "no gate: run, nothing asked" "$(cat "$work/res/applicability") $(wc -l < "$work/fx/calls" | tr -d ' ')" "run 0"

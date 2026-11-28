@@ -134,6 +134,8 @@ cat > "${tmp}/bin/curl" <<CURL
 #!/usr/bin/env bash
 # CG-6: GH_BODY / GH_FILES serve the PR and its files for the marker path; GH_FILES_FAIL makes the file listing fail
 case "\$*" in
+  *api.github.com*/pulls/*/files*page=2*) printf '%s' "\${GH_FILES_P2:-[]}"; exit 0 ;;
+  *api.github.com*/pulls/*/files*page=3*) printf '%s' "\${GH_FILES_P3:-[]}"; exit 0 ;;
   *api.github.com*/pulls/*/files*) [[ -z "\${GH_FILES_FAIL:-}" && -n "\${GH_FILES:-}" ]] && { printf '%s' "\${GH_FILES}"; exit 0; }; echo "stub curl: no file listing" >&2; exit 22 ;;
   *api.github.com*/pulls/*) [[ -n "\${GH_BODY:-}" ]] && { jq -cn --arg b "\${GH_BODY}" '{body: \$b}'; exit 0; } ;;
 esac
@@ -178,8 +180,14 @@ if marked "${cid}" "$(files hangar-prod/prod.yaml)"; then echo "FAIL: a file nam
 if marked "${cid}" "$(files other-cluster/base.yaml)"; then echo "FAIL: another cluster's base.yaml must not match"; fail=1; fi
 if GH_FILES_FAIL=1 marked "${cid}" "$(files hangar-prod/prod/values.yaml)"; then echo "FAIL: an unreadable file listing must fail closed"; fail=1; fi
 contains "marker: an unreadable file listing is named" "$(cat "${tmp}/err")" "could not list the files"
-big="$(jq -cn '[range(0;100) | {filename: ("hangar-prod/prod/f\(.).yaml")}]')"
-if marked "${cid}" "${big}"; then echo "FAIL: 100 files listed on every page must fail closed (too many to check)"; fail=1; fi
+page100() { jq -cn --arg d "$1" --arg s "$2" '[range(0;100) | {filename: ($d + "/f\(.)-" + $s + ".yaml")}]'; }
+if GH_FILES_P2="$(page100 hangar-prod/prod b)" GH_FILES_P3="$(page100 hangar-prod/prod c)" marked "${cid}" "$(page100 hangar-prod/prod a)"; then echo "FAIL: 300 changed files must fail closed (too many to check)"; fail=1; fi
+contains "marker: the file limit is named" "$(cat "${tmp}/err")" "300 or more files, too many to check"
+# a rename lists two paths but is one changed file: 150 renames (300 paths) are under the limit, and the old path still matches
+ren() { jq -cn --arg o "$1" --argjson from "$2" --argjson to "$3" '[range($from;$to) | {filename: ("hangar-prod/prod/n\(.).yaml"), previous_filename: ($o + "/o\(.).yaml")}]'; }
+GH_FILES_P2="$(ren hangar-prod/dev 100 150)" marked "${cid}" "$(ren hangar-prod/dev 0 100)" || { echo "FAIL: 150 renamed files (300 paths) are under the limit: $(cat "${tmp}/err")"; fail=1; }
+GH_FILES_P2="$(ren hangar-prod/dev 100 150)" marked "${cid}" "$(jq -cn '[range(0;100) | {filename: ("hangar-prod/dev/n\(.).yaml"), previous_filename: ("hangar-prod/prod/o\(.).yaml")}]')" \
+  || { echo "FAIL: a file renamed out of the change's environment still matches by its old path: $(cat "${tmp}/err")"; fail=1; }
 # a change with no glidepath correlation id (made by hand) passes with a warning; one whose id is not <release>:<cluster>/<env> fails
 hand="$(itsm_create promote boarding-api prod ghcr.io/o/boarding-api:3.0.0 "" "")"; hid="$(jq -r .id <<<"${hand}")"
 curl -fs -X POST "${base}/_mock/approve/${hid}" >/dev/null
@@ -189,6 +197,11 @@ odd="$(itsm_create promote boarding-api prod ghcr.io/o/boarding-api:3.0.0 "nonse
 curl -fs -X POST "${base}/_mock/approve/${oid}" >/dev/null
 if marked "${oid}" "$(files hangar-prod/prod/values.yaml)"; then echo "FAIL: a correlation id that is not <release>:<cluster>/<env> must be refused"; fail=1; fi
 contains "marker: the malformed correlation id is named" "$(cat "${tmp}/err")" "correlation id 'nonsense' is not <release>:<cluster>/<env>"
+# a release record that names no change falls to the marker, and the marker's change is still checked against the PR
+jq -n '[{metadata: {name: "release-tracking-chain-9"}, data: {prUrl: "https://github.com/o/gitops-boarding-api/pull/12", releaseId: "chain-9:hangar-prod/prod", changeRequestId: ""}}]' > "${tmp}/emptyid.json"
+if GH_BODY="Config change <!-- glidepath:change-request:${cid} -->" GH_FILES="$(files hangar-prod/dev/values.yaml)" RECORDS="${tmp}/emptyid.json" gate 12 >"${tmp}/out" 2>"${tmp}/err"; then echo "FAIL: a record with an empty change id must not skip the marker's correlation check"; fail=1; fi
+contains "marker: an empty-id record still checks the marker's environment" "$(cat "${tmp}/err")" "was created for hangar-prod/prod"
+GH_BODY="Config change <!-- glidepath:change-request:${cid} -->" GH_FILES="$(files hangar-prod/prod/values.yaml)" RECORDS="${tmp}/emptyid.json" gate 12 >"${tmp}/out" 2>"${tmp}/err" || { echo "FAIL: an empty-id record with the right marker passes: $(cat "${tmp}/err")"; fail=1; }
 # the release record's own change is the platform's: it is not re-checked against the PR's files (no GitHub call at all)
 gate 12 >"${tmp}/out" 2>"${tmp}/err" || { echo "FAIL: the record's change must still pass without any GitHub call: $(cat "${tmp}/err")"; fail=1; }
 # implement, then close successful
