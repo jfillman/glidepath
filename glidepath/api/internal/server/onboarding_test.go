@@ -206,6 +206,26 @@ func TestResyncFleet(t *testing.T) {
 	}
 }
 
+// A body padded past the 64 KiB limit is refused, never read as an empty body (which, for the fleet form, means every app).
+func TestResyncOversizedBodyIsNotAnEmptyOne(t *testing.T) {
+	s, store, _ := withResync(t)
+	padded := strings.Repeat(" ", 64<<10) + `{"apps":["shop"]}`
+	for _, path := range []string{"/v1/onboarding/resync", "/v1/apps/shop/onboarding/resync"} {
+		if st, _, body := postJSON(t, s, path, hdr("admin", "big"), padded); st != 400 || !strings.Contains(body, "64 KiB") {
+			t.Fatalf("%s padded body: %d %s", path, st, body)
+		}
+	}
+	if st, _, body := postJSON(t, s, "/v1/onboarding/resync", hdr("admin", "bad"), `{"apps":`); st != 400 {
+		t.Fatalf("malformed body: %d %s", st, body)
+	}
+	if st, _, body := postJSON(t, s, "/v1/apps/shop/onboarding/resync", hdr("admin", "ws"), "  \n "); st != 201 {
+		t.Fatalf("a whitespace body is no body: %d %s", st, body)
+	}
+	if len(store.actions) != 1 {
+		t.Fatalf("only the whitespace-body call may create a run: %v", store.actions)
+	}
+}
+
 func TestResyncUnconfigured(t *testing.T) {
 	s, _, _ := withResync(t)
 	s.Onboarding = nil

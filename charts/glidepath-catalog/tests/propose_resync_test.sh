@@ -7,7 +7,7 @@
 #   4. the PR already open    -> nothing pushed, its URL reported, outcome=already-open
 #   5. a file with no final newline -> the stamp is on its own line, the rest untouched
 #   6. an unsafe version, a repository with no cicd.yaml -> the step fails before pushing anything
-#   7. nothing pushes to the default branch: every push names the resync branch
+#   7. nothing pushes to the default branch; a default branch other than main is refused (the trigger would never fire)
 #
 # Usage: charts/glidepath-catalog/tests/propose_resync_test.sh      (needs helm, yq, jq, git)
 set -u
@@ -71,7 +71,7 @@ check() { # <label> <condition's rc>
 o="$(make_origin fresh 'name: shop\npipelines: {}\n')"
 run_step "$o" 0.16.0
 [[ $rc == 0 && "$(pushes)" == 1 ]]; check "fresh: opened" $?
-grep -q 'glidepath-resync-0.16.0$' "$d/calls"; check "fresh: pushes the version's branch" $?
+grep -qE 'glidepath-resync-[0-9a-f]{12}$' "$d/calls"; check "fresh: pushes a digest-keyed branch" $?
 [[ "$(grep -c '^+[^+]' "$d/diff")" == 1 && "$(grep -c '^-[^-]' "$d/diff")" == 0 ]] && grep -q '^+# glidepath-resync: 0.16.0$' "$d/diff"; check "fresh: exactly one added line" $?
 [[ "$(cat "$d/res-url")" == "https://github.com/o/shop/pull/42" && "$(cat "$d/res-outcome")" == opened ]]; check "fresh: results" $?
 grep -q -- '-X POST' "$d/calls"; check "fresh: the PR call is made" $?
@@ -97,8 +97,13 @@ run_step "$o" 0.16.0 OPEN_PRS='[{"html_url":"https://github.com/o/shop/pull/7"}]
 o="$(make_origin nonl 'name: shop')"
 run_step "$o" 1.0.0+build.5
 [[ $rc == 0 && "$(pushes)" == 1 ]]; check "no final newline: opened" $?
-grep -q 'glidepath-resync-1.0.0-build.5$' "$d/calls"; check "build metadata is not a branch character" $?
 grep -q '^+# glidepath-resync: 1.0.0+build.5$' "$d/diff"; check "no final newline: the stamp is its own line" $?
+b1="$(grep -o 'glidepath-resync-[0-9a-f]*$' "$d/calls")"
+run_step "$(make_origin nonl2 'name: shop')" 1.0.0-build.5
+b2="$(grep -o 'glidepath-resync-[0-9a-f]*$' "$d/calls")"
+[[ -n "$b1" && -n "$b2" && "$b1" != "$b2" ]]; check "1.0.0+build.5 and 1.0.0-build.5 get different branches" $?
+run_step "$(make_origin nonl3 'name: shop')" 1..2
+[[ $rc == 0 && "$(pushes)" == 1 ]]; check "a label git would refuse in a ref name (1..2) still works" $?
 
 # 6. refusals push nothing.
 o="$(make_origin ok 'name: shop\n')"
@@ -109,6 +114,12 @@ done
 o="$(make_origin nocicd '')"
 run_step "$o" 0.16.0
 [[ $rc != 0 && "$(pushes)" == 0 && "$out" == *"no cicd.yaml"* ]]; check "no cicd.yaml: refused" $?
+
+# 6b. a default branch other than main: the trigger would never fire, so nothing is proposed.
+o="$(make_origin master 'name: shop\n')"
+"${REAL_GIT}" -C "$o" branch -m master
+run_step "$o" 0.16.0
+[[ $rc != 0 && "$(pushes)" == 0 && "$out" == *"only fires on a push to main"* ]]; check "default branch master: refused" $?
 
 # 7. no push ever names the default branch.
 if grep -hE '^push ' "$d/calls" | grep -qE ' main$'; then echo "FAIL a push named main"; fail=1; fi

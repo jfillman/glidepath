@@ -200,7 +200,9 @@ itself pushes, merges and opens nothing.
 
 - **The version** is the request's `version` (letters, digits and `. _ + -`), else the catalog version the API is configured with
   (`api.catalogVersion`). Use a new label to resync again: a `cicd.yaml` that already carries the stamp is reported `already-stamped` and no
-  PR is opened. One open PR per version at most (branch `glidepath-resync-<version>`); asking again returns it.
+  PR is opened. One open PR per version at most (branch `glidepath-resync-<12 hex of the version's sha256>`, so two labels never share a
+  branch); asking again returns it. The app repository's default branch must be `main`: the trigger only fires on a push to `main`, so the
+  run fails before pushing anything otherwise.
 - **The whole fleet** after a platform upgrade: `POST /v1/onboarding/resync` starts one run per app and InfraService (or per name in `apps`).
   One app failing does not stop the rest; each row carries its own `error`. An app whose chart does not render the `resync-onboarding`
   template yet is refused with a hint (helm upgrade it first).

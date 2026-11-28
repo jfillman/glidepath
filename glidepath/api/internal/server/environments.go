@@ -5,9 +5,9 @@ package server
 // Pipeline; its open-release-pr opens the gitops PR with the platform's GitHub App and a human merges it.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 
@@ -29,11 +29,17 @@ func writeTowerJSON(w http.ResponseWriter, status int, v any) {
 
 // readBody decodes a write's JSON body: one object, at most 64 KiB.
 func readBody(r *http.Request, v any) error {
-	dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
-	if err := dec.Decode(v); err != nil {
-		if errors.Is(err, io.EOF) {
-			return environments.Invalid{What: "a JSON body is required"}
-		}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10+1))
+	if err != nil {
+		return environments.Invalid{What: "the body could not be read: " + err.Error()}
+	}
+	if len(raw) > 64<<10 {
+		return environments.Invalid{What: "the body is larger than 64 KiB"}
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return environments.Invalid{What: "a JSON body is required"}
+	}
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(v); err != nil {
 		return environments.Invalid{What: "the body is not the JSON object this call takes: " + err.Error()}
 	}
 	return nil

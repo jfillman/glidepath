@@ -26,10 +26,9 @@ type resyncRequest struct {
 }
 
 // readOptionalBody is readBody that accepts no body at all.
+// Only a body that is empty (or only white space) is "no body": one over the limit or malformed is refused, so a padded request
+// never reads as an empty one (which, for the fleet form, means every app).
 func readOptionalBody(r *http.Request, v any) error {
-	if r.ContentLength == 0 {
-		return nil
-	}
 	if err := readBody(r, v); err != nil {
 		if e, ok := err.(environments.Invalid); ok && e.What == "a JSON body is required" {
 			return nil

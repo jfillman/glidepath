@@ -513,7 +513,7 @@ paths:
         line of cicd.yaml, `# glidepath-resync: <version>`. Merging it is a push to `main` that changes cicd.yaml, which starts the
         app's own onboarding-resync run: it delivers `.tekton/` as a pull request on the app repository and on its gitops
         repository. The API pushes, merges and opens nothing: its GitHub token reads only. The run is named from the app, the version
-        and the Idempotency-Key, so the same key replays; one open pull request per version at most, and a cicd.yaml that already
+        and the Idempotency-Key, so the same key replays; one open pull request per version at most (the run fails, pushing nothing, when the default branch is not `main`: the trigger would never fire), and a cicd.yaml that already
         carries the stamp is left alone (use another label to resync again). The body is optional. A delegate must send
         X-Glidepath-On-Behalf-Of. 422 when the app's chart does not render the template yet (helm upgrade it first).
       x-glidepath-tier: T2

@@ -77,7 +77,11 @@ spec:
         owner="$(echo "${GIT_URL}" | sed -E 's#https?://github\.com/([^/]+)/.*#\1#')"
         repo="$(echo "${GIT_URL}" | sed -E 's#https?://github\.com/[^/]+/([^/.]+).*#\1#')"
         stamp="# glidepath-resync: ${VERSION}"
-        branch="glidepath-resync-${VERSION//+/-}"
+        # The branch is keyed by a digest of the exact version: 1.0.0+x and 1.0.0-x are two versions, and a version git would
+        # refuse in a ref name (1..2, 1., 1.lock) is still a plain label here.
+        if command -v sha256sum >/dev/null 2>&1; then digest="$(printf '%s' "${VERSION}" | sha256sum | cut -c1-12)"
+        else digest="$(printf '%s' "${VERSION}" | shasum -a 256 | cut -c1-12)"; fi
+        branch="glidepath-resync-${digest}"
         : > "${RESULT_PR_URL}"
 
         token="$(github_app_installation_token "${owner}" "${repo}")"
@@ -90,6 +94,12 @@ spec:
         with_retry 3 -- git clone --quiet --depth 1 --single-branch "${clone_url}" "${workdir}/repo"
         cd "${workdir}/repo"
         base="$(git symbolic-ref --short HEAD)"
+        # The onboarding-resync trigger watches pushes to main only (files/onboarding-templates/app-repo/onboarding-resync.yaml): a stamp
+        # merged anywhere else would start nothing, and this Task would have said it would.
+        if [[ "${base}" != main ]]; then
+          echo "${owner}/${repo}: the default branch is '${base}', and the onboarding-resync trigger only fires on a push to main; not proposing a stamp that would start nothing" >&2
+          exit 1
+        fi
 
         if [[ ! -f cicd.yaml ]]; then
           echo "${owner}/${repo} has no cicd.yaml on ${base}: nothing to stamp, and nothing would fire a resync" >&2
