@@ -1,0 +1,237 @@
+# catalog/tasks/verify-gitops-change.yaml
+#
+# Change-aware release gates, CG-5 (hangar specs/plans/change-aware-release-gates.md section 7; docs/admin/commit-signing.md,
+# "A config change"): the `provenance` gate's config variant. A config change (replicas, a ConfigMap, an env value) brings no new
+# image, so the SLSA half and the app commit are not applicable; what is left to prove is who stands behind the gitops PR itself.
+# verify-commit-signature checks the APP commit a release promotes; this Task judges the GITOPS PR's own commits, under the same
+# admin-owned release-signing policy (releaseSigning, ADR-0027 decision 3). The Pipeline runs it only when the classify step
+# judged the head a config change (`judged-kind`); every other judgement, and every doubt, keeps verify-commit-signature and
+# verify-image-provenance exactly as before.
+#
+# Two ways to pass, in this order:
+#   1. gitsign: every commit of the PR is gitsign-signed by a signer the policy allows for the app (path "gitsign").
+#   2. reviewed merge, only where the app's policy enables the GitHub-merge path (releaseSigning.githubMerge.enabled): the PR's
+#      final head has at least requiredApprovals approvals from allowedMergers logins other than the PR's author (the rule
+#      verify-commit-signature applies to an app commit's PR, with the author in the merger's place). In strict mode every
+#      commit must be gitsign-signed, which path 1 already decided, so strict never reaches this path. A merge cannot be
+#      checked before it happens: the merge commit's web-flow signature and its merger are checked after the merge, by
+#      bypass-merge-check's verify-gitops-merge Task, which announces anything else as a bypass.
+# Neither: the check fails and names the commits and the policy.
+#
+# The proposer is recorded: the PR author's login and its kind. The kind comes from GitHub's account type and the agents' logins
+# (agentGates.agentLogins) and Hangar-* trailers, not from Clearance's verdict (POST /v1/provenance): that call needs a pod the
+# Clearance NetworkPolicy and the run-admission rules admit, which is a wiring of its own (docs/admin/commit-signing.md says so).
+# The proposer goes into the results, the PR comment's <!-- glidepath:signature --> line (path gitops-pr), and so into Tower's
+# Release Record.
+#
+# Tests: charts/glidepath-catalog/tests/verify_gitops_change_test.sh.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: verify-gitops-change
+  labels:
+    {{- include "glidepath-catalog.labels" . | nindent 4 }}
+    hangar.io/catalog: "true"
+spec:
+  description: "The provenance gate's config variant: every commit of a config-change gitops PR is gitsign-signed by an allowed signer, or the PR's final head has the approvals the policy requires (the merge itself is checked after it happens). Records the proposer."
+  params:
+    - name: repo-url
+      type: string
+      description: The gitops repo's own URL - PaC's `repo_url`.
+    - name: revision
+      type: string
+      description: The gitops PR's head commit - PaC's `revision`.
+    - name: pr-number
+      type: string
+      default: ""
+      description: PaC's `body.pull_request.number`. Empty or unsubstituted (a `/retest` run) is resolved from the revision commit; with no PR the check fails (a config change is judged on its PR).
+    - name: app-namespace
+      type: string
+    - name: app-name
+      type: string
+      description: Selects this app's entry in the release-signing-policy ConfigMap (catalog namespace) and finds <app-name>-policy-config in the app's namespace for cicd.yaml's tighten-only knobs.
+  results:
+    - name: signature-path
+      description: "Which way the PR was verified: gitsign | reviewed-merge."
+    - name: signature-detail
+      description: "Compact JSON, contract v1 (docs/admin/commit-signing.md, Evidence): v, path gitops-pr, via, repo, commit (the PR head), pr, proposer {login, kind}, commits; gitsign adds signers; a reviewed merge adds approvers, mode and requiredApprovals."
+    - name: findings-summary
+      description: One line for the PR comment saying how the gitops PR was verified.
+    - name: proposer
+      description: The PR author's GitHub login.
+    - name: proposer-kind
+      description: "person | agent | bot: the PR author's kind (GitHub's account type, the agents' logins, Hangar-* trailers)."
+  volumes:
+    - name: github-token-broker-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: github-token-broker-token
+              audience: github-installation-token
+              expirationSeconds: 600
+  steps:
+    - name: verify
+      image: {{ .Values.toolboxImage }}
+      imagePullPolicy: IfNotPresent  # public image on ghcr.io, not kind-loaded
+      volumeMounts:
+        - name: github-token-broker-token
+          mountPath: /var/run/secrets/platform
+          readOnly: true
+      env:
+        - name: GITHUB_TOKEN_BROKER_URL
+          value: http://cdevents-broker-auth.platform-system.svc.cluster.local:8080/github-installation-token
+        - name: REPO_URL
+          value: $(params.repo-url)
+        - name: REVISION
+          value: $(params.revision)
+        - name: PR_NUMBER
+          value: $(params.pr-number)
+        - name: APP_NAMESPACE
+          value: $(params.app-namespace)
+        - name: APP_NAME
+          value: $(params.app-name)
+        - name: CATALOG_NAMESPACE
+          value: {{ .Release.Namespace }}
+        - { name: AGENT_LOGINS, value: {{ join "," .Values.agentGates.agentLogins | quote }} }
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        {{- include "glidepath-catalog.gitAuth" . | nindent 8 }}
+        source "${PLATFORM_LIB}/github-app.sh"
+        source "${PLATFORM_LIB}/retry.sh"
+
+        fail() { echo "FAIL: $*" >&2; exit 1; }
+        {{- include "glidepath-catalog.signingPolicyShell" . | nindent 8 }}
+
+        owner="$(echo "${REPO_URL}" | sed -E 's#https?://github\.com/([^/]+)/.*#\1#')"
+        repo="$(echo "${REPO_URL}" | sed -E 's#https?://github\.com/[^/]+/([^/.]+).*#\1#')"
+        token="$(github_app_installation_token "${owner}" "${repo}")"
+        api="https://api.github.com/repos/${owner}/${repo}"
+        gh_get() {
+          curl --fail --silent --show-error --retry 3 --retry-connrefused --max-time 20 \
+            -H "Authorization: Bearer ${token}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "${api}$1"
+        }
+
+        # PaC hands the literal template text as pr-number on a /retest (an issue_comment webhook): find the PR from the commit.
+        # A config change is judged on its PR, so with none there is nothing to verify: fail closed.
+        if [[ ! "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+          resolved="$(gh_get "/commits/${REVISION}/pulls" | jq -r '.[0].number // empty')"
+          [[ "${resolved}" =~ ^[0-9]+$ ]] || fail "no pull request carries ${REVISION:0:12} (pr-number '${PR_NUMBER:0:40}'): a config change is judged on its PR"
+          echo "note: pr-number arrived as '${PR_NUMBER:0:40}'; resolved PR #${resolved} from commit ${REVISION:0:12}"
+          PR_NUMBER="${resolved}"
+        fi
+        pr="$(gh_get "/pulls/${PR_NUMBER}")"
+        head_sha="$(jq -r '.head.sha // empty' <<<"${pr}")"
+        [[ -n "${head_sha}" ]] || fail "could not read PR #${PR_NUMBER}'s head from the GitHub API"
+        [[ "${head_sha}" == "${REVISION}" ]] || fail "PR #${PR_NUMBER}'s head is ${head_sha:0:12}, not ${REVISION:0:12}: this run is for an earlier push (the newer push has its own run)"
+        author="$(jq -r '.user.login // empty' <<<"${pr}")"
+        [[ -n "${author}" ]] || fail "PR #${PR_NUMBER} has no author login"
+        author_lc="$(tr '[:upper:]' '[:lower:]' <<<"${author}")"
+
+        # Every commit of the PR, oldest first. GitHub lists at most 250 per PR: a longer PR fails closed rather than
+        # verifying part of it.
+        total="$(jq -r '.commits // 0' <<<"${pr}")"
+        (( total <= 250 )) || fail "PR #${PR_NUMBER} has ${total} commits; GitHub lists only 250, so they cannot all be checked"
+        commits_json="[]"
+        for page in 1 2 3; do
+          batch="$(gh_get "/pulls/${PR_NUMBER}/commits?per_page=100&page=${page}")"
+          [[ "$(jq 'length' <<<"${batch}")" != 0 ]] || break
+          commits_json="$(jq -c --argjson b "${batch}" '. + $b' <<<"${commits_json}")"
+        done
+        n_commits="$(jq 'length' <<<"${commits_json}")"
+        (( n_commits > 0 )) || fail "PR #${PR_NUMBER}: GitHub lists no commits, so there is nothing to verify"
+        (( n_commits == total )) || fail "PR #${PR_NUMBER}: GitHub lists ${n_commits} of its ${total} commits; refusing to verify part of it"
+        [[ "$(jq -r '.[-1].sha' <<<"${commits_json}")" == "${head_sha}" ]] || fail "PR #${PR_NUMBER}: the last commit listed is not its head ${head_sha:0:12}"
+
+        # The proposer: the PR author, and what kind of account it is. GitHub's account type and the agents' logins, not
+        # Clearance's verdict (header comment). An agent is known by its login or by Hangar-* trailers on its commits.
+        kind=person
+        if [[ "$(jq -r '.user.type // "User"' <<<"${pr}")" != "User" || "${author}" == *"[bot]" ]]; then kind=bot; fi
+        agents_lc="$(tr '[:upper:]' '[:lower:]' <<<",${AGENT_LOGINS},")"
+        if [[ "${agents_lc}" == *",${author_lc},"* ]] \
+           || jq -e '[.[].commit.message | splits("\n") | select(test("^Hangar-(Task|Session|Run|Agent): *[^ ]+ *$"))] | length > 0' <<<"${commits_json}" >/dev/null; then kind=agent; fi
+        printf '%s' "${author}" > "$(results.proposer.path)"
+        printf '%s' "${kind}" > "$(results.proposer-kind.path)"
+        echo "proposer: ${author} (${kind})"
+
+        load_signing_policy
+        pol="app ${APP_NAME}"
+
+        write_pass() { # <via> <summary> <extra-json-object>
+          printf '%s' "$1" > "$(results.signature-path.path)"
+          jq -cjn --arg via "$1" --arg repo "${owner}/${repo}" --arg commit "${head_sha}" --argjson pr "${PR_NUMBER}" \
+            --arg login "${author}" --arg kind "${kind}" --argjson commits "${n_commits}" --argjson extra "$3" \
+            '{v: 1, path: "gitops-pr", via: $via, repo: $repo, commit: $commit, pr: $pr, proposer: {login: $login, kind: $kind}, commits: $commits} + $extra' \
+            > "$(results.signature-detail.path)"
+          printf '%s' "$2" > "$(results.findings-summary.path)"
+          echo "$2"
+        }
+
+        # --- 1. gitsign: every commit of the PR ---------------------------------------------------------------------------
+        unsigned=""
+        signers_seen=""
+        gitsign_why=""
+        if [[ -z "${allowed_emails}" ]]; then
+          gitsign_why="the release-signing policy for ${APP_NAME} has no allowedCommitSigners entries"
+        else
+          identity_regexp="^($(echo "${allowed_emails}" | sed -E 's/[.+]/\\&/g' | paste -sd '|' -))$"
+          workdir="$(mktemp -d)"; cd "${workdir}"; git init --quiet
+          git_auth "${token}"
+          clone_url="https://${GIT_HOST}/${owner}/${repo}.git"
+          while read -r c; do
+            git fetch --quiet --depth 1 "${clone_url}" "${c}" || fail "could not fetch commit ${c:0:12} of PR #${PR_NUMBER}"
+            if gitsign verify --certificate-identity-regexp "${identity_regexp}" --certificate-oidc-issuer "https://github.com/login/oauth" "${c}" >/dev/null 2>"${workdir}/gitsign.err"; then
+              # The verified signer: the email SAN of the certificate in the signature gitsign just verified (as verify-commit-signature).
+              signer="$(git cat-file commit "${c}" | sed '/^$/q' \
+                | awk '/^gpgsig /{s=1; sub(/^gpgsig /,""); print; next} s&&/^ /{sub(/^ /,""); print; next} {s=0}' \
+                | sed 's/SIGNED MESSAGE/PKCS7/' | openssl pkcs7 -print_certs 2>/dev/null \
+                | openssl x509 -noout -text 2>/dev/null | grep -A1 'Subject Alternative Name' \
+                | grep -oE 'email:[^, ]+' | head -1 | sed 's/^email://' || true)"
+              [[ -z "${signer}" ]] || signers_seen+="${signer}"$'\n'
+            else
+              unsigned+="${c:0:12} "
+            fi
+          done < <(jq -r '.[].sha' <<<"${commits_json}")
+          git_auth_clear
+          cd /
+        fi
+        if [[ -z "${gitsign_why}" && -z "${unsigned}" ]]; then
+          signers="$(printf '%s' "${signers_seen}" | { grep -v '^$' || true; } | sort -u | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+          write_pass gitsign "provenance: gitops PR #${PR_NUMBER}'s ${n_commits} commit(s) verified via gitsign (allowed signers' Sigstore certificates$(jq -r 'if length > 0 then ": " + join(", ") else "" end' <<<"${signers}")); proposed by ${author} (${kind})" \
+            "$(jq -cn --argjson s "${signers}" 'if ($s | length) > 0 then {signers: $s} else {} end')"
+          exit 0
+        fi
+        [[ -n "${gitsign_why}" ]] || gitsign_why="commit(s) not gitsign-signed by an allowed signer: ${unsigned% }"
+
+        # --- 2. reviewed merge: approvals at PR time, the merge after it --------------------------------------------------
+        if [[ "${gm_enabled}" != "true" ]]; then
+          fail "gitops PR #${PR_NUMBER} (${pol}): ${gitsign_why}; the GitHub-merge path is off for ${APP_NAME} (releaseSigning.githubMerge.enabled in the cluster's glidepath-catalog values), so a reviewed merge cannot stand in for the signatures (docs/admin/commit-signing.md, \"A config change\")"
+        fi
+        [[ -n "${gm_mergers}" ]] || fail "gitops PR #${PR_NUMBER}: ${gitsign_why}; the release-signing policy for ${APP_NAME} enables the GitHub-merge path but has no githubMerge.allowedMergers entries - refusing to verify against an empty allowlist"
+        [[ "${gm_mode}" != "strict" ]] || fail "gitops PR #${PR_NUMBER}: strict mode (${pol}) needs every commit gitsign-signed by an allowed signer: ${gitsign_why}"
+        approvers="[]"
+        if (( gm_approvals > 0 )); then
+          # Each reviewer's latest decisive review (COMMENTED changes nothing) must be APPROVED on the PR's final head; the
+          # reviewer must be an allowed merger and not the author (verify-commit-signature's rule, with the author in the
+          # merger's place: nobody approves their own change).
+          reviews="[]"
+          for page in 1 2 3; do
+            batch="$(gh_get "/pulls/${PR_NUMBER}/reviews?per_page=100&page=${page}")"
+            [[ "$(jq 'length' <<<"${batch}")" != 0 ]] || break
+            reviews="$(jq -c --argjson b "${batch}" '. + $b' <<<"${reviews}")"
+          done
+          approvers="$(jq -c --arg head "${head_sha}" --arg author "${author_lc}" \
+            --argjson allowed "$(jq -R -s -c 'split("\n") | map(select(length > 0))' <<<"${gm_mergers}")" '
+              [ .[] | select(.state != "COMMENTED" and .state != "PENDING") ]
+              | group_by(.user.login | ascii_downcase)
+              | map(sort_by(.submitted_at) | last)
+              | map(select(.state == "APPROVED" and .commit_id == $head) | .user.login | ascii_downcase)
+              | map(select(. != $author and (. as $l | $allowed | index($l))))' <<<"${reviews}")"
+          (( $(jq 'length' <<<"${approvers}") >= gm_approvals )) \
+            || fail "gitops PR #${PR_NUMBER}: ${gitsign_why}; and it has $(jq 'length' <<<"${approvers}") qualifying approval(s) of its final head ${head_sha:0:12} ($(jq -r 'join(", ")' <<<"${approvers}")); ${APP_NAME} requires ${gm_approvals}, by allowed mergers other than its author ${author}"
+        fi
+        summary="provenance: gitops PR #${PR_NUMBER} (${n_commits} commit(s); ${gitsign_why}) passes as a reviewed merge: "
+        if (( gm_approvals > 0 )); then summary+="approved by $(jq -r 'join(", ")' <<<"${approvers}") on its final head"; else summary+="no approval required for ${APP_NAME}"; fi
+        summary+="; its merge (web-flow signature, merger in the allowed list) is checked after it lands; proposed by ${author} (${kind})"
+        write_pass reviewed-merge "${summary}" \
+          "$(jq -cn --argjson a "${approvers}" --arg mode "${gm_mode}" --argjson req "${gm_approvals}" '{approvers: $a, mode: $mode, requiredApprovals: $req}')"

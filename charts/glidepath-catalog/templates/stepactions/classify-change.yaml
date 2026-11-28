@@ -69,6 +69,8 @@ spec:
       description: image-release | rollback | config | no-op ("" when no gate was named)
     - name: applicability
       description: run | advisory | n/a for this gate
+    - name: judged-kind
+      description: "The kind the gates judged (CG-5): the change kind, except that an unknown kind and a config or rollback change whose images only a render can show are judged as an image release, and a classification that was not available is image-release. A gate's config variant (provenance's verify-gitops-change) runs only for judged config."
     - name: change-reason
       description: One line on why (at most 500 characters)
     - name: gate-table
@@ -97,8 +99,9 @@ spec:
   script: |
     #!/usr/bin/env bash
     set -uo pipefail
-    finish() { # kind applicability reason table source rollback-applicability [classification-reason]
+    finish() { # kind applicability reason table source rollback-applicability [classification-reason [judged-kind]]
       printf '%s' "${7:-}" | head -c 400 > "$(step.results.classification-reason.path)"
+      printf '%s' "${8:-image-release}" > "$(step.results.judged-kind.path)"
       printf '%s' "$1" > "$(step.results.change-kind.path)"
       printf '%s' "$2" > "$(step.results.applicability.path)"
       printf '%s' "${3:0:500}" > "$(step.results.change-reason.path)"
@@ -198,7 +201,7 @@ spec:
     applicability="$(jq -r '.a' <<<"${plan}")"
     reason="$(jq -r '.reason' <<<"${plan}")"
     table="$(jq -c '.table' <<<"${plan}")"
-    finish "${kind}" "${applicability}" "${reason}" "${table}" "${source_}" "$(jq -r '.rb' <<<"${plan}")" "$(jq -r '.creason' <<<"${plan}")"
+    finish "${kind}" "${applicability}" "${reason}" "${table}" "${source_}" "$(jq -r '.rb' <<<"${plan}")" "$(jq -r '.creason' <<<"${plan}")" "$(jq -r '.judged' <<<"${plan}")"
 
     echo "classify: PR #${PR_NUMBER:-?} at ${REVISION:0:12} is ${kind} (source: ${source_}): ${reason}"
     echo "classify: ${GATE} -> ${applicability}"

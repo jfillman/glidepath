@@ -1,0 +1,187 @@
+# catalog/tasks/verify-gitops-merge.yaml
+#
+# Change-aware release gates, CG-5 (hangar specs/plans/change-aware-release-gates.md section 7; docs/admin/commit-signing.md,
+# "A config change"): the other half of provenance's config variant, run by bypass-merge-check after a gitops PR merges.
+#
+# verify-gitops-change can pass a config PR on its approvals when the app's policy enables the GitHub-merge path; a merge cannot
+# be checked before it happens, so this Task checks it afterwards: the merge commit is signed with GitHub's pinned web-flow key
+# (the same check verify-commit-signature makes of an app commit's merge, glidepath-catalog.webFlowVerifyShell), and the PR's
+# `merged_by` is in the policy's allowedMergers. Anything else is announced as a bypass (Slack, always: a security bypass is not
+# silenceable by a notification preference, like detect-bypass-merge), and the run says BYPASS DETECTED.
+#
+# It judges only a merged PR whose head glidepath-api classified as a config change that needs no render check (the stored
+# classification, asked with GET: nothing is computed here). Everything else - an image release, a rollback, a no-op, an unknown
+# kind, an unanswered or unavailable classification - is out of scope: it is judged as an image release (fail closed: the old
+# behaviour), whose app commit was verified before the merge.
+#
+# Which half of provenance passed comes from the provenance gate's own PR comment: its hidden <!-- glidepath:signature --> line
+# (comment by a bot account, path gitops-pr, for exactly the merged head). `via: gitsign` means every commit was signed and
+# nothing is left to check; `via: reviewed-merge`, a missing line, a line for another head or one that cannot be read is judged as
+# a reviewed merge (fail closed: the stricter check).
+#
+# Tests: charts/glidepath-catalog/tests/verify_gitops_merge_test.sh.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: verify-gitops-merge
+  labels:
+    {{- include "glidepath-catalog.labels" . | nindent 4 }}
+    hangar.io/catalog: "true"
+spec:
+  description: After a config-change gitops PR merges on its reviews, checks that the merge commit carries GitHub's web-flow signature and that an allowed merger pressed merge; announces a bypass if not.
+  params:
+    - name: repo-url
+      type: string
+      description: The gitops repo's own URL - PaC's `repo_url`.
+    - name: pr-number
+      type: string
+      description: The merged PR's number (resolve-merged-pr).
+    - name: merged
+      type: string
+      description: "'true'/'false' - whether the PR actually merged (an unmerged close is never judged)."
+  results:
+    - name: verdict
+      description: "ok | not-config | gitsign | bypass: what this Task found. not-config covers every PR it does not judge (image release, rollback, no-op, unknown kind, no classification)."
+  volumes:
+    - name: github-token-broker-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              path: github-token-broker-token
+              audience: github-installation-token
+              expirationSeconds: 600
+    - name: slack-webhook
+      secret:
+        secretName: app-secrets
+        optional: true
+  steps:
+    - name: verify
+      image: {{ .Values.toolboxImage }}
+      imagePullPolicy: IfNotPresent  # public image on ghcr.io, not kind-loaded
+      volumeMounts:
+        - name: github-token-broker-token
+          mountPath: /var/run/secrets/platform
+          readOnly: true
+        - name: slack-webhook
+          mountPath: /var/run/secrets/slack
+          readOnly: true
+      env:
+        - name: GITHUB_TOKEN_BROKER_URL
+          value: http://cdevents-broker-auth.platform-system.svc.cluster.local:8080/github-installation-token
+        - name: REPO_URL
+          value: $(params.repo-url)
+        - name: PR_NUMBER
+          value: $(params.pr-number)
+        - name: MERGED
+          value: $(params.merged)
+        - name: NAMESPACE
+          value: $(context.taskRun.namespace)
+        - name: CATALOG_NAMESPACE
+          value: {{ .Release.Namespace }}
+        - { name: NA_TOKEN_PATH, value: /var/run/secrets/kubernetes.io/serviceaccount/token }
+        {{- include "glidepath-catalog.naEnv" . | nindent 8 }}
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        {{- include "glidepath-catalog.gitAuth" . | nindent 8 }}
+        source "${PLATFORM_LIB}/github-app.sh"
+        {{- include "glidepath-catalog.naLookup" . | nindent 8 }}
+
+        fail() { echo "FAIL: $*" >&2; exit 1; }
+        {{- include "glidepath-catalog.signingPolicyShell" . | nindent 8 }}
+        {{- include "glidepath-catalog.webFlowVerifyShell" . | nindent 8 }}
+        verdict() { printf '%s' "$1" > "$(results.verdict.path)"; }
+
+        if [[ "${MERGED}" != "true" ]]; then
+          echo "PR closed without merging - nothing to check."; verdict not-config; exit 0
+        fi
+        # The app, for its policy: the -cicd namespace names it (app-<app>-cicd, infra-<app>-cicd), as the classify step reads it.
+        if [[ ! "${NAMESPACE}" =~ ^(app|infra)-([a-z0-9-]+)-cicd$ ]]; then
+          echo "namespace ${NAMESPACE} is not an app's -cicd namespace: not judged"; verdict not-config; exit 0
+        fi
+        APP_NAME="${BASH_REMATCH[2]}"; APP_NAMESPACE="${NAMESPACE}"
+        owner="$(echo "${REPO_URL}" | sed -E 's#https?://github\.com/([^/]+)/.*#\1#')"
+        repo="$(echo "${REPO_URL}" | sed -E 's#https?://github\.com/[^/]+/([^/.]+).*#\1#')"
+        token="$(github_app_installation_token "${owner}" "${repo}")"
+        api="https://api.github.com/repos/${owner}/${repo}"
+        gh_get() {
+          curl --fail --silent --show-error --retry 3 --retry-connrefused --max-time 20 \
+            -H "Authorization: Bearer ${token}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "${api}$1"
+        }
+        pr="$(gh_get "/pulls/${PR_NUMBER}")"
+        head_sha="$(jq -r '.head.sha // empty' <<<"${pr}")"
+        merge_sha="$(jq -r '.merge_commit_sha // empty' <<<"${pr}")"
+        merged_by="$(jq -r '.merged_by.login // empty' <<<"${pr}")"
+        [[ -n "${head_sha}" ]] || fail "could not read PR #${PR_NUMBER}'s head from the GitHub API"
+
+        # Only a config change judged as one: the stored classification of exactly this head. No answer = judged as an image
+        # release (na_lookup's fail-closed fallback), which this Task does not judge.
+        na_lookup "${APP_NAME}" "${PR_NUMBER}" "${head_sha}" || true
+        if [[ "${NA_SOURCE}" != api || "${NA_KIND}" != config ]]; then
+          echo "PR #${PR_NUMBER} is judged ${NA_KIND} (${NA_SOURCE}${NA_NOTE:+: ${NA_NOTE}}): not a config change, nothing to check here"
+          verdict not-config; exit 0
+        fi
+
+        # Which half of provenance passed: the gate's own comment, a bot's, for this head.
+        evidence="$(gh_get "/issues/${PR_NUMBER}/comments?per_page=100" | jq -r --arg head "${head_sha}" '
+          [.[] | select(.user.type == "Bot" and (.body | contains("<!-- glidepath:gate:provenance -->")))
+           | (.body | capture("<!-- glidepath:signature (?<j>\\{[^\\n]*\\}) -->")? | .j | fromjson? // empty)
+           | select(.path == "gitops-pr" and .commit == $head)] | last | .via // empty' 2>/dev/null || true)"
+        if [[ "${evidence}" == gitsign ]]; then
+          echo "PR #${PR_NUMBER}: provenance verified every commit via gitsign before the merge; nothing is left to check"
+          verdict gitsign; exit 0
+        fi
+        echo "PR #${PR_NUMBER}: provenance evidence for ${head_sha:0:12} is '${evidence:-none}': checking the merge as a reviewed merge"
+
+        problems=""
+        load_signing_policy
+        if [[ "${gm_enabled}" != "true" ]]; then
+          problems="the GitHub-merge path is off for ${APP_NAME}, so a merge without every commit gitsign-signed is not allowed"
+        else
+          [[ -n "${merged_by}" ]] || problems="the PR has no merged_by"
+          if [[ -z "${problems}" ]] && ! grep -qixF -- "${merged_by}" <<<"${gm_mergers}"; then
+            problems="merged by ${merged_by}, not in allowedMergers for ${APP_NAME}"
+          fi
+        fi
+        if [[ -z "${merge_sha}" ]]; then
+          problems+="${problems:+; }the PR records no merge commit"
+        else
+          # The merge commit's signature, in a scratch repository. fail() exits, so the check runs in a subshell that leaves
+          # its reason (or the key it saw) in a file.
+          workdir="$(mktemp -d)"
+          if (
+            fail() { echo "$*" > "${workdir}/why"; exit 1; }
+            cd "${workdir}"
+            git init --quiet
+            git_auth "${token}"
+            git fetch --quiet --depth 1 "https://${GIT_HOST}/${owner}/${repo}.git" "${merge_sha}" || fail "could not fetch the merge commit ${merge_sha:0:12}"
+            web_flow_verify "${merge_sha}" "merge commit ${merge_sha:0:12}"
+            echo "${key_id}" > "${workdir}/key"
+          ) 2>"${workdir}/err"; then
+            echo "merge commit ${merge_sha:0:12}: web-flow signature verified (key $(cat "${workdir}/key"))"
+          else
+            problems+="${problems:+; }$(cat "${workdir}/why" 2>/dev/null || tail -1 "${workdir}/err")"
+          fi
+        fi
+
+        if [[ -z "${problems}" ]]; then
+          echo "PR #${PR_NUMBER}: merged by ${merged_by} (allowed), merge commit signed by GitHub's web-flow key: a verified reviewed merge"
+          verdict ok; exit 0
+        fi
+        verdict bypass
+        echo "BYPASS DETECTED: config-change PR #${PR_NUMBER} merged without the provenance a config change needs: ${problems}" >&2
+        WEBHOOK_URL="$(cat /var/run/secrets/slack/slack-webhook-url 2>/dev/null || true)"
+        if [[ -z "${WEBHOOK_URL}" ]]; then
+          echo "warn: no slack-webhook-url secret mounted for this Application - bypass detected but could not alert Slack (see the line above)" >&2
+          exit 0
+        fi
+        payload="$(jq -n --arg h "⚠ ${owner}/${repo} · Config change merged without provenance" --arg t "$(jq -r '.title' <<<"${pr}")" \
+          --arg u "$(jq -r '.html_url' <<<"${pr}")" --arg by "${merged_by:-unknown}" --arg why "${problems}" \
+          --arg footer "glidepath · $(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+          def field(l; v): {type: "mrkdwn", text: ("*" + l + "*\n" + v)};
+          {attachments: [{color: "#B91C1C", blocks: [
+            {type: "header", text: {type: "plain_text", text: $h, emoji: true}},
+            {type: "section", fields: [field("PR"; "<" + $u + "|" + $t + ">"), field("Merged by"; $by), field("Why"; $why)]},
+            {type: "context", elements: [{type: "mrkdwn", text: $footer}]}]}]}')"
+        curl --fail --silent --show-error --max-time 10 --retry 3 --retry-connrefused -X POST "${WEBHOOK_URL}" \
+          -H 'Content-Type: application/json' -d "${payload}"
