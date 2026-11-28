@@ -341,12 +341,12 @@ provenance to check, so `provenance` judges the **gitops PR itself** instead, un
    1, so strict never reaches this path. Result path `reviewed-merge`.
 
 Neither holds: the check fails and names the commits and the policy. An empty signer list, an empty `allowedMergers`, a PR with more
-than 250 commits, one whose commits GitHub lists only in part, a head that moved since the run started, no PR for the commit (a
+than 250 commits, one with 300 or more reviews (a later withdrawal could be unread), one whose commits GitHub lists only in part, a head that moved since the run started, no PR for the commit (a
 `/retest` of a bare commit) and a missing policy all fail closed.
 
 **The merge is checked after it happens.** A merge cannot be checked before it lands, so the second half of the reviewed merge is
 `verify-gitops-merge`, a task of `bypass-merge-check` (the run the push to `main` starts). For a merged PR whose stored
-classification is a config change it reads the provenance gate's own PR comment: `via: gitsign` means every commit was signed and
+classification is a config change it reads the provenance gate's own PR comment (only one posted by the platform's own GitHub App, `clearanceGate.pipelineLogins`; with none configured no comment is evidence, and the stricter reviewed-merge check applies): `via: gitsign` means every commit was signed and
 nothing is left; `reviewed-merge`, a missing line, a line from a person's comment or for another head, or one that cannot be read
 is judged as a reviewed merge. It then checks that the merge commit is signed with GitHub's pinned web-flow key and committed by
 GitHub (the same check as an app commit's merge: one shared function, one set of pinned keys), and that `merged_by` is in
@@ -373,7 +373,7 @@ The signature line for a config change:
 <!-- glidepath:signature {"v":1,"path":"gitops-pr","via":"gitsign","repo":"acme/gitops-shop","commit":"<PR head>","pr":12,"proposer":{"login":"riley","kind":"person"},"commits":2,"signers":["riley@example.com"]} -->
 ```
 
-`path` is `gitops-pr`; `via` is `gitsign` or `reviewed-merge` (which adds `approvers`, `mode` and `requiredApprovals` in place of
+A `--` in a value (a repository name may hold one) is written as the JSON escapes `\u002d\u002d`, which a reader's parser restores. `path` is `gitops-pr`; `via` is `gitsign` or `reviewed-merge` (which adds `approvers`, `mode` and `requiredApprovals` in place of
 `signers`); `commit` is the PR's head, not an app commit. A reader that does not know `gitops-pr` shows the path as unknown. Not
 here: showing the proposer on Tower's Release Record, and a release record for a config change (CG-7).
 

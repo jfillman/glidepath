@@ -49,7 +49,10 @@ check "a failed run carries no marker" "$(run provenance Failed "$(taskruns Fals
 check "a pass with no result (a cloud pin PR) carries none" "$(run provenance Succeeded "$(taskruns True "")" | grep -c 'glidepath:signature')" "0"
 check "another gate never carries it" "$(run sbom Succeeded "$(taskruns True "${SIG}")" | grep -c 'glidepath:signature')" "0"
 check "a result that is not v1 is left out" "$(run provenance Succeeded "$(taskruns True '{"v":2,"path":"gitsign"}')" | grep -c 'glidepath:signature')" "0"
-check "a result with -- in it is left out" "$(run provenance Succeeded "$(taskruns True '{"v":1,"path":"gitsign","signer":"a--b@c.d"}')" | grep -c 'glidepath:signature')" "0"
+body="$(run provenance Succeeded "$(taskruns True '{"v":1,"path":"gitops-pr","repo":"o/gitops-shop--api","commit":"abc"}')")"
+check "a repository name with -- keeps its evidence, escaped so the comment cannot close early" "$(tail -1 <<<"${body}")" '<!-- glidepath:signature {"v":1,"path":"gitops-pr","repo":"o/gitops-shop\\u002d\\u002dapi","commit":"abc"} -->'
+check "the escaped line parses back to the original name" "$(tail -1 <<<"${body}" | sed -E 's/^<!-- glidepath:signature (.*) -->$/\1/' | jq -r .repo)" "o/gitops-shop--api"
+check "three hyphens leave no -- behind" "$(run provenance Succeeded "$(taskruns True '{"v":1,"path":"gitsign","signer":"a---b"}')" | tail -1 | sed 's/^<!-- glidepath:signature //; s/ -->$//' | grep -c -e '--')" "0"
 
 # A gate report ConfigMap (api-compat) replaces the plain headline, and follows the failure text on a block.
 REPORT=$'### ⚠️ `api-compat`: 1 breaking API change(s), reported only\n\n<!-- glidepath:api-compat {"version":1,"verdict":"warn"} -->'

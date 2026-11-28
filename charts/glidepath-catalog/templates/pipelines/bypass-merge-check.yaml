@@ -66,6 +66,8 @@ spec:
     # around it, so a failure in one cannot hide another.
     - name: verify-gitops-merge
       runAfter: [resolve-merged-pr]
+      # A failing verifier must not skip itsm-implement (stopAndFail skips tasks that have not started): its own failure shows red.
+      onError: continue
       when:
         - input: $(tasks.resolve-merged-pr.results.pr-number)
           operator: notin

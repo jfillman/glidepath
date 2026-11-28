@@ -77,9 +77,9 @@ policy() { # enabled mergers-json
 }
 cls() { jq -cn --arg k "$1" --arg rc "${2:-none}" --arg h "${3:-${HEAD_SHA}}" '{head: $h, kind: $k, renderCheck: $rc, envs: [{fileClasses: ["values"]}], reason: "a test"}'; }
 pr() { jq -cn --arg by "$1" --arg m "$2" --arg h "${HEAD_SHA}" '{head: {sha: $h}, merge_commit_sha: $m, merged_by: (if $by == "" then null else {login: $by} end), title: "Scale out", html_url: "https://example.invalid/pull/77"}'; }
-comment() { # via head [user-type]: the provenance gate's comment, with its hidden signature line
-  jq -cn --arg via "$1" --arg h "$2" --arg t "${3:-Bot}" \
-    '{user: {type: $t}, body: ("<!-- glidepath:gate:provenance -->\n### provenance\n<!-- glidepath:signature " + ({v: 1, path: "gitops-pr", via: $via, commit: $h, pr: 77} | tojson) + " -->")}'
+comment() { # via head [user-type] [login]: the provenance gate's comment, with its hidden signature line
+  jq -cn --arg via "$1" --arg h "$2" --arg t "${3:-Bot}" --arg l "${4:-glidepath-app[bot]}" \
+    '{user: {type: $t, login: $l}, body: ("<!-- glidepath:gate:provenance -->\n### provenance\n<!-- glidepath:signature " + ({v: 1, path: "gitops-pr", via: $via, commit: $h, pr: 77} | tojson) + " -->")}'
 }
 
 # run [merged] [namespace] -> "rc verdict"; output in ${tmp}/stdout, ${tmp}/stderr
@@ -91,7 +91,7 @@ run() {
       GUARDRAIL_MATRIX="$(cat "${tmp}/env-GUARDRAIL_MATRIX")" APPLICABILITY_JQ="$(cat "${tmp}/env-APPLICABILITY_JQ")" \
       CLASSIFICATION_API_URL="$(cat "${tmp}/env-CLASSIFICATION_API_URL")" NA_TOKEN_PATH="${tmp}/na-token" \
       REPO_URL="https://github.com/o/gitops-app.git" PR_NUMBER=77 MERGED="${1:-true}" NAMESPACE="${2:-app-app-cicd}" CATALOG_NAMESPACE=platform-catalog \
-      WEB_FLOW_KEYRING="${tmp}/web-flow.gpg" SLACK_OUT="${tmp}/slack-posted" \
+      EVIDENCE_LOGINS="${EVIDENCE_LOGINS-glidepath-app[bot]}" WEB_FLOW_KEYRING="${tmp}/web-flow.gpg" SLACK_OUT="${tmp}/slack-posted" \
       bash "${tmp}/script.sh" >"${tmp}/stdout" 2>"${tmp}/stderr" )
   printf '%s %s' "$?" "$(cat "${tmp}/out/verdict" 2>/dev/null)"
 }
@@ -163,6 +163,8 @@ API_COMMENTS='[]'
 check "no provenance comment: judged as a reviewed merge, and this merger is not allowed" "$(run)" "0 bypass"
 API_COMMENTS="[$(comment gitsign "${HEAD_SHA}" User)]"
 check "a gitsign line in a person's comment is not evidence" "$(run)" "0 bypass"
+API_COMMENTS="[$(comment gitsign "${HEAD_SHA}" Bot some-other-app[bot])]"
+check "a gitsign line from another bot (not the platform's App) is not evidence" "$(run)" "0 bypass"
 API_COMMENTS="[$(comment gitsign 4444444444444444444444444444444444444444)]"
 check "a gitsign line for another head is not evidence" "$(run)" "0 bypass"
 API_COMMENTS='[{"user":{"type":"Bot"},"body":"<!-- glidepath:signature {\"v\":1,\"path\":\"gitops-pr\",\"via\":\"gitsign\"} -->"}]'
@@ -172,6 +174,12 @@ check "a line that cannot be read is not evidence" "$(run)" "0 bypass"
 API_COMMENTS="[$(comment gitsign 4444444444444444444444444444444444444444),$(comment reviewed-merge "${HEAD_SHA}")]"
 API_PR="$(pr jfillman "${S}")"
 check "the line for this head is the one that counts" "$(run)" "0 ok"
+
+EVIDENCE_LOGINS="" API_COMMENTS="[$(comment gitsign "${HEAD_SHA}")]" API_PR="$(pr stranger "${S}")"
+check "with no platform App login configured no comment is evidence (fail closed)" "$(run)" "0 bypass"
+unset EVIDENCE_LOGINS
+API_PR="$(pr jfillman "${S}")"
+API_COMMENTS="[$(comment reviewed-merge "${HEAD_SHA}")]"
 
 # --- policy ---------------------------------------------------------------------------------------------------------------------
 POLICY="$(policy false '["jfillman"]')"

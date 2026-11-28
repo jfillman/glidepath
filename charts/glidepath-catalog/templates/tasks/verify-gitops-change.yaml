@@ -219,6 +219,10 @@ spec:
             batch="$(gh_get "/pulls/${PR_NUMBER}/reviews?per_page=100&page=${page}")"
             [[ "$(jq 'length' <<<"${batch}")" != 0 ]] || break
             reviews="$(jq -c --argjson b "${batch}" '. + $b' <<<"${reviews}")"
+            # A full third page means more reviews may remain: a later withdrawal could be among them. Fail closed.
+            if [[ "${page}" == 3 && "$(jq 'length' <<<"${batch}")" -ge 100 ]]; then
+              fail "gitops PR #${PR_NUMBER} has 300 or more reviews; the approvals cannot be read to the end, so a later request for changes could be missed"
+            fi
           done
           approvers="$(jq -c --arg head "${head_sha}" --arg author "${author_lc}" \
             --argjson allowed "$(jq -R -s -c 'split("\n") | map(select(length > 0))' <<<"${gm_mergers}")" '

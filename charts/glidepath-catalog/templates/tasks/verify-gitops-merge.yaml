@@ -15,7 +15,7 @@
 # behaviour), whose app commit was verified before the merge.
 #
 # Which half of provenance passed comes from the provenance gate's own PR comment: its hidden <!-- glidepath:signature --> line
-# (comment by a bot account, path gitops-pr, for exactly the merged head). `via: gitsign` means every commit was signed and
+# (a comment by the platform's own GitHub App, clearanceGate.pipelineLogins; path gitops-pr, for exactly the merged head). `via: gitsign` means every commit was signed and
 # nothing is left to check; `via: reviewed-merge`, a missing line, a line for another head or one that cannot be read is judged as
 # a reviewed merge (fail closed: the stricter check).
 #
@@ -78,6 +78,8 @@ spec:
           value: $(context.taskRun.namespace)
         - name: CATALOG_NAMESPACE
           value: {{ .Release.Namespace }}
+        # The platform's own GitHub App login(s): only its comment is provenance evidence (clearanceGate.pipelineLogins; empty = no evidence is trusted)
+        - { name: EVIDENCE_LOGINS, value: {{ join "," .Values.clearanceGate.pipelineLogins | quote }} }
         - { name: NA_TOKEN_PATH, value: /var/run/secrets/kubernetes.io/serviceaccount/token }
         {{- include "glidepath-catalog.naEnv" . | nindent 8 }}
       script: |
@@ -123,8 +125,9 @@ spec:
         fi
 
         # Which half of provenance passed: the gate's own comment, a bot's, for this head.
-        evidence="$(gh_get "/issues/${PR_NUMBER}/comments?per_page=100" | jq -r --arg head "${head_sha}" '
-          [.[] | select(.user.type == "Bot" and (.body | contains("<!-- glidepath:gate:provenance -->")))
+        evidence="$(gh_get "/issues/${PR_NUMBER}/comments?per_page=100" | jq -r --arg head "${head_sha}" --arg logins "${EVIDENCE_LOGINS}" '
+          ($logins | ascii_downcase | split(",") | map(select(length > 0))) as $apps
+          | [.[] | select(.user.type == "Bot" and ((.user.login // "") | ascii_downcase | IN($apps[])) and (.body | contains("<!-- glidepath:gate:provenance -->")))
            | (.body | capture("<!-- glidepath:signature (?<j>\\{[^\\n]*\\}) -->")? | .j | fromjson? // empty)
            | select(.path == "gitops-pr" and .commit == $head)] | last | .via // empty' 2>/dev/null || true)"
         if [[ "${evidence}" == gitsign ]]; then
