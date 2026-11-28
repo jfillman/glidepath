@@ -69,6 +69,36 @@ itsm:
     keys: [username, password]
 ```
 
+## A config change (CG-6)
+
+A change to a gitops repo that brings no new image (replicas, a ConfigMap, an environment value) is a *config change* in the
+[change-aware release gates](release-guardrails.md). `itsm` is a process gate: it runs for a config change too, but only where the
+environment is protected.
+
+- **Protected: a change request is required**, exactly as for a release. A prod config change needs an approved or scheduled change.
+- **Unprotected: n/a.** The check is green, the PR's classification comment says `n/a`, and the gate ledger records `n/a`, not a
+  pass. Protection is read by the classify step through `files/lib/protection.sh`, the same reader `clearance-gate` uses:
+  - On a cluster **with a Clearance** (`agentGates.clearanceUrl`), Clearance's core decides protection for each change, and it
+    answers only once the change is registered, after this gate has to answer. Nothing is known yet, and **unknown counts as
+    protected**: `itsm` runs for every config change.
+  - On a cluster **with no Clearance**, `cicd.yaml` decides. An environment is unprotected only when `deploy.environments[]` says
+    `production: false` for it, and a change is n/a only when **every** environment it changes is. An environment `cicd.yaml` does
+    not list, a base file shared by a cluster's environments (`*`), a `cicd.yaml` that does not exist or cannot be read, and a value
+    that is not `false` all count as protected.
+  - Only a config change narrows. An image release, a rollback, and a config change whose images only a render can show (judged as
+    an image release) always run; with glidepath-api unreachable the gate runs too (fail closed).
+- **Where the change request comes from**: the release record (the config-change action creates the change with `itsm_create config`
+  and records it, CG-7), else the PR body's marker. A hand-edited PR with neither gets today's "no change request linked" message.
+- **`itsm_create config`** creates a `normal` change for the environment, `Config change <app> <env>`, with no image line and the
+  same `correlation_id` (`<release id>:<cluster>/<env>`); the webhook adapter gets `release.kind: config` and an empty `image`.
+  `open-release-pr` does not take `release-kind: config` yet: the config-change action that does is CG-7.
+- **A marker is checked against the PR.** Every change now reports its `correlationId` in the provider contract. When the change was
+  found through the PR body's marker (no release record names it), the gate requires its correlation id to name an environment the
+  PR changes (`<cluster>/<env>/...`, or the cluster's `base.yaml`); a change created for another environment, or whose id is not
+  `<release>:<cluster>/<env>`, is refused ("a change for a different release cannot clear this PR"), and so is a PR whose files cannot
+  be listed or that changes 300 files or more. A change with **no** correlation id (made by hand in the change tool) cannot be
+  checked: it passes with a warning, as before. The release record's own change is the platform's and is not re-checked.
+
 ## The provider contract
 
 `charts/glidepath-catalog/files/lib/itsm.sh` is the whole client, spliced into each Task's script by the chart
@@ -76,12 +106,12 @@ itsm:
 one JSON object and nothing else:
 
 ```json
-{"id": "<provider id>", "number": "CHG0012345", "url": "<link>", "state": "-2", "approval": "approved", "approved": true}
+{"id": "<provider id>", "number": "CHG0012345", "url": "<link>", "state": "-2", "approval": "approved", "approved": true, "correlationId": "<release id, or empty>"}
 ```
 
 | Function | ServiceNow (Table API, `change_request`) | Webhook (`POST` the url, `action` in the body) |
 |---|---|---|
-| `itsm_create kind app env image release-id pr-url [rollback-of-change]` | `POST /api/now/table/change_request` with `type`, `short_description`, `description`, `category`, `correlation_id` (the release id), `correlation_display: glidepath`, `parent` for a rollback | `create` with `release: {kind, app, env, image, release_id, pr_url, rollback_of_change}` |
+| `itsm_create kind app env image release-id pr-url [rollback-of-change]` (kind: `promote`, `rollback` or `config`; a config change has no image) | `POST /api/now/table/change_request` with `type`, `short_description`, `description`, `category`, `correlation_id` (the release id), `correlation_display: glidepath`, `parent` for a rollback | `create` with `release: {kind, app, env, image, release_id, pr_url, rollback_of_change}` |
 | `itsm_get id` | `GET .../change_request/<sys_id>`, or `?sysparm_query=number=CHG...` for a number | `get` with `change_id` |
 | `itsm_link_pr id pr-url` | `PATCH` `work_notes` | `link` with `release.pr_url` |
 | `itsm_implement id note` | `PATCH` `state: -1`, `work_notes` | `implement` with `note` |
@@ -106,7 +136,11 @@ adapter and a ServiceNow look-alike in one file, and the lab's throwaway endpoin
   gate passes, implement, failed outcome leaves it open, healthy closes it successful, a rollback closes the
   original unsuccessful with the emergency change related. It also checks the renderings: `none` is the stub
   with no lifecycle tasks, `servicenow` renders the gate and the hooks, `required: false` renders the advisory
-  copy, and a mock that wants a bearer token refuses an unauthenticated call loudly.
+  copy, and a mock that wants a bearer token refuses an unauthenticated call loudly. For a config change it checks `itsm_create config`
+  for both providers and the marker correlation check (the matching environment, a cluster's base file, another environment or cluster,
+  a file named like the environment, another cluster's base file, an unreadable or oversized file list, a hand-made change, a malformed id).
+  `charts/glidepath-catalog/tests/change_kinds_test.sh` covers the protection narrowing (production true/false, unlisted, `*`, no or
+  unreadable cicd.yaml, Clearance configured, every other kind) and the Go test `gateverdict` the ledger's acceptance of the run's n/a.
 - Live, in a lab: run the mock in the cluster. `hack/lab` is a kustomization (the Deployment, its Service, and
   a ConfigMap generated from the script), so a cluster repo points an Argo CD Application at it and a cluster
   rebuild brings the mock back (hangar-dev: `50-glidepath/itsm-mock`); point `itsm.webhook.url` at its Service, release, approve with `POST /_mock/approve/<id>`, `/retest itsm-`,

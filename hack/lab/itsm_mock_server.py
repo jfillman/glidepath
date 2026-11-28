@@ -71,6 +71,7 @@ def contract(rec, base):
         "url": f"{base}/change/{rec['number']}",
         "state": rec["state"],
         "approval": rec["approval"],
+        "correlation_id": rec["correlation_id"],
         "approved": rec["approval"] == "approved" or rec["state"] in APPROVED_STATES,
     }
 
@@ -152,7 +153,8 @@ class Handler(BaseHTTPRequestHandler):
                 kind = rel.get("kind", "promote")
                 rec = new_record({
                     "type": "emergency" if kind == "rollback" else "normal",
-                    "short_description": f"{'Rollback' if kind == 'rollback' else 'Release'} {rel.get('app')} {rel.get('env')}: {rel.get('image')}",
+                    "short_description": (f"Config change {rel.get('app')} {rel.get('env')}" if kind == "config"
+                                          else f"{'Rollback' if kind == 'rollback' else 'Release'} {rel.get('app')} {rel.get('env')}: {rel.get('image')}"),
                     "correlation_id": rel.get("release_id", ""),
                     "parent": rel.get("rollback_of_change", ""),
                 })

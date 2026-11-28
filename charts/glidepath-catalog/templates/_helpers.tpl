@@ -171,12 +171,15 @@ precedence first, as a JSON array. glidepath-catalog.kindValues: what a gate doe
 glidepath-catalog.narrowReasons (CG-3): the facts of a classification a registry entry's `narrow` may name, as a JSON object
 { <reason>: <what it means> }. Each is evaluated by glidepath-catalog.applicabilityJq from the classification glidepath-api
 stored (never from the PR's text), and holds only when the classification carries the fact: an answer without it never
-narrows. The protected-environment fact for itsm on a config change arrives with CG-6.
+narrows.
   no-values-file  no environment of the change has a values, release or base file among its changed files (the classifier's
                   envs[].fileClasses, changekind 2): the values gate's own trigger predicate, read from the classification
+  unprotected-environment  (CG-6) every environment of the change is known not to be protected (envs[].protected is false for
+                  each). The classify step adds that fact to the classification it was given, through files/lib/protection.sh;
+                  it is never stored by glidepath-api. Unknown counts as protected: no fact, no narrowing.
 */ -}}
 {{- define "glidepath-catalog.narrowReasons" -}}
-{{- dict "no-values-file" "no values, release or base file changed" | toJson -}}
+{{- dict "no-values-file" "no values, release or base file changed" "unprotected-environment" "not a protected environment" | toJson -}}
 {{- end -}}
 
 {{- /*
@@ -342,6 +345,8 @@ def facts_hold($r; $c):
   | if $r == "no-values-file" then
       ($envs | length) > 0 and all($envs[]; (.fileClasses | type) == "array")
       and ([$envs[].fileClasses[]] | index("values") | not)
+    elif $r == "unprotected-environment" then
+      ($envs | length) > 0 and all($envs[]; .protected == false)
     else false end;
 def gate_plan($g; $c):
   judged_kind($c) as $k

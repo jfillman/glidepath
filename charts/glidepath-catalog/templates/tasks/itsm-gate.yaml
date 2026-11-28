@@ -105,6 +105,8 @@ spec:
         if [[ -n "${record}" ]]; then
           change_id="$(kubectl get configmap "${record}" -n "${NAMESPACE}" -o jsonpath='{.data.changeRequestId}')"
         fi
+        # the change came from the release record only when the record names one (a record with an empty id falls to the marker)
+        from_record=false; [[ -z "${change_id}" ]] || from_record=true
         if [[ -z "${change_id}" ]]; then
           change_id="$(curl --fail --silent --show-error --max-time 10 --retry 3 --retry-connrefused \
             -H "Authorization: Bearer ${token}" -H "Accept: application/vnd.github+json" \
@@ -118,6 +120,46 @@ spec:
 
         change="$(itsm_get "${change_id}")"
         number="$(jq -r '.number' <<<"${change}")"
+
+        # CG-6: a change linked by the PR body's marker (no release record names it) is trusted only for the release it was created
+        # for. glidepath creates every change with correlation_id <release>:<cluster>/<env>; a change whose id names an
+        # environment the PR does not change is a change for a different release (a dev change cannot clear a prod PR) and is
+        # refused. A change with no correlation id (made by hand in the change tool) cannot be checked: it passes, with a warning,
+        # as before. The release record's own change is the platform's and is not re-checked.
+        if [[ "${from_record}" != true ]]; then
+          corr="$(jq -r '.correlationId // ""' <<<"${change}")"
+          if [[ -z "${corr}" ]]; then
+            echo "warn: change ${number} carries no glidepath correlation id (it was not created by a release), so it cannot be checked against this PR's environments" >&2
+          else
+            ref="${corr#*:}"
+            [[ "${corr}" == *:* && "${ref}" =~ ^[^/:]+/[^/:]+$ ]] \
+              || { echo "error: change ${number}'s correlation id '${corr}' is not <release>:<cluster>/<env>: it was not created for a release of this repository's environments, so it cannot clear ${pr_url}." >&2; exit 1; }
+            # The paths stay a JSON array (never newline-delimited text: a filename may hold a line feed, and one split in two would
+            # forge a path in another environment's directory).
+            pr_paths="[]"; n_files=0
+            for page in 1 2 3; do
+              batch_json="$(curl --fail --silent --show-error --max-time 10 --retry 3 --retry-connrefused \
+                -H "Authorization: Bearer ${token}" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${owner}/${repo}/pulls/${PR_NUMBER}/files?per_page=100&page=${page}")" \
+                || { echo "error: could not list the files of ${pr_url} to check change ${number}'s environment" >&2; exit 1; }
+              count="$(jq 'length' <<<"${batch_json}")" || { echo "error: the file list of ${pr_url} is not JSON" >&2; exit 1; }
+              [[ "${count}" -gt 0 ]] || break
+              n_files=$(( n_files + count ))
+              # both paths of a rename count for matching; each changed file counts once toward the limit
+              pr_paths="$(jq -c --argjson b "${batch_json}" '. + [$b[] | .filename, (.previous_filename // empty)]' <<<"${pr_paths}")" \
+                || { echo "error: the file list of ${pr_url} could not be read" >&2; exit 1; }
+              [[ "${count}" -ge 100 ]] || break
+            done
+            [[ "${n_files}" -lt 300 ]] || { echo "error: ${pr_url} changes ${n_files} or more files, too many to check change ${number}'s environment against" >&2; exit 1; }
+            # the environments the PR changes: <cluster>/<env>/..., and <cluster>/base.yaml (every environment of that cluster)
+            if ! jq -e --arg c "${ref%%/*}" --arg e "${ref#*/}" 'any(.[]; type == "string" and (split("/") as $p
+                | ($p[0] == $c and $p[1] == $e and ($p | length) >= 3) or ($p[0] == $c and ($p | length) == 2 and $p[1] == "base.yaml")))' <<<"${pr_paths}" >/dev/null; then
+              echo "error: change ${number} was created for ${ref} (correlation id ${corr}), but ${pr_url} does not change that environment (it changes: $(jq -r '[.[] | split("/") | if length >= 3 then .[0] + "/" + .[1] elif length == 2 and .[1] == "base.yaml" then .[0] + "/*" else empty end] | unique | join(", ") | gsub("\n"; "?")' <<<"${pr_paths}")). A change for a different release cannot clear this PR." >&2
+              exit 1
+            fi
+            echo "change ${number} was created for ${ref}, an environment this PR changes"
+          fi
+        fi
         state="$(jq -r '.state' <<<"${change}")"
         approval="$(jq -r '.approval' <<<"${change}")"
         url="$(jq -r '.url' <<<"${change}")"

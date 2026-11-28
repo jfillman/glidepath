@@ -95,6 +95,31 @@ func judgedKind(c *changekind.Classification) string {
 	return c.Kind
 }
 
+// runAttested lists the narrowing reasons whose fact only the gate's own run can observe, so glidepath-api cannot recompute them
+// from the stored classification (CG-6: "unprotected-environment", read by the classify step through files/lib/protection.sh from
+// cicd.yaml, which glidepath-api does not hold). A run's n/a claim for such a reason is accepted only when everything glidepath-api
+// CAN check agrees: a stored config classification judged config, the gate's effective row is run for config, and the matrix
+// names the reason for that gate. The run is the platform's own gate Task (taskRef through the cluster resolver), not the app's code.
+var runAttested = []string{"unprotected-environment"}
+
+// attestable reports whether a run's n/a claim for gate can rest on a run-attested narrowing reason for the stored classification c.
+func (m *matrix) attestable(gate string, c *changekind.Classification) bool {
+	if judgedKind(c) != "config" || c.Kind != "config" {
+		return false
+	}
+	for _, g := range m.Gates {
+		if g.Name != gate || g.Effective["config"] != "run" {
+			continue
+		}
+		for _, r := range g.Narrow["config"] {
+			if slices.Contains(runAttested, r) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // factsHold is glidepath-catalog.applicabilityJq facts_hold: whether narrowing reason r holds for c; false when c lacks the fact.
 func factsHold(r string, c *changekind.Classification) bool {
 	if r != "no-values-file" || len(c.Envs) == 0 {
@@ -162,7 +187,10 @@ func (s *Service) check(ctx context.Context, ns string, a *Answer, run map[strin
 	}
 	want := m.applicability(a.Gate, stored)
 	for _, c := range cs {
+		attested := want == "run" && c.applicability == NA && c.source == "api" && c.kind == stored.Kind && m.attestable(a.Gate, stored)
 		switch {
+		case attested:
+			continue
 		case c.source != "api":
 			return mismatch("the run's classification came from %q, not glidepath-api", c.source)
 		case c.kind != stored.Kind:

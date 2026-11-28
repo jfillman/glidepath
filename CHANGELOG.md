@@ -4,6 +4,14 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### itsm on a config change: protected requires a change request, unprotected is n/a (CG-6)
+
+- **Narrowing.** `itsm` has `narrow: { config: [unprotected-environment] }`. The classify step reads each changed environment's protection through `files/lib/protection.sh` and adds `protected` to the classification it holds (glidepath-api does not store it): with a Clearance on the cluster, or a `cicd.yaml` that is missing or unreadable, nothing is known and everything counts as protected, so `itsm` runs; with no Clearance an environment is unprotected only when `cicd.yaml` says `production: false` (exactly), and the change is n/a only when every environment it changes is. An image release, a rollback, a render-check config change and any doubt always run.
+- **Ledger.** glidepath-api's `gate-verdict` accepts the run's n/a for a run-attested reason (only `unprotected-environment`) when it can check everything else: a stored config classification judged config, the matrix row `run` for config and naming that reason, the run's claim from glidepath-api.
+- **`itsm_create config`**: a `normal` change `Config change <app> <env>` with no image line and the release id as `correlation_id`; the provider contract now carries `correlationId`. `open-release-pr` does not take `release-kind: config` yet (CG-7).
+- **Marker correlation check.** A change found through the PR body's marker must have been created for an environment the PR changes (its correlation id `<release>:<cluster>/<env>` against the PR's files, or the cluster's `base.yaml`); a change for another environment or with a malformed id is refused, and so is a PR whose files cannot be listed. A change with no correlation id passes with a warning, as before.
+- Not here: the config-change action that creates the change (CG-7), asking Clearance for per-environment protection before a change is registered (a read for that does not exist; until it does, a cluster with a Clearance runs `itsm` on every config change). Tests: `itsm_test.sh`, `change_kinds_test.sh`, `gateverdict` (Go). Docs: `change-management.md`, `release-guardrails.md`.
+
 ### provenance judges a config change's own PR (CG-5)
 
 - **`verify-gitops-change`** is the `provenance` gate's config variant. For a head judged a config change (the classify step's new result `judged-kind`: a config change that needs no render check, from glidepath-api's answer for this head) the app commit and the SLSA half do not apply; the check passes when every commit of the gitops PR is gitsign-signed by an allowed signer, or, where the app's policy enables the GitHub-merge path, when the final head has `requiredApprovals` approvals from `allowedMergers` other than the author (strict mode: gitsign only). Otherwise it fails naming the commits and the policy. Every other judgement, and every doubt, keeps `verify-commit-signature` and `verify-image-provenance` as before.

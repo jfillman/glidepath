@@ -93,6 +93,9 @@ spec:
     - { name: NAMESPACE, value: $(params.namespace) }
     - { name: REFUSE_MULTIPLE_IMAGES, value: $(params.refuse-multiple-images) }
     - { name: GLIDEPATH_API_URL, value: {{ .Values.changeClassification.apiUrl | quote }} }
+    # CG-6: protection.sh decides, with Clearance's URL, whether an environment is protected (see protection_map below).
+    - { name: CLEARANCE_URL, value: {{ .Values.agentGates.clearanceUrl | quote }} }
+    - { name: PROTECTION_LIB, value: {{ include "glidepath-catalog.protectionLib" . | toJson }} }
     - { name: TOKEN_PATH, value: /var/run/secrets/kubernetes.io/serviceaccount/token }
     - name: GITHUB_TOKEN_BROKER_URL
       value: http://cdevents-broker-auth.platform-system.svc.cluster.local:8080/github-installation-token
@@ -167,6 +170,78 @@ spec:
           404) why="glidepath-api answered 404${detail:+ (${detail})}: an API older than 0.15.0 has no classification route" ;;
           *) why="glidepath-api answered HTTP ${code}${detail:+: ${detail}}" ;;
         esac
+      fi
+    fi
+    # CG-6: when a gate's matrix row narrows a config change on `unprotected-environment` (itsm), every invocation needs to know which environments
+    # of the change are protected. glidepath-api does not store that; the step adds it to the classification it holds, from
+    # files/lib/protection.sh, and only when it is sure. Unknown counts as protected: with no fact the gate runs.
+    #   Clearance configured: Clearance's core decides protection for each change it is sent, after the change is registered, so
+    #     nothing is known here: no fact (the gate runs).
+    #   No Clearance: the declaration in cicd.yaml decides (deploy.environments[].production). An environment is unprotected only
+    #     when cicd.yaml says `production: false` for it; one it does not list, an environment named `*`, a cicd.yaml that cannot
+    #     be read or does not exist are all protected.
+    protection_map() { # prints {"<cluster>/<env>": true|false} for the classification's environments, or nothing
+      (
+        set +e
+        [[ -z "${CLEARANCE_URL}" ]] || { echo "classify: Clearance decides protection once the change is registered: every environment counts as protected" >&2; exit 0; }
+        jq -e '.kind == "config"' "${out}" >/dev/null 2>&1 || exit 0
+        # any gate that narrows on it: every gate's invocation records the same protection facts (and so the same gate table)
+        jq -e '[.gates[] | (.narrow.config // [])[]] | index("unprotected-environment") != null' "${work}/matrix.json" >/dev/null 2>&1 || exit 0
+        eval "${PROTECTION_LIB}"
+        source "${PLATFORM_LIB}/github-app.sh"
+        set +e
+        # What the reviewed change establishes, not what the default branch says: the PR's own head and its base. An environment is
+        # unprotected only when BOTH declare it production: false, so a PR that flips it to true (or edits its values while
+        # flipping) is protected. cicd.yaml lives in the gitops repository; only when it is CONFIRMED absent at both refs (404)
+        # is the app repository's default-branch copy used (a gitops PR cannot change that one). Any other answer (a 5xx, a
+        # token or transport failure, a file present at one ref only) leaves protection unknown: protected, itsm runs.
+        cicd_get() { # <owner/repo> <ref or ""> <outfile> -> the HTTP code (000 on any failure)
+          local t c
+          t="$(github_app_installation_token "${1%%/*}" "${1##*/}" 2>/dev/null)" || { echo 000; return; }
+          c="$(curl -sSL --max-time 20 -o "$3" -w '%{http_code}' -H "Authorization: Bearer ${t}" -H "Accept: application/vnd.github.raw" \
+            "https://api.github.com/repos/$1/contents/cicd.yaml${2:+?ref=$2}" 2>/dev/null)" || c=000
+          echo "${c}"
+        }
+        gtok="$(github_app_installation_token "${repo_owner}" "${repo_name}" 2>/dev/null)" || { echo "classify: no token to read the PR's base: every environment counts as protected" >&2; exit 0; }
+        base_sha="$(curl -sS --max-time 20 -H "Authorization: Bearer ${gtok}" -H "Accept: application/vnd.github+json" \
+          "https://api.github.com/repos/${repo_owner}/${repo_name}/pulls/${PR_NUMBER}" 2>/dev/null | jq -r '.base.sha // empty' 2>/dev/null)"
+        [[ "${base_sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "classify: the PR's base commit could not be read: every environment counts as protected" >&2; exit 0; }
+        hcode="$(cicd_get "${repo_owner}/${repo_name}" "${REVISION}" "${work}/cicd.head")"
+        bcode="$(cicd_get "${repo_owner}/${repo_name}" "${base_sha}" "${work}/cicd.base")"
+        srcs=()
+        if [[ "${hcode}" == 200 && "${bcode}" == 200 ]]; then
+          srcs=("${work}/cicd.head" "${work}/cicd.base")
+        elif [[ "${hcode}" == 404 && "${bcode}" == 404 ]]; then
+          [[ "$(cicd_get "${repo_owner}/${app}" "" "${work}/cicd.app")" == 200 ]] && srcs=("${work}/cicd.app")
+        fi
+        [[ "${#srcs[@]}" -gt 0 ]] || { echo "classify: cicd.yaml is not readable as the PR changes it (head ${hcode}, base ${bcode}): every environment counts as protected" >&2; exit 0; }
+        envs_files=()
+        for f in "${srcs[@]}"; do
+          yq -o json '.deploy.environments // []' "${f}" > "${f}.json" 2>/dev/null || { echo "classify: a cicd.yaml cannot be parsed: every environment counts as protected" >&2; exit 0; }
+          envs_files+=("${f}.json")
+        done
+        decl_false() { # <envs json file> <env> -> 0 only when protection.sh reads production: false and the value is exactly false
+          local ej; ej="$(cat "$1")"
+          [[ "$(protection_declared "${ej}" "$2")" == false ]] \
+            && jq -e --arg e "$2" '[(if type == "array" then .[] else empty end) | select(type == "object" and .name == $e) | .production][0] | . == false or . == "false"' <<<"${ej}" >/dev/null 2>&1
+        }
+        jq -r '.envs[] | .cluster + "/" + .env + " " + .env' "${out}" | while read -r key name; do
+          if [[ "${name}" == "*" ]]; then echo "${key} true"; continue; fi
+          # unprotected only when every source (head and base) declares it production: false, exactly
+          all_false=true
+          for ef in "${envs_files[@]}"; do decl_false "${ef}" "${name}" || all_false=false; done
+          if [[ "${all_false}" == true ]]; then echo "${key} false"; else echo "${key} true"; fi
+        done | jq -R -s -c 'split("\n") | map(select(length > 0) | split(" ") | {key: .[0], value: (.[1] == "true")}) | from_entries'
+      ) 2>&1
+    }
+    if [[ "${classification}" == api ]]; then
+      repo_owner="$(sed -E 's#^https?://[^/]+/([^/]+)/.*#\1#' <<<"${REPO_URL}")"
+      pmap="$(protection_map)"
+      if jq -e 'type == "object"' <<<"$(tail -1 <<<"${pmap}")" >/dev/null 2>&1; then
+        jq -c --argjson p "$(tail -1 <<<"${pmap}")" '.envs |= map(. + {protected: ($p[(.cluster + "/" + .env)] as $v | if $v == false then false else true end)})' "${out}" > "${out}.p" && mv "${out}.p" "${out}"
+        echo "classify: protection (cicd.yaml): $(tail -1 <<<"${pmap}")"
+      else
+        [[ -z "${pmap}" ]] || printf '%s\n' "${pmap}"
       fi
     fi
     source_=api

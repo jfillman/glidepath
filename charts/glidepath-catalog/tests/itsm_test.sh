@@ -69,6 +69,21 @@ expect "wh get approved" "$(itsm_get "${wid}" | jq -r .approved)" "true"
 expect "wh implement" "$(itsm_implement "${wid}" "merged" | jq -r .state)" "-1"
 expect "wh note keeps state" "$(itsm_note "${wid}" "degraded" | jq -r .state)" "-1"
 expect "wh close" "$(itsm_close "${wid}" successful "healthy" | jq -r .state)" "3"
+export ITSM_PROVIDER=servicenow
+# CG-6: a config change releases no image: a normal change for the environment, with the release id as its correlation id
+cfg="$(itsm_create config boarding-api prod "" chain-11:hangar-prod/prod "")"
+expect "sn config: a normal change" "$(curl -fs "${base}/_mock/changes" | jq -r '.result[-1].type')" "normal"
+expect "sn config: short description" "$(curl -fs "${base}/_mock/changes" | jq -r '.result[-1].short_description')" "Config change boarding-api prod"
+expect "sn config: the description names the kind and has no image line" "$(curl -fs "${base}/_mock/changes" | jq -r '.result[-1].description')" $'Glidepath release\napp: boarding-api\nenvironment: prod\nrelease id: chain-11:hangar-prod/prod\nkind: config'
+expect "sn config: correlation id" "$(curl -fs "${base}/_mock/changes" | jq -r '.result[-1].correlation_id')" "chain-11:hangar-prod/prod"
+expect "the contract carries the correlation id" "$(jq -r .correlationId <<<"${cfg}")" "chain-11:hangar-prod/prod"
+expect "a get returns it too" "$(itsm_get "$(jq -r .id <<<"${cfg}")" | jq -r .correlationId)" "chain-11:hangar-prod/prod"
+expect "an image release's description keeps its image line" "$(curl -fs "${base}/_mock/changes" | jq -r '.result[0].description' | grep -c '^image: ghcr.io/o/boarding-api:1.0.0$')" "1"
+
+export ITSM_PROVIDER=webhook
+wc="$(itsm_create config gate-api prod "" chain-12:hangar-prod/prod "")"
+expect "wh config: correlation id on the contract" "$(jq -r .correlationId <<<"${wc}")" "chain-12:hangar-prod/prod"
+expect "wh config: the adapter saw kind config" "$(curl -fs "${base}/_mock/changes" | jq -r '.result[-1].short_description')" "Config change gate-api prod"
 export ITSM_PROVIDER=none
 expect "none is a no-op" "$(itsm_create promote a b c d e)" ""
 itsm_enabled && { echo "FAIL: none must not be enabled"; fail=1; }
@@ -117,6 +132,13 @@ chmod +x "${tmp}/bin/kubectl"
 # curl to GitHub must not happen in the gate when the record has the change (PR body is the fallback only)
 cat > "${tmp}/bin/curl" <<CURL
 #!/usr/bin/env bash
+# CG-6: GH_BODY / GH_FILES serve the PR and its files for the marker path; GH_FILES_FAIL makes the file listing fail
+case "\$*" in
+  *api.github.com*/pulls/*/files*page=2*) printf '%s' "\${GH_FILES_P2:-[]}"; exit 0 ;;
+  *api.github.com*/pulls/*/files*page=3*) printf '%s' "\${GH_FILES_P3:-[]}"; exit 0 ;;
+  *api.github.com*/pulls/*/files*) [[ -z "\${GH_FILES_FAIL:-}" && -n "\${GH_FILES:-}" ]] && { printf '%s' "\${GH_FILES}"; exit 0; }; echo "stub curl: no file listing" >&2; exit 22 ;;
+  *api.github.com*/pulls/*) [[ -n "\${GH_BODY:-}" ]] && { jq -cn --arg b "\${GH_BODY}" '{body: \$b}'; exit 0; } ;;
+esac
 case "\$*" in *api.github.com*) echo "stub curl: GitHub must not be called: \$*" >&2; exit 1;; esac
 exec /usr/bin/curl "\$@"
 CURL
@@ -145,6 +167,53 @@ expect "gate change number result" "$(cat "${tmp}/results/change-request-number"
 echo '[]' > "${tmp}/empty.json"
 if RECORDS="${tmp}/empty.json" gate 12 >/dev/null 2>"${tmp}/err"; then echo "FAIL: no record must fail"; fail=1; fi
 contains "no record fails loudly" "$(cat "${tmp}/err")" "stub curl: GitHub must not be called"
+# CG-6: a change linked by the PR body's marker is trusted only for the environment it was created for
+files() { jq -cn --args '[$ARGS.positional[] | {filename: .}]' "$@"; }
+marked() { GH_BODY="Config change <!-- glidepath:change-request:$1 -->" GH_FILES="$2" RECORDS="${tmp}/empty.json" gate 12 >"${tmp}/out" 2>"${tmp}/err"; }
+marked "${cid}" "$(files hangar-prod/prod/values.yaml)" || { echo "FAIL: a marker change created for hangar-prod/prod must clear a PR that changes it: $(cat "${tmp}/err")"; fail=1; }
+contains "marker: the matching environment is logged" "$(cat "${tmp}/out")" "was created for hangar-prod/prod, an environment this PR changes"
+marked "${cid}" "$(files hangar-prod/base.yaml)" || { echo "FAIL: a cluster base.yaml change covers every environment of that cluster: $(cat "${tmp}/err")"; fail=1; }
+if marked "${cid}" "$(files hangar-prod/dev/values.yaml README.md)"; then echo "FAIL: a change for prod must not clear a PR that changes only dev"; fail=1; fi
+contains "marker: a different environment is refused, naming both" "$(cat "${tmp}/err")" "was created for hangar-prod/prod (correlation id chain-9:hangar-prod/prod), but https://github.com/o/gitops-boarding-api/pull/12 does not change that environment (it changes: hangar-prod/dev)"
+if marked "${cid}" "$(files other-cluster/prod/values.yaml)"; then echo "FAIL: the same environment name on another cluster must not match"; fail=1; fi
+if marked "${cid}" "$(files hangar-prod/prod.yaml)"; then echo "FAIL: a file named like the environment is not the environment's directory"; fail=1; fi
+if marked "${cid}" "$(files other-cluster/base.yaml)"; then echo "FAIL: another cluster's base.yaml must not match"; fail=1; fi
+if GH_FILES_FAIL=1 marked "${cid}" "$(files hangar-prod/prod/values.yaml)"; then echo "FAIL: an unreadable file listing must fail closed"; fail=1; fi
+contains "marker: an unreadable file listing is named" "$(cat "${tmp}/err")" "could not list the files"
+page100() { jq -cn --arg d "$1" --arg s "$2" '[range(0;100) | {filename: ($d + "/f\(.)-" + $s + ".yaml")}]'; }
+if GH_FILES_P2="$(page100 hangar-prod/prod b)" GH_FILES_P3="$(page100 hangar-prod/prod c)" marked "${cid}" "$(page100 hangar-prod/prod a)"; then echo "FAIL: 300 changed files must fail closed (too many to check)"; fail=1; fi
+contains "marker: the file limit is named" "$(cat "${tmp}/err")" "300 or more files, too many to check"
+# a rename lists two paths but is one changed file: 150 renames (300 paths) are under the limit, and the old path still matches
+ren() { jq -cn --arg o "$1" --argjson from "$2" --argjson to "$3" '[range($from;$to) | {filename: ("hangar-prod/prod/n\(.).yaml"), previous_filename: ($o + "/o\(.).yaml")}]'; }
+GH_FILES_P2="$(ren hangar-prod/dev 100 150)" marked "${cid}" "$(ren hangar-prod/dev 0 100)" || { echo "FAIL: 150 renamed files (300 paths) are under the limit: $(cat "${tmp}/err")"; fail=1; }
+GH_FILES_P2="$(ren hangar-prod/dev 100 150)" marked "${cid}" "$(jq -cn '[range(0;100) | {filename: ("hangar-prod/dev/n\(.).yaml"), previous_filename: ("hangar-prod/prod/o\(.).yaml")}]')" \
+  || { echo "FAIL: a file renamed out of the change's environment still matches by its old path: $(cat "${tmp}/err")"; fail=1; }
+# a filename holding a line feed must not forge a path in another environment: this PR changes prod, and a file named
+# "notes/x<LF>hangar-prod/dev/f.yaml" is one path, so a change created for dev still does not clear it
+lf="$(jq -cn '[{filename: "hangar-prod/prod/values.yaml"}, {filename: "notes/x\nhangar-prod/dev/f.yaml"}]')"
+devc="$(itsm_create promote boarding-api dev ghcr.io/o/boarding-api:3.0.0 chain-13:hangar-prod/dev "")"; devid="$(jq -r .id <<<"${devc}")"
+curl -fs -X POST "${base}/_mock/approve/${devid}" >/dev/null
+if marked "${devid}" "${lf}"; then echo "FAIL: a filename with a line feed must not forge a dev path (a dev change must not clear a prod PR)"; fail=1; fi
+contains "marker: the LF filename leaves the environments as they are" "$(cat "${tmp}/err")" "was created for hangar-prod/dev (correlation id chain-13:hangar-prod/dev), but https://github.com/o/gitops-boarding-api/pull/12 does not change that environment (it changes: hangar-prod/prod"
+lf2="$(jq -cn '[{filename: "hangar-prod/prod/values.yaml"}, {filename: "hangar-prod/dev\nx/f.yaml"}, {filename: "hangar-prod\ndev/f.yaml"}]')"
+if marked "${devid}" "${lf2}"; then echo "FAIL: an LF inside the environment or cluster name is not that environment"; fail=1; fi
+marked "${cid}" "${lf}" || { echo "FAIL: the real prod path in the same listing still matches: $(cat "${tmp}/err")"; fail=1; }
+# a change with no glidepath correlation id (made by hand) passes with a warning; one whose id is not <release>:<cluster>/<env> fails
+hand="$(itsm_create promote boarding-api prod ghcr.io/o/boarding-api:3.0.0 "" "")"; hid="$(jq -r .id <<<"${hand}")"
+curl -fs -X POST "${base}/_mock/approve/${hid}" >/dev/null
+marked "${hid}" "$(files hangar-prod/dev/values.yaml)" || { echo "FAIL: a hand-made change with no correlation id passes as before: $(cat "${tmp}/err")"; fail=1; }
+contains "marker: a change with no correlation id warns" "$(cat "${tmp}/err")" "carries no glidepath correlation id"
+odd="$(itsm_create promote boarding-api prod ghcr.io/o/boarding-api:3.0.0 "nonsense" "")"; oid="$(jq -r .id <<<"${odd}")"
+curl -fs -X POST "${base}/_mock/approve/${oid}" >/dev/null
+if marked "${oid}" "$(files hangar-prod/prod/values.yaml)"; then echo "FAIL: a correlation id that is not <release>:<cluster>/<env> must be refused"; fail=1; fi
+contains "marker: the malformed correlation id is named" "$(cat "${tmp}/err")" "correlation id 'nonsense' is not <release>:<cluster>/<env>"
+# a release record that names no change falls to the marker, and the marker's change is still checked against the PR
+jq -n '[{metadata: {name: "release-tracking-chain-9"}, data: {prUrl: "https://github.com/o/gitops-boarding-api/pull/12", releaseId: "chain-9:hangar-prod/prod", changeRequestId: ""}}]' > "${tmp}/emptyid.json"
+if GH_BODY="Config change <!-- glidepath:change-request:${cid} -->" GH_FILES="$(files hangar-prod/dev/values.yaml)" RECORDS="${tmp}/emptyid.json" gate 12 >"${tmp}/out" 2>"${tmp}/err"; then echo "FAIL: a record with an empty change id must not skip the marker's correlation check"; fail=1; fi
+contains "marker: an empty-id record still checks the marker's environment" "$(cat "${tmp}/err")" "was created for hangar-prod/prod"
+GH_BODY="Config change <!-- glidepath:change-request:${cid} -->" GH_FILES="$(files hangar-prod/prod/values.yaml)" RECORDS="${tmp}/emptyid.json" gate 12 >"${tmp}/out" 2>"${tmp}/err" || { echo "FAIL: an empty-id record with the right marker passes: $(cat "${tmp}/err")"; fail=1; }
+# the release record's own change is the platform's: it is not re-checked against the PR's files (no GitHub call at all)
+gate 12 >"${tmp}/out" 2>"${tmp}/err" || { echo "FAIL: the record's change must still pass without any GitHub call: $(cat "${tmp}/err")"; fail=1; }
 # implement, then close successful
 change implement https://github.com/o/gitops-boarding-api.git 12 > "${tmp}/out" || { echo "FAIL: implement"; fail=1; }
 contains "implement log" "$(cat "${tmp}/out")" "change ${cnum} -> implementing"

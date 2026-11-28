@@ -113,6 +113,8 @@ for r in change-kind judged-kind applicability change-reason gate-table classifi
   sed -i.bak "s#\$(step.results.${r}.path)#${work}/res/${r}#g" "$work/classify.sh"
 done
 grep -q 'step.results' "$work/classify.sh" && { echo "FAIL: an unreplaced result path in the classify script"; fail=1; }
+yq 'select(.kind == "StepAction" and .metadata.name == "classify-change") | .spec.env[] | select(.name == "PROTECTION_LIB") | .value' "$work/default.yaml" > "$work/protection-lib.sh"
+[[ -s "$work/protection-lib.sh" ]] || { echo "FAIL: the classify step has no PROTECTION_LIB"; exit 1; }
 echo sa-token > "$work/sa/token"
 echo 'github_app_installation_token() { echo gh-token; }' > "$work/lib/github-app.sh"
 cat > "$work/bin/curl" <<'EOF'
@@ -129,6 +131,13 @@ done
 echo "${url}" >> "$FX/calls"
 case "${url}" in
   */commits/*/pulls) echo '[{"number": 7}]'; exit 0 ;;
+  */pulls/7) printf '%s' '{"base": {"sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}'; exit 0 ;;
+  */gitops-shop/contents/cicd.yaml?ref=bbbb*)   # CG-6: the gitops repo's cicd.yaml at the PR's BASE: $CICD_BASE / $CICD_BASE_CODE (default: the head's)
+    printf '%s' "${CICD_BASE-${CICD:-}}" > "${out}"; printf '%s' "${CICD_BASE_CODE:-${CICD_CODE:-404}}"; exit 0 ;;
+  */gitops-shop/contents/cicd.yaml*)   # ... at the PR's HEAD: $CICD with $CICD_CODE (default 404)
+    printf '%s' "${CICD:-}" > "${out}"; printf '%s' "${CICD_CODE:-404}"; exit 0 ;;
+  */acme/shop/contents/cicd.yaml*)   # the app repository's default branch: $CICD_APP / $CICD_APP_CODE (default 404)
+    printf '%s' "${CICD_APP:-}" > "${out}"; printf '%s' "${CICD_APP_CODE:-404}"; exit 0 ;;
 esac
 [[ "${API_CODE}" == 000 ]] && exit 7
 printf '%s' "${API_BODY}" > "${out}"
@@ -150,6 +159,7 @@ classify() { # <gate> <api code> <api body> [repo] [pr] -> "<kind> <applicabilit
   ( PATH="$work/bin:$PATH" PLATFORM_LIB="$work/lib" FX="$FX" API_CODE="$2" API_BODY="$3" GATE="$1" \
       REPO_URL="${4:-https://github.com/acme/gitops-shop}" REVISION="$H" PR_NUMBER="${5:-7}" NAMESPACE=app-shop-cicd \
       REFUSE_MULTIPLE_IMAGES="$( [[ "$1" =~ ^(sast|image-scan|sbom|qa|api-compat)$ ]] && echo true || echo false )" \
+      CLEARANCE_URL="${CLEARANCE_URL:-}" PROTECTION_LIB="$(cat "$work/protection-lib.sh")" \
       GLIDEPATH_API_URL=http://api TOKEN_PATH="$work/sa/token" GITHUB_TOKEN_BROKER_URL=http://broker bash "$work/classify.sh" ) > "$FX/out" 2>&1
   local rc=$?
   echo "$(cat "$work/res/change-kind" 2>/dev/null) $(cat "$work/res/applicability" 2>/dev/null) $(cat "$work/res/classification-source" 2>/dev/null) rc=${rc}"
@@ -188,6 +198,56 @@ expect "a rollback that needs a render check: judged as an image release" "$(ans
   "sast=run image-scan=run sbom=run api-compat=advisory qa=advisory provenance=run values=run policy-validation=run clearance-gate=advisory itsm=run"
 expect "an unknown kind is judged as an image release" "$(classify sast 200 "$(cls future-kind "[]")" | cut -d' ' -f2)" "run"
 
+# ---- 2b. CG-6: itsm on a config change: protected -> run, unprotected -> n/a, through protection.sh ----------------------------------
+# The classify step reads cicd.yaml's `production` declaration (no Clearance on the cluster) and adds `protected` to each
+# environment; only every environment declared production: false narrows itsm to n/a. Unknown counts as protected: a cicd.yaml
+# that cannot be read, an environment it does not list, `*`, a Clearance on the cluster, a render check, any other kind.
+prot() { # <gate> <classification> <cicd yaml> [cicd http code]  -> "<applicability>"
+  CICD="$3" CICD_CODE="${4:-200}" classify "$1" 200 "$2" >/dev/null; cat "$work/res/applicability"
+}
+envs2() { jq -nc --argjson a "$(env1 '["values"]')" --argjson b "$(env1 '["values"]' | jq -c '.cluster = "prod-1" | .env = "prod"')" '[$a, $b]'; }
+CICD_DEV='deploy: {environments: [{name: staging, production: false}]}'
+CICD_PROD='deploy: {environments: [{name: staging, production: true}]}'
+CICD_BOTH='deploy: {environments: [{name: staging, production: false}, {name: prod, production: true}]}'
+expect "itsm: a config change to an environment declared production: false is n/a" "$(prot itsm "$CFGV" "$CICD_DEV")" "n/a"
+expect "itsm: the reason is named" "$(cat "$work/res/change-reason")" "not applicable: not a protected environment (config: prod-1/staging: what changed)"
+expect "itsm: a config change to a production: true environment runs" "$(prot itsm "$CFGV" "$CICD_PROD")" "run"
+expect "itsm: an environment cicd.yaml does not list is protected (runs)" "$(prot itsm "$CFGV" 'deploy: {environments: [{name: other, production: false}]}')" "run"
+expect "itsm: a production value cicd.yaml should not hold (maybe) is not a declaration of false: protected (runs)" "$(prot itsm "$CFGV" 'deploy: {environments: [{name: staging, production: maybe}]}')" "run"
+expect "itsm: production: \"false\" as a string is a declaration of false" "$(prot itsm "$CFGV" 'deploy: {environments: [{name: staging, production: "false"}]}')" "n/a"
+expect "itsm: no environments in cicd.yaml: protected (runs)" "$(prot itsm "$CFGV" 'deploy: {target: k8s-rollout}')" "run"
+expect "itsm: cicd.yaml does not exist (404): protected (runs)" "$(prot itsm "$CFGV" '' 404)" "run"
+expect "itsm: cicd.yaml cannot be read (500): protected (runs)" "$(prot itsm "$CFGV" "$CICD_DEV" 500)" "run"
+expect "itsm: a cicd.yaml that is not YAML: protected (runs)" "$(prot itsm "$CFGV" ': : [unclosed')" "run"
+expect "itsm: two environments, one production: true: runs" "$(prot itsm "$(cls config "$(envs2)")" "$CICD_BOTH")" "run"
+expect "itsm: two environments, both production: false: n/a" "$(prot itsm "$(cls config "$(envs2)")" 'deploy: {environments: [{name: staging, production: false}, {name: prod, production: false}]}')" "n/a"
+STAR="$(cls config "[$(env1 '["values"]' | jq -c '.env = "*"')]")"
+expect "itsm: the * environment (a cluster base file) is protected (runs)" "$(prot itsm "$STAR" "$CICD_DEV")" "run"
+expect "itsm: an image release runs whatever cicd.yaml says" "$(prot itsm "$IR" "$CICD_DEV")" "run"
+expect "itsm: a rollback runs whatever cicd.yaml says" "$(prot itsm "$RB" "$CICD_DEV")" "run"
+expect "itsm: a config change that needs a render check is judged an image release (runs)" "$(prot itsm "$CFGR" "$CICD_DEV")" "run"
+expect "itsm: a no-op is n/a by kind" "$(prot itsm "$NOOP" "$CICD_PROD")" "n/a"
+# What the PR establishes, not the default branch: head AND base must both say production: false
+expect "itsm: a PR that flips production false -> true (head true, base false) is protected (runs)" "$(CICD="$CICD_PROD" CICD_BASE="$CICD_DEV" prot itsm "$CFGV" "$CICD_PROD")" "run"
+expect "itsm: head false but base true is protected (runs)" "$(CICD_BASE="$CICD_PROD" prot itsm "$CFGV" "$CICD_DEV")" "run"
+expect "itsm: head and base both false is n/a" "$(CICD_BASE="$CICD_DEV" prot itsm "$CFGV" "$CICD_DEV")" "n/a"
+expect "itsm: cicd.yaml new in the PR (absent at base) is unknown: protected (runs)" "$(CICD_BASE_CODE=404 prot itsm "$CFGV" "$CICD_DEV")" "run"
+expect "itsm: cicd.yaml deleted by the PR (absent at head) is unknown: protected (runs)" "$(CICD_CODE=404 CICD_BASE="$CICD_DEV" CICD_BASE_CODE=200 prot itsm "$CFGV" "" 404)" "run"
+expect "itsm: the base cannot be read (500): protected (runs)" "$(CICD_BASE_CODE=500 prot itsm "$CFGV" "$CICD_DEV")" "run"
+# the source repository is the fallback only for a CONFIRMED absence in the gitops repository
+expect "itsm: absent in the gitops repo (404 at both refs), the app repo says false: n/a" "$(CICD_APP="$CICD_DEV" CICD_APP_CODE=200 prot itsm "$CFGV" "" 404)" "n/a"
+expect "itsm: absent in the gitops repo, the app repo says true: runs" "$(CICD_APP="$CICD_PROD" CICD_APP_CODE=200 prot itsm "$CFGV" "" 404)" "run"
+expect "itsm: the gitops read fails (500) while the app repo says false: protected (runs)" "$(CICD_APP="$CICD_DEV" CICD_APP_CODE=200 prot itsm "$CFGV" "" 500)" "run"
+expect "itsm: the gitops read fails on transport (000) while the app repo says false: protected (runs)" "$(CICD_APP="$CICD_DEV" CICD_APP_CODE=200 prot itsm "$CFGV" "" 000)" "run"
+expect "itsm: 404 at head but 500 at base, the app repo says false: protected (runs)" "$(CICD_APP="$CICD_DEV" CICD_APP_CODE=200 CICD_BASE_CODE=500 prot itsm "$CFGV" "" 404)" "run"
+expect "itsm: 404 at head but base present: protected (runs), the app repo is not asked" "$(CICD_APP="$CICD_DEV" CICD_APP_CODE=200 CICD_BASE="$CICD_DEV" CICD_BASE_CODE=200 prot itsm "$CFGV" "" 404)" "run"
+expect "itsm: with a Clearance on the cluster nothing is known before it answers: protected (runs)" "$(CLEARANCE_URL=http://clearance.example prot itsm "$CFGV" "$CICD_DEV")" "run"
+expect "itsm: the fallback (glidepath-api down) runs" "$(CICD="$CICD_DEV" CICD_CODE=200 classify itsm 000 '' | cut -d' ' -f2)" "run"
+expect "the other gates do not read cicd.yaml: sast is n/a by kind" "$(prot sast "$CFGV" "$CICD_DEV")" "n/a"
+expect "values is not narrowed by protection" "$(prot values "$CFGV" "$CICD_DEV")" "run"
+expect "a production: false environment narrows nothing else: provenance runs" "$(prot provenance "$CFGV" "$CICD_DEV")" "run"
+expect "every gate's invocation records the same itsm answer (values reads protection too)" "$(prot values "$CFGV" "$CICD_DEV" >/dev/null; jq -r '.itsm' "$work/res/gate-table")" "n/a:unprotected-environment"
+expect "the gate table agrees" "$(prot itsm "$CFGV" "$CICD_DEV" >/dev/null; jq -r '.itsm' "$work/res/gate-table")" "n/a:unprotected-environment"
 # CG-5: judged-kind is what provenance's config variant `when`s read. Only a config change that needs no render check, answered by the API
 # for this head, is judged config; every doubt is judged an image release (the two image checks keep running).
 jk() { classify provenance "$1" "$2" >/dev/null; cat "$work/res/judged-kind"; }
@@ -205,7 +265,7 @@ expect "judged-kind: a source-repo pin PR is an image release" "$(classify prove
 classify values 200 "$CFGM" >/dev/null
 expect "values n/a names its reason" "$(cat "$work/res/change-reason")" \
   "not applicable: no values, release or base file changed (config: prod-1/staging: what changed)"
-expect "the asked route" "$(cat "$work/fx/calls")" "http://api/v1/apps/shop/pulls/7/classification?head=${H}"
+expect "the asked route" "$(grep /classification "$work/fx/calls")" "http://api/v1/apps/shop/pulls/7/classification?head=${H}"
 expect "the gate table (agent-gates runs on every kind; no Clearance App checks, no image-promotion)" "$(cat "$work/res/gate-table")" \
   '{"sast":"n/a:kind:config","image-scan":"n/a:kind:config","provenance":"run","sbom":"n/a:kind:config","values":"n/a:no-values-file","itsm":"run","api-compat":"n/a:kind:config","qa":"n/a:kind:config","policy-validation":"run","agent-gates":"run","clearance-gate":"advisory"}'
 expect "the classification's own reason" "$(cat "$work/res/classification-reason")" "prod-1/staging: what changed"
@@ -229,7 +289,7 @@ expect "a source-repo pin PR is not classified" "$(classify sast 200 "$CFGM" htt
 expect "a source-repo pin PR asks nothing" "$(wc -l < "$work/fx/calls" | tr -d ' ')" "0"
 # A retest hands over PaC's template text: the PR is found from the commit.
 classify sast 200 "$CFGM" https://github.com/acme/gitops-shop '{{ pull_request_number }}' >/dev/null
-expect "an unsubstituted PR number is resolved from the commit" "$(tail -1 "$work/fx/calls")" "http://api/v1/apps/shop/pulls/7/classification?head=${H}"
+expect "an unsubstituted PR number is resolved from the commit" "$(grep /classification "$work/fx/calls" | tail -1)" "http://api/v1/apps/shop/pulls/7/classification?head=${H}"
 # No gate named: nothing asked, run.
 classify "" 200 "$CFGM" >/dev/null
 expect "no gate: run, nothing asked" "$(cat "$work/res/applicability") $(wc -l < "$work/fx/calls" | tr -d ' ')" "run 0"
@@ -278,8 +338,8 @@ refused "a single-path gate that runs and advises" "one path for its check" "$(e
 refused "a required single-path gate whose row only advises" "is required but its kinds row advises" \
   "$(entry clearance-gate '.required = true | .kinds = {"image-release": "advisory", "rollback": "advisory", "config": "advisory"}')"
 expect "the matrix publishes narrow" "$(yq 'select(.metadata.name == "release-guardrails") | .data["matrix.json"]' "$work/default.yaml" | jq -c '[.gates[] | select(.narrow != {}) | {(.name): .narrow}], .narrowReasons')" \
-  '[{"values":{"config":["no-values-file"]}}]
-{"no-values-file":"no values, release or base file changed"}'
+  '[{"values":{"config":["no-values-file"]}},{"itsm":{"config":["unprotected-environment"]}}]
+{"no-values-file":"no values, release or base file changed","unprotected-environment":"not a protected environment"}'
 
 # ---- 5. the shared Change classification comment ---------------------------------------------------------------------
 taskruns() { # <gate> <classification body> <api code> -> the first TaskRun's results, from a classify run

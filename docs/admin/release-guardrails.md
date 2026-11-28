@@ -357,11 +357,13 @@ narrows (an answer stored by classifier `changekind 1`, before `fileClasses`, ru
 | Reason | Holds when |
 |---|---|
 | `no-values-file` | no environment of the change has a values, release or base file among its changed files (`envs[].fileClasses` has no `values`: a path ending in `values.yaml` or `release.yaml`, or in `/base.yaml`, the values gate's own trigger) |
+| `unprotected-environment` (CG-6) | every environment of the change is known not to be protected (`envs[].protected` is `false` for each). glidepath-api does not store it: the classify step adds it from `cicd.yaml`'s `production` declaration through `files/lib/protection.sh`, only on a cluster with no Clearance, and only for an environment declared `production: false`. Anything unknown is protected ([change-management.md](change-management.md#a-config-change-cg-6)) |
 
-The chart default narrows one row: `values` has `narrow: { config: [no-values-file] }`, so a config change that only
-edits raw manifests reports `values` as n/a. `itsm` on a `config` change will apply only to a protected environment
-(`protection.sh`; unknown counts as protected); that fact arrives with CG-6, and until then `itsm` runs on every config
-change. Narrowing only ever goes from `run` to `n/a`: a gate that is `advisory` for the kind (`required: false`) keeps
+The chart default narrows two rows: `values` has `narrow: { config: [no-values-file] }`, so a config change that only
+edits raw manifests reports `values` as n/a; `itsm` has `narrow: { config: [unprotected-environment] }`, so a config change
+needs a change request only for a protected environment (`protection.sh`; unknown counts as protected: with a Clearance on the
+cluster, or no readable `cicd.yaml`, `itsm` runs). The ledger accepts the run's n/a for that reason on the strength of what
+glidepath-api can check (a stored config classification, the matrix row), since the fact itself is the gate's to read. Narrowing only ever goes from `run` to `n/a`: a gate that is `advisory` for the kind (`required: false`) keeps
 running its advisory copy.
 
 **Locks.** The chart render fails, naming the gate, if a row would weaken an image release:
