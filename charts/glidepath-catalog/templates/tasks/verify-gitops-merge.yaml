@@ -79,7 +79,9 @@ spec:
         - name: CATALOG_NAMESPACE
           value: {{ .Release.Namespace }}
         # The platform's own GitHub App login(s): only its comment is provenance evidence (clearanceGate.pipelineLogins; empty = no evidence is trusted)
+        {{- if .Values.clearanceGate.pipelineLogins }}
         - { name: EVIDENCE_LOGINS, value: {{ join "," .Values.clearanceGate.pipelineLogins | quote }} }
+        {{- end }}
         - { name: NA_TOKEN_PATH, value: /var/run/secrets/kubernetes.io/serviceaccount/token }
         {{- include "glidepath-catalog.naEnv" . | nindent 8 }}
       script: |
@@ -125,7 +127,7 @@ spec:
         fi
 
         # Which half of provenance passed: the gate's own comment, a bot's, for this head.
-        evidence="$(gh_get "/issues/${PR_NUMBER}/comments?per_page=100" | jq -r --arg head "${head_sha}" --arg logins "${EVIDENCE_LOGINS}" '
+        evidence="$(gh_get "/issues/${PR_NUMBER}/comments?per_page=100" | jq -r --arg head "${head_sha}" --arg logins "${EVIDENCE_LOGINS:-}" '
           ($logins | ascii_downcase | split(",") | map(select(length > 0))) as $apps
           | [.[] | select(.user.type == "Bot" and ((.user.login // "") | ascii_downcase | IN($apps[])) and (.body | contains("<!-- glidepath:gate:provenance -->")))
            | (.body | capture("<!-- glidepath:signature (?<j>\\{[^\\n]*\\}) -->")? | .j | fromjson? // empty)
