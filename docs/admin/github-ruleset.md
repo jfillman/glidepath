@@ -44,7 +44,10 @@ which this was built is on the free plan: the ruleset exists as the reference ar
 
 These are invisible while the ruleset is not enforced and would surface the day it is.
 
-1. **The required checks assume every PR is a release PR.** Every gate's `on-cel-expression` is
+1. **The required checks assume every PR is a release PR.** *Fixed by CG-8 (2026-11-28): every gate fires on every PR to
+   `main` and the classifier reports n/a for a PR that changes nothing deployable. It reaches a repo through the next helm
+   upgrade and a resync PR (`onboarding-mechanics.md`); re-run `hack/apply-guardrail-ruleset.sh` only after every gitops
+   repo's resync has merged. The text below is the audit's finding.* Every gate's `on-cel-expression` is
    `head.ref.startsWith("release-")`, so on any other PR (an onboarding-resync PR, a Tower Config PR, a hand edit, a
    seed PR) eight of the nine required checks are never created, and a required check that never reports blocks the
    merge forever. `values` runs on any PR that touches a `values.yaml`, so it is missing from a `.tekton`-only or

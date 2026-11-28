@@ -131,6 +131,9 @@ gitops-backstage#159: every task and `comment-pr` succeeded, message "tasks fail
 policy-validation), 19m/4m/23m (image-scan), 17m/4m/21m (provenance), 12m/4m/16m (values), each the
 old `tasks` plus 4m for `finally` plus 2m for a loaded cluster.
 
+The rule is enforced in catalog CI (`hack/ci/build-exemption-cel`, the timeout lint): for every onboarding template that sets
+`finally`, `tasks >= finally + 5m` (the check budget) and `pipeline >= tasks + finally`.
+
 **App-repo checks follow the same rule (I-85, 2026-11-23).** `cicd-validate` ran `PipelineRunTimeout` (red) with its
 check succeeded: `comment-pr` took 3m21s on a loaded cluster and ended past the old 5m `tasks`. cicd-validate is now
 9m/4m/13m (check ~2.5m, rounded to 3m, + finally 4m + 2m headroom); agent-definitions and both agent-gates templates
@@ -313,8 +316,15 @@ as a pass; with no answer from glidepath-api nothing is n/a (the head is judged 
 
 Tower's Release Record and gate counts ("N passed, K n/a of M") are a Tower change (CG-7), not in the catalog.
 
-Triggers are unchanged by CG-3: the gates still fire on `release-*` branches (CG-8 widens them to every PR), and a release
-PR (an image release or a rollback) runs exactly as before.
+**Triggers (CG-8).** Every gitops gate template (`OT/gitops-repo/pull-request-<gate>.yaml`) fires on **every pull request
+to `main`**: `event == "pull_request" && target_branch == "main"`, the one expression all eleven carry (a catalog CI test,
+`hack/ci/build-exemption-cel`, asserts they are identical and that it starts for `release-record-*`, `.tekton/`-only,
+`releases/`-only and docs-only PRs). Nothing about the branch or the files is judged in the trigger: the classifier decides
+what each gate does, and a PR that changes nothing deployable (an onboarding resync, a Release Record, a README edit) comes
+out `no-op`, so every gate but `agent-gates` reports n/a and the PR can merge under an enforced ruleset. Cost: about 11 small
+PipelineRuns per such PR, queued under `pipelinesAsCode.concurrencyLimit`. A release PR (an image release or a rollback)
+runs exactly as before. Templates only reach an app's gitops repo after its next helm upgrade and a resync (see
+`onboarding-mechanics.md`, "Resync through a PR").
 
 **The class sets the defaults** (`_helpers.tpl` `glidepath-catalog.kindDefaults`, in the chart so no cluster can
 redefine a class):

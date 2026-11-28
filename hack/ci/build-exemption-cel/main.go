@@ -10,9 +10,12 @@
 // changed file is a machine-written release file (glidepath/envs/<env>.release.yaml), and must start for every other push,
 // in particular for glidepath/envs/<env>.yaml, cicd.yaml and .tekton/ changes, a Hangar-Merge-marked commit and a PR merge.
 //
-// And the gitops repo's clearance-gate trigger (pull-request-clearance-gate.yaml, owner decision I-84 option (a)): it must
-// start for every PR to main that changes deployable content, whatever its branch, and for every release-* PR; never for a
-// release-record-* PR, a PR to another branch, or a PR that changes only .tekton/, releases/ or docs.
+// And every gitops gate's trigger (OT/gitops-repo/pull-request-<gate>.yaml, change-aware release gates CG-8/CG-9): all
+// of them carry ONE identical expression, and it starts for every PR to main whatever its branch or files - including
+// release-record-*, .tekton/-only, releases/-only and docs-only PRs, which the classifier then reports n/a - and never
+// for a PR to another branch. Every required check must report on every PR for the guardrail ruleset to be enforceable.
+//
+// And the I-85 timeout lint over every onboarding template: tasks >= finally + the check budget, pipeline >= tasks + finally.
 //
 // Usage: (cd hack/ci/build-exemption-cel && go run .)   - its own module, so cel-go stays out of the repo root.
 package main
@@ -21,9 +24,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
+	"strings"
+	"time"
 
 	"github.com/google/cel-go/cel"
+	"gopkg.in/yaml.v3"
 )
 
 const template = "../../../charts/glidepath-catalog/templates/tasks/deliver-onboarding-files.yaml"
@@ -93,7 +100,7 @@ var proposeCases = []payloadCase{
 	{"push to another branch", false, `{"ref":"refs/heads/feature","commits":[{"modified":["cicd.yaml"]}]}`},
 }
 
-const clearanceGateTemplate = "../../../charts/glidepath-app/files/onboarding-templates/gitops-repo/pull-request-clearance-gate.yaml"
+const gitopsTemplates = "../../../charts/glidepath-app/files/onboarding-templates"
 
 // A pull_request event as Pipelines-as-Code exposes it to on-cel-expression: event, target_branch, source_branch, files.all.
 type prCase struct {
@@ -104,27 +111,151 @@ type prCase struct {
 	files  []string
 }
 
-var clearanceGateCases = []prCase{
+// Every PR to main fires every gitops gate; only the target branch decides.
+var everyPRCases = []prCase{
 	{"hand PR: staging replicas from a patch branch", true, "main", "someone-patch-1", []string{"prod-cluster/staging/values.yaml"}},
-	{"hand PR: release.yaml", true, "main", "fix-image", []string{"prod-cluster/prod/release.yaml"}},
-	{"hand PR: a cluster's base.yaml", true, "main", "tune", []string{"prod-cluster/base.yaml"}},
-	{"hand PR: values-<env>.yaml", true, "main", "tune", []string{"values-prod.yaml"}},
 	{"hand PR: a manifest under an env dir", true, "main", "netpol", []string{"prod-cluster/prod/networkpolicy.yaml"}},
-	{"hand PR: a JSON manifest under an env dir", true, "main", "x", []string{"prod-cluster/prod/extra/cm.json"}},
-	{"hand PR: kustomization.yaml", true, "main", "x", []string{"overlays/kustomization.yaml"}},
-	{"hand PR: kustomization.yml at the root", true, "main", "x", []string{"kustomization.yml"}},
-	{"hand PR: Kustomization", true, "main", "x", []string{"overlays/prod/Kustomization"}},
-	{"hand PR: README and values", true, "main", "x", []string{"README.md", "prod-cluster/staging/values.yaml"}},
 	{"agent PR branch: values", true, "main", "autopilot/run-12", []string{"prod-cluster/staging/values.yaml"}},
-	{"release PR (unchanged behaviour)", true, "main", "release-gate-api-prod-1", []string{"prod-cluster/prod/release.yaml"}},
-	{"release PR with no deployable file still runs", true, "main", "release-gate-api-prod-1", []string{"README.md"}},
-	{"release-record PR never", false, "main", "release-record-gate-api-1", []string{"releases/gate-api@1.0.0-abc.yaml", "prod-cluster/prod/release.yaml"}},
+	{"release PR", true, "main", "release-gate-api-prod-1", []string{"prod-cluster/prod/release.yaml"}},
+	{"release PR with no deployable file", true, "main", "release-gate-api-prod-1", []string{"README.md"}},
+	{"release-record PR (releases/ only)", true, "main", "release-record-gate-api-1", []string{"releases/gate-api@1.0.0-abc.yaml"}},
+	{"onboarding resync (.tekton/ only)", true, "main", "onboarding-resync", []string{".tekton/pull-request-values.yaml", ".tekton/pull-request-clearance-gate.yaml"}},
+	{"releases/-only PR", true, "main", "x", []string{"releases/gate-api@1.0.0-abc.yaml"}},
+	{"docs-only PR (README)", true, "main", "x", []string{"README.md"}},
+	{"clearance.yaml only", true, "main", "x", []string{"clearance.yaml"}},
+	{"no files", true, "main", "x", []string{}},
 	{"PR to another branch", false, "staging", "x", []string{"prod-cluster/staging/values.yaml"}},
-	{"onboarding resync (.tekton only)", false, "main", "onboarding-resync", []string{".tekton/pull-request-values.yaml", ".tekton/pull-request-clearance-gate.yaml"}},
-	{"release ledger only", false, "main", "x", []string{"releases/gate-api@1.0.0-abc.yaml"}},
-	{"README only", false, "main", "x", []string{"README.md"}},
-	{"clearance.yaml only (registers no environment)", false, "main", "x", []string{"clearance.yaml"}},
-	{"no files", false, "main", "x", []string{}},
+	{"PR to a release branch", false, "release-1", "x", []string{"prod-cluster/staging/values.yaml"}},
+}
+
+var celLine = regexp.MustCompile(`(?m)^\s*pipelinesascode\.tekton\.dev/on-cel-expression: '(.*)'\s*$`)
+
+// gatesFire reads every gitops pull-request-<gate>.yaml (the push-triggered pull-request-merged excepted), asserts they
+// share one on-cel-expression, and runs that expression over everyPRCases.
+func gatesFire() int {
+	files, err := filepath.Glob(gitopsTemplates + "/gitops-repo/pull-request-*.yaml")
+	if err != nil || len(files) == 0 {
+		fmt.Fprintln(os.Stderr, "no gitops gate templates under", gitopsTemplates)
+		os.Exit(2)
+	}
+	exprs := map[string][]string{}
+	gates := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "pull-request-merged.yaml") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			panic(err)
+		}
+		m := celLine.FindSubmatch(src)
+		if m == nil {
+			fmt.Printf("FAIL %s has no on-cel-expression line\n", f)
+			return 1
+		}
+		exprs[string(m[1])] = append(exprs[string(m[1])], filepath.Base(f))
+		gates++
+	}
+	if gates < 11 {
+		fmt.Printf("FAIL only %d gitops gate templates found, expected at least 11\n", gates)
+		return 1
+	}
+	if len(exprs) != 1 {
+		fmt.Printf("FAIL the %d gitops gates carry %d different on-cel-expressions; they must be identical:\n", gates, len(exprs))
+		for e, fs := range exprs {
+			fmt.Printf("  %s\n    %v\n", e, fs)
+		}
+		return 1
+	}
+	fmt.Printf("ok   %d gitops gate templates share one on-cel-expression\n", gates)
+	for e := range exprs {
+		return runPR("every-gitops-gate trigger", e, everyPRCases)
+	}
+	return 0
+}
+
+// timeouts returns the tasks, finally and pipeline values of a template's spec.timeouts, read as YAML (any indentation, comments,
+// quoting). ok is false for a template with no timeouts. A template that does not parse is an error, never skipped.
+func timeouts(src []byte) (vals map[string]string, ok bool, err error) {
+	var doc struct {
+		Spec struct {
+			Timeouts map[string]any `yaml:"timeouts"`
+		} `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal(src, &doc); err != nil {
+		return nil, false, err
+	}
+	if doc.Spec.Timeouts == nil {
+		return nil, false, nil
+	}
+	vals = map[string]string{}
+	for k, v := range doc.Spec.Timeouts {
+		vals[k] = fmt.Sprint(v)
+	}
+	return vals, true, nil
+}
+
+// The smallest time a check task needs on top of finally: what comment-pr and the verdict take on a slow day (I-85:
+// cicd-validate went red when comment-pr took 3m21s of a 5m tasks budget shared with finally).
+const checkBudget = 5 * time.Minute
+
+// timeoutLint: Tekton counts finally against timeouts.tasks, so tasks >= finally + the check budget and
+// pipeline >= tasks + finally, for every onboarding template that sets them.
+func timeoutLint() int {
+	files, _ := filepath.Glob(gitopsTemplates + "/*/*.yaml")
+	if len(files) == 0 {
+		fmt.Fprintln(os.Stderr, "no onboarding templates under", gitopsTemplates)
+		os.Exit(2)
+	}
+	failed, checked := 0, 0
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			panic(err)
+		}
+		name := filepath.Base(filepath.Dir(f)) + "/" + filepath.Base(f)
+		raw, ok, err := timeouts(src)
+		if err != nil {
+			failed++
+			fmt.Printf("FAIL %-55s does not parse as YAML: %v\n", name, err)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		// Tekton takes any Go duration ("300s", "1h30m"): parse each value as one, and fail on one that is not, never skip it.
+		v := map[string]time.Duration{}
+		bad := false
+		for key, val := range raw {
+			d, err := time.ParseDuration(val)
+			if err != nil {
+				failed++
+				bad = true
+				fmt.Printf("FAIL %-55s timeouts.%s %q is not a duration\n", name, key, val)
+				continue
+			}
+			v[key] = d
+		}
+		if bad {
+			continue
+		}
+		tasks, fin, pipe := v["tasks"], v["finally"], v["pipeline"]
+		if fin == 0 {
+			continue // no finally (a pipeline-only budget): nothing for tasks to reserve room for
+		}
+		checked++
+		if tasks < fin+checkBudget || (pipe != 0 && pipe < tasks+fin) || (pipe == 0 && tasks != 0) {
+			failed++
+			fmt.Printf("FAIL %-55s tasks=%v finally=%v pipeline=%v (need tasks >= finally+%v, pipeline set and >= tasks+finally)\n",
+				name, tasks, fin, pipe, checkBudget)
+		}
+	}
+	if checked < 10 {
+		fmt.Printf("FAIL the timeout lint only found %d templates with a finally\n", checked)
+		return 1
+	}
+	fmt.Printf("timeout lint: %d templates with a finally, %d failing\n", checked, failed)
+	return failed
 }
 
 func runPR(name string, expr string, cs []prCase) int {
@@ -208,17 +339,8 @@ func main() {
 	}
 	proposeFailed := run("propose-merge-check trigger", string(pm[1]), proposeCases)
 
-	csrc, err := os.ReadFile(clearanceGateTemplate)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "run from hack/ci/build-exemption-cel:", err)
-		os.Exit(2)
-	}
-	cm := regexp.MustCompile(`(?m)^\s*pipelinesascode\.tekton\.dev/on-cel-expression: '(.*)'\s*$`).FindSubmatch(csrc)
-	if cm == nil {
-		fmt.Fprintln(os.Stderr, "no on-cel-expression line in", clearanceGateTemplate)
-		os.Exit(2)
-	}
-	proposeFailed += runPR("clearance-gate trigger", string(cm[1]), clearanceGateCases)
+	proposeFailed += gatesFire()
+	proposeFailed += timeoutLint()
 
 	src, err := os.ReadFile(template)
 	if err != nil {
