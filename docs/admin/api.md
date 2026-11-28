@@ -622,6 +622,33 @@ no PaC annotations), so the [shape policy](#who-may-write) admits them unchanged
 server-side dry run on hangar-dev as `system:serviceaccount:platform-system:glidepath-api`). Since phase 6 it admits an
 InfraService's `infra-<name>-cicd` namespace as well as an app's.
 
+## Resync the onboarding files
+
+Tier T2, platform admin (change-aware release gates CG-10). After a platform upgrade the onboarding templates in an app's ConfigMap are
+newer than the `.tekton/` files in its repositories; a resync delivers them. This route starts one, **through a pull request**:
+
+`POST /v1/apps/{app}/onboarding/resync` with an `Idempotency-Key` and an optional body `{"version": "<label>"}` (default: the catalog
+version `api.catalogVersion` configures; a request with neither is `400`). It creates the app's `resync-onboarding` PipelineRun from the
+TriggerTemplate glidepath-app renders into its `-cicd` namespace (cluster-resolver Pipeline `resync-pr`, SA `pipeline-runner`: the shape
+policy admits it unchanged). That run opens a pull request on the app repository (an InfraService's `gitops-infra-<name>`) changing one line
+of `cicd.yaml`, `# glidepath-resync: <version>`; **a person merges it**, and the merge fires the app's existing `onboarding-resync` trigger.
+The API cannot push, merge or open a pull request itself (its GitHub token reads only), so there is no direct push to `main` and Clearance
+sees a reviewed merge. [onboarding-mechanics.md](onboarding-mechanics.md#resync-through-a-pr-not-a-push-to-main) has the whole path.
+
+`POST /v1/onboarding/resync` is the fleet form: the same for every app and InfraService with a `-cicd` namespace, or the names in
+`{"apps": [...]}` (at most 100). Each app's row carries its own `pipelineRun` or `error` (an app that does not render the template yet is
+refused with a hint); the call is `201` when any run was created and `200` for a replay or dry run. The same `Idempotency-Key` replays every
+run.
+
+**Who may:** `resync` on `onboarding.glidepath.hangar.io`, in the app's namespace for the one-app form and cluster-wide for the fleet form.
+The chart's `glidepath-api-onboarding-admin` ClusterRole holds it and `api.onboardingAdmins` binds it (empty by default). It is not a
+reader, operator or releaser role, and none of those hold it. A delegate must send `X-Glidepath-On-Behalf-Of`. Dry run and the audit line
+are as for promote (the audit line carries `version`, `created`, and for the fleet form the apps that failed).
+
+**Refused:** `400` for a version that is not a plain label (letters, digits, `. _ + -`, 64 at most), `apps` on the one-app form, or an
+invalid key; `403` without the verb; `404` for an unknown app named in `apps`; `422` when the app has no `resync-onboarding` template yet;
+`503` when the API is not configured for it. The run itself fails (not the request) when the repository has no `cicd.yaml`.
+
 ## Validate a cicd.yaml change
 
 `POST /v1/apps/{app}/cicd/validations` (API 0.7.0, tier T0) says what a change to the app's `cicd.yaml` would mean,

@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"sort"
 	"sync"
 	"time"
 
@@ -81,4 +82,31 @@ func (r *Resolver) Resolve(ctx context.Context, app string) (*App, error) {
 		return a, nil
 	}
 	return nil, NotFound{app}
+}
+
+var cicdNamespace = regexp.MustCompile(`^(?:app|infra)-([a-z0-9][a-z0-9-]{0,62})-cicd$`)
+
+// List is every app and InfraService the cluster has a -cicd namespace for, sorted by name (the fleet writes' targets).
+func (r *Resolver) List(ctx context.Context) ([]*App, error) {
+	l, err := r.CS.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	var out []*App
+	for _, ns := range l.Items {
+		if m := cicdNamespace.FindStringSubmatch(ns.Name); m != nil && name.MatchString(m[1]) {
+			out = append(out, &App{Name: m[1], Namespace: ns.Name, Created: ns.CreationTimestamp.Time})
+		}
+	}
+	// Resolve prefers app- over infra- for a name both have; so does this.
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Name < out[j].Name || (out[i].Name == out[j].Name && out[i].Namespace < out[j].Namespace)
+	})
+	uniq := out[:0]
+	for _, a := range out {
+		if len(uniq) == 0 || uniq[len(uniq)-1].Name != a.Name {
+			uniq = append(uniq, a)
+		}
+	}
+	return uniq, nil
 }

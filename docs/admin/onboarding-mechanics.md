@@ -176,13 +176,37 @@ makes) or when the previous environment has no release file yet. The deploy step
 A resync fires only on a push to the **app repository's `main`** that changes `cicd.yaml` (or `.tekton/flow-pr-build.yaml`): the trigger
 file's CEL is `"cicd.yaml".pathChanged()`, which reads the pushed commit's changed files. Nothing in Glidepath fires one on a timer or when
 the platform's templates change, on purpose: the platform never opens pull requests in a repository on its own schedule. To resync one app
-after a platform upgrade (both its app repository and its gitops repository are redelivered by the same run):
+after a platform upgrade (both its app repository and its gitops repository are redelivered by the same run), **ask glidepath-api, which opens a pull request** (below).
+Do not push a `# resync` line straight to `main`: Clearance counts a direct push as unvouched, which can raise that app's next release to
+tier 3. Watch the `onboarding-resync` PipelineRun in `<type>-<app>-cicd` (`kubectl -n app-<app>-cicd get pipelinerun`) after the merge, then its
+TaskRun's `step-deliver-app-repo-files` and `step-deliver-gitops-repo-files` logs, and merge the resync pull request in each repository
+(`onboarding-resync` branch, one open PR per repository at a time).
 
-1. Commit a change to the app repository's `cicd.yaml` on `main`. A comment-only edit is enough (`pathChanged` looks at the file, not at what
-   changed in it); no value has to move.
-2. Watch the `onboarding-resync` PipelineRun in `<type>-<app>-cicd` (`kubectl -n app-<app>-cicd get pipelinerun`), then its TaskRun's
-   `step-deliver-app-repo-files` and `step-deliver-gitops-repo-files` logs.
-3. Merge the resync pull request in each repository (`onboarding-resync` branch, one open PR per repository at a time).
+#### Resync through a PR, not a push to main
+
+`POST /v1/apps/{app}/onboarding/resync` (platform-admin, tier T2: verb `resync` on `onboarding.glidepath.hangar.io`, bound with the control
+plane chart's `api.onboardingAdmins`; [api.md](api.md#resync-the-onboarding-files)) starts the app's `resync-onboarding` run, whose
+catalog Pipeline `resync-pr` (Task `propose-resync`) opens a pull request on the app repository (an InfraService's `gitops-infra-<name>`
+repository, where its `cicd.yaml` lives) that changes **one line** of `cicd.yaml`:
+
+```yaml
+# glidepath-resync: 0.16.0
+```
+
+A person merges it. The merge is a push to `main` that changes `cicd.yaml`, so the existing trigger above fires `onboarding-resync`, which
+delivers the files as pull requests of its own. The stamp is a YAML comment: the validator and the build see nothing, and a `cicd.yaml`
+change never builds (the config-only exemption). The Task mints the same single-repo GitHub App token as `deliver-onboarding-files`; the API
+itself pushes, merges and opens nothing.
+
+- **The version** is the request's `version` (letters, digits and `. _ + -`), else the catalog version the API is configured with
+  (`api.catalogVersion`). Use a new label to resync again: a `cicd.yaml` that already carries the stamp is reported `already-stamped` and no
+  PR is opened. One open PR per version at most (branch `glidepath-resync-<version>`); asking again returns it.
+- **The whole fleet** after a platform upgrade: `POST /v1/onboarding/resync` starts one run per app and InfraService (or per name in `apps`).
+  One app failing does not stop the rest; each row carries its own `error`. An app whose chart does not render the `resync-onboarding`
+  template yet is refused with a hint (helm upgrade it first).
+- **Where the PR URL is:** the run's result `pr-url` (`kubectl -n <ns> get pipelinerun resync-<app>-<hash> -o jsonpath='{.status.results}'`).
+- **Option (b)**, the API creating the `onboarding-resync` run itself with no commit at all, was not built: it would give the API a second
+  privileged Pipeline to start. Option (a) leaves a reviewed merge for Clearance to vouch for.
 
 **A release pull request opened before the resync merged.** By default Pipelines-as-Code builds a pull request's runs from the `.tekton/`
 files on that pull request's own head, so a release pull request opened before a gitops repository's resync keeps starting gates from
@@ -190,8 +214,9 @@ the old files (a gate whose Pipeline gained a workspace fails with `InvalidWorks
 no release pull request is open, or close it and promote again. With `pipelinesAsCode.gitopsRepoProvenance: default_branch` (Apron:
 `glidepath.gitopsRepoProvenance`) the gitops repository's runs are built from `.tekton/` on its default branch instead, so a
 release pull request opened at any time is judged by the current files and a `/retest` after the resync merges is enough. The trade-off
-is that a resync pull request's own checks run the files on `main`, not the ones it delivers (only `agent-gates`, and a `values`
-check when it touches a values file, match a resync branch at all). Details: docs/admin/security.md.
+is that a resync pull request's own checks run the files on `main`, not the ones it delivers. Once every gitops gate fires on every pull
+request to `main` (change-aware release gates, CG-8), a resync PR runs all of them on the files already on `main`, and each reports n/a: it
+changes nothing deployable. Details: docs/admin/security.md.
 
 The gitops step's last log line is one of two facts, each with its count:
 

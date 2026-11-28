@@ -30,6 +30,7 @@ import (
 	"github.com/glidepath/api/internal/gateverdict"
 	"github.com/glidepath/api/internal/live"
 	"github.com/glidepath/api/internal/metrics"
+	"github.com/glidepath/api/internal/onboarding"
 	"github.com/glidepath/api/internal/pipelineruns"
 	"github.com/glidepath/api/internal/previews"
 	"github.com/glidepath/api/internal/refprotection"
@@ -62,6 +63,8 @@ type Server struct {
 	RefProtection *refprotection.Client
 	// POST and GET /v1/apps/{app}/pulls/{n}/classification: nil answers 503.
 	ChangeKind *changekind.Service
+	// POST /v1/apps/{app}/onboarding/resync and POST /v1/onboarding/resync: nil answers 503.
+	Onboarding *onboarding.Client
 	Events     *events.Store // nil: no event routes
 	Tap        http.Handler  // the broker's ClusterInterceptor glidepath-api-events (events.Tap)
 	Peer       http.Handler  // the other replicas (events.PeerHandler)
@@ -139,6 +142,9 @@ func (s *Server) Handler() http.Handler {
 	// first ask; a gate's task account (and nothing a reader holds) may ask for that with create.
 	mux.Handle("POST /v1/apps/{app}/pulls/{n}/classification", s.wrap(op{"classifyPullRequest", "T0", "classifications", "", "create", false}, s.classifyPullRequest))
 	mux.Handle("GET /v1/apps/{app}/pulls/{n}/classification", s.wrap(op{"getPullRequestClassification", "T0", "classifications", "", "get", false}, s.getPullRequestClassification))
+	// Platform-admin (verb resync on onboarding): starts the app's resync-onboarding run, whose pull request a person merges (internal/onboarding).
+	mux.Handle("POST /v1/apps/{app}/onboarding/resync", s.wrap(op{"resyncOnboarding", "T2", "onboarding", "", "resync", false}, s.resyncOnboarding))
+	mux.Handle("POST /v1/onboarding/resync", s.wrap(op{"resyncFleetOnboarding", "T2", "onboarding", "", "resync", false}, s.resyncFleet))
 	mux.Handle("GET /v1/apps/{app}/ref-protection", s.wrap(op{"getRefProtection", "T0", "refprotection", "", "get", false}, s.getRefProtection))
 	// A POST that writes nothing: T0, so a delegate needs no on-behalf-of and the audit line has no dryRun.
 	mux.Handle("POST /v1/apps/{app}/cicd/validations", s.wrap(op{"validateCicd", "T0", "cicd", "", "validate", false}, s.validateCicd))
@@ -332,7 +338,11 @@ func (s *Server) wrapWith(o op, authenticate func(*http.Request) (*auth.Caller, 
 				if err := s.Auth.Authorize(r.Context(), c, o.verb, o.resource, o.subresource, ns, ""); err != nil {
 					if e, ok := auth.AsError(err); ok && ns == "" {
 						e.Msg = fmt.Sprintf("%s may not %s %s.%s cluster-wide", c.User, o.verb, o.resource, auth.Group)
-						e.Hint = "pass app=<app> to read one app's " + o.resource + ", or bind glidepath-api-reader cluster-wide (the chart's api.readers)"
+						if write {
+							e.Hint = "ask for one app (/v1/apps/<app>/...) where the form exists, or bind the role for " + o.resource + " cluster-wide"
+						} else {
+							e.Hint = "pass app=<app> to read one app's " + o.resource + ", or bind glidepath-api-reader cluster-wide (the chart's api.readers)"
+						}
 					}
 					return err
 				}

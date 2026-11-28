@@ -242,6 +242,16 @@ api:
     users: []
     groups: []
     serviceAccounts: [] # [{name, namespace}]
+  # Who may resync the onboarding files through the API (glidepath-api-onboarding-admin, verb resync on onboarding, tier T2,
+  # cluster-wide): POST /v1/apps/{app}/onboarding/resync and POST /v1/onboarding/resync start a run whose pull request on the app
+  # repo a person merges. Platform admins only. Per cluster; empty binds nobody. A delegate listed here must send X-Glidepath-On-Behalf-Of.
+  onboardingAdmins:
+    users: []
+    groups: []
+    serviceAccounts: [] # [{name, namespace}]
+  # The stamp a resync without a "version" writes into cicd.yaml (`# glidepath-resync: <catalogVersion>`): the catalog version this
+  # cluster runs. Empty: every resync request must name one.
+  catalogVersion: ""
   # The broker glidepath-api asks for per-request GitHub read tokens (githubRead below). Empty: the in-cluster Service.
   brokerUrl: ""
   # GitHub logins of the pipeline's own accounts (its GitHub App's REST login, name[bot]). Two uses (GET /v1/apps/{app}/ref-protection):

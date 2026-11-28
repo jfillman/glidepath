@@ -4,6 +4,12 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### Resync through a PR, not a push to main (CG-10)
+
+- **`POST /v1/apps/{app}/onboarding/resync`** and its fleet form **`POST /v1/onboarding/resync`** (glidepath-api 0.17.0, tier T2, platform admin: verb `resync` on `onboarding.glidepath.hangar.io`, the new `glidepath-api-onboarding-admin` ClusterRole bound by `api.onboardingAdmins`). They start the app's new `resync-onboarding` run (TriggerTemplate in glidepath-app, Pipeline `resync-pr` and Task `propose-resync` in the catalog), which opens a pull request on the app repository that changes one line of `cicd.yaml`, `# glidepath-resync: <version>`. A person merges it and the existing push trigger fires `onboarding-resync`: a reviewed merge Clearance can vouch for, instead of the direct push to `main` the old procedure told admins to make. The API pushes and opens nothing.
+- `api.catalogVersion` (control plane chart) is the stamp a request without a `version` writes. Idempotent by `Idempotency-Key`; one open PR per version; an already-stamped `cicd.yaml` is left alone.
+- Not here: option (b), the API creating the `onboarding-resync` run itself. Tests: `server` onboarding tests and `onboarding` (Go), `propose_resync_test.sh`, the app-chart checks-only fixture. Docs: `api.md`, `onboarding-mechanics.md`; `api/openapi.yaml` and the contract regenerated.
+
 ### itsm on a config change: protected requires a change request, unprotected is n/a (CG-6)
 
 - **Narrowing.** `itsm` has `narrow: { config: [unprotected-environment] }`. The classify step reads each changed environment's protection through `files/lib/protection.sh` and adds `protected` to the classification it holds (glidepath-api does not store it): with a Clearance on the cluster, or a `cicd.yaml` that is missing or unreadable, nothing is known and everything counts as protected, so `itsm` runs; with no Clearance an environment is unprotected only when `cicd.yaml` says `production: false` (exactly), and the change is n/a only when every environment it changes is. An image release, a rollback, a render-check config change and any doubt always run.

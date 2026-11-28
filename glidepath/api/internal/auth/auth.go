@@ -165,6 +165,8 @@ func (a *Auth) Authorize(ctx context.Context, c *Caller, verb, resource, subreso
 		case "get", "list":
 		case "promote", "rollback":
 			hint = "bind the glidepath-api-releaser ClusterRole to this identity (the chart's api.releasers)"
+		case "resync":
+			hint = "bind the glidepath-api-onboarding-admin ClusterRole to this identity (the chart's api.onboardingAdmins)"
 		default:
 			hint = "bind the glidepath-api-operator ClusterRole to this identity (the chart's api.operators)"
 		}

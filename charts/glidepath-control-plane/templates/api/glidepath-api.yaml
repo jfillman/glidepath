@@ -27,6 +27,9 @@
 #     runs.glidepath.hangar.io). Bound cluster-wide to api.operators; an app-scoped grant is a
 #     RoleBinding to it in that app's -cicd namespace, as for the reader. It holds no read: an
 #     operator that should also see runs needs glidepath-api-reader too.
+#   - glidepath-api-onboarding-admin: who may RESYNC the onboarding files through the API (verb resync on onboarding, tier T2,
+#     platform admin): starts the app's resync-onboarding run, whose pull request on the app repo a person merges. Bound
+#     cluster-wide to api.onboardingAdmins; app-scoped as for the others. No read.
 #   - glidepath-api-releaser: who may PROMOTE and ROLL BACK through the API (verbs promote and rollback on
 #     environments.glidepath.hangar.io, tier T2: both only start the app's release Pipeline, whose PR a
 #     human merges). Bound cluster-wide to api.releasers; app-scoped as for the others. No read.
@@ -315,6 +318,40 @@ subjects:
   {{- end }}
 {{- end }}
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: glidepath-api-onboarding-admin
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "glidepath-api"
+rules:
+  - apiGroups: ["glidepath.hangar.io"]
+    resources: ["onboarding"]
+    verbs: ["resync"]
+{{- $admins := .Values.api.onboardingAdmins | default dict }}
+{{- if or $admins.users $admins.groups $admins.serviceAccounts }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: glidepath-api-onboarding-admin
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "glidepath-api"
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: glidepath-api-onboarding-admin }
+subjects:
+  {{- range $admins.users }}
+  - { apiGroup: rbac.authorization.k8s.io, kind: User, name: {{ . | quote }} }
+  {{- end }}
+  {{- range $admins.groups }}
+  - { apiGroup: rbac.authorization.k8s.io, kind: Group, name: {{ . | quote }} }
+  {{- end }}
+  {{- range $admins.serviceAccounts }}
+  - { kind: ServiceAccount, name: {{ .name | quote }}, namespace: {{ .namespace | quote }} }
+  {{- end }}
+{{- end }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -356,6 +393,9 @@ spec:
             # Promote and rollback: the apps' GitHub owner, and the broker that mints per-request read tokens.
             - name: GITHUB_OWNER
               value: {{ include "glidepath-control-plane.githubOwner" . | quote }}
+            # POST /v1/apps/{app}/onboarding/resync: the stamp a request without a version writes.
+            - name: CATALOG_VERSION
+              value: {{ .Values.api.catalogVersion | default "" | quote }}
             # GET /v1/apps/{app}/ref-protection: the branches a release must come from, and which tags are release tags
             # (the admission policy's own values, so the two layers agree), and the pipeline's own logins whose approval
             # never counts as review evidence.

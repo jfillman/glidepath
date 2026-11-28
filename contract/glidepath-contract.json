@@ -1480,7 +1480,7 @@
   ],
   "api": {
     "spec": "api/openapi.yaml",
-    "version": "0.16.0",
+    "version": "0.17.0",
     "actions": [
       {
         "operationId": "whoami",
@@ -1614,6 +1614,20 @@
         "path": "/v1/apps/{app}/releases/{chainId}/reissue",
         "tier": "T2",
         "summary": "Replace a release PR that was closed without merging with a fresh one (the release Pipeline; a human merges)"
+      },
+      {
+        "operationId": "resyncOnboarding",
+        "method": "POST",
+        "path": "/v1/apps/{app}/onboarding/resync",
+        "tier": "T2",
+        "summary": "Redeliver the platform's onboarding files to one app, through a pull request a person merges"
+      },
+      {
+        "operationId": "resyncFleetOnboarding",
+        "method": "POST",
+        "path": "/v1/onboarding/resync",
+        "tier": "T2",
+        "summary": "The same resync for every app (or the named ones), after a platform upgrade"
       },
       {
         "operationId": "getEvidence",

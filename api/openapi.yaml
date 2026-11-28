@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Glidepath API
-  version: 0.16.0
+  version: 0.17.0
   description: |
     Runs, logs, release records, supply-chain evidence and test runs for one app, and Glidepath's
     contract (docs/admin/api.md). Phases 1 and 2 of the Glidepath API spec are reads (tier T0); phase 3
@@ -34,6 +34,11 @@ info:
     write-once, so every release gate and every later reader judges by one answer (change-aware release gates, CG-1).
     0.16.0: a classification names each environment's `fileClasses` (values, kustomization, chart, manifest), the fact a gate's
     matrix row narrows on (CG-3); its classifier is `glidepath-api/changekind 2`. An answer stored by changekind 1 has none.
+    0.17.0 adds POST /v1/apps/{app}/onboarding/resync and its fleet form POST /v1/onboarding/resync (change-aware release gates,
+    CG-10): a platform-admin verb (`resync` on `onboarding.glidepath.hangar.io`, tier T2) that starts the app's `resync-onboarding`
+    run. Its pipeline opens a pull request on the app repository that changes one line of cicd.yaml
+    (`# glidepath-resync: <version>`); a person merges it, and the merge fires the app's existing onboarding-resync trigger. The API
+    pushes, merges and opens nothing itself.
 
     Every /v1 call needs a bearer token the cluster's TokenReview accepts, in `Authorization`, or in
     `X-Glidepath-Authorization` when the call comes through the API server's service proxy (which
@@ -497,6 +502,67 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /v1/apps/{app}/onboarding/resync:
+    post:
+      operationId: resyncOnboarding
+      summary: Redeliver the platform's onboarding files to one app, through a pull request a person merges
+      description: >-
+        Platform-admin, tier T2: needs `resync` on `onboarding.glidepath.hangar.io` in the app's namespace (the chart's
+        `glidepath-api-onboarding-admin`, bound with `api.onboardingAdmins`). Starts the app's `resync-onboarding` TriggerTemplate's
+        run, whose pipeline opens a pull request on the app repository (an InfraService's gitops-infra repository) that changes one
+        line of cicd.yaml, `# glidepath-resync: <version>`. Merging it is a push to `main` that changes cicd.yaml, which starts the
+        app's own onboarding-resync run: it delivers `.tekton/` as a pull request on the app repository and on its gitops
+        repository. The API pushes, merges and opens nothing: its GitHub token reads only. The run is named from the app, the version
+        and the Idempotency-Key, so the same key replays; one open pull request per version at most, and a cicd.yaml that already
+        carries the stamp is left alone (use another label to resync again). The body is optional. A delegate must send
+        X-Glidepath-On-Behalf-Of. 422 when the app's chart does not render the template yet (helm upgrade it first).
+      x-glidepath-tier: T2
+      parameters:
+        - { $ref: "#/components/parameters/App" }
+        - { $ref: "#/components/parameters/OnBehalfOf" }
+        - { $ref: "#/components/parameters/DryRun" }
+        - { $ref: "#/components/parameters/DryRunHeader" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: false
+        content: { application/json: { schema: { $ref: "#/components/schemas/ResyncRequest" } } }
+      responses:
+        "201": { description: The run started, content: { application/json: { schema: { $ref: "#/components/schemas/ResyncResult" } } } }
+        "200": { description: A replay or a dry run, content: { application/json: { schema: { $ref: "#/components/schemas/ResyncResult" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/onboarding/resync:
+    post:
+      operationId: resyncFleetOnboarding
+      summary: The same resync for every app (or the named ones), after a platform upgrade
+      description: >-
+        Needs `resync` on `onboarding.glidepath.hangar.io` cluster-wide (`api.onboardingAdmins`). Starts one resync run per app
+        and InfraService with a -cicd namespace, or per name in `apps`, at most 100 per call. One app failing (for example one
+        whose chart has no `resync-onboarding` template yet) does not stop the rest: each row carries its own `error`. The same
+        Idempotency-Key replays every run it made.
+      x-glidepath-tier: T2
+      parameters:
+        - { $ref: "#/components/parameters/OnBehalfOf" }
+        - { $ref: "#/components/parameters/DryRun" }
+        - { $ref: "#/components/parameters/DryRunHeader" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: false
+        content: { application/json: { schema: { $ref: "#/components/schemas/ResyncRequest" } } }
+      responses:
+        "201": { description: At least one run started, content: { application/json: { schema: { $ref: "#/components/schemas/ResyncFleetResult" } } } }
+        "200": { description: Replays or a dry run, content: { application/json: { schema: { $ref: "#/components/schemas/ResyncFleetResult" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{app}/evidence:
     get:
       operationId: getEvidence
@@ -1686,6 +1752,33 @@ components:
         object: { type: object }
         origin: { $ref: "#/components/schemas/ReleaseOrigin" }
         originUnknown: { type: string }
+    ResyncRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        version: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$", description: "The stamp: the catalog version being delivered, or any plain label. Default: the catalog version this glidepath-api is configured with; required when it has none." }
+        apps: { type: array, items: { type: string }, description: "Fleet form only: limit the resync to these apps." }
+    ResyncResult:
+      type: object
+      required: [app, version]
+      properties:
+        app: { type: string }
+        repo: { type: string, description: "owner/repo whose cicd.yaml the pull request stamps (the app repository; gitops-infra-<name> for an InfraService)" }
+        version: { type: string }
+        pipelineRun: { type: string, description: "resync-<app>-<8 hex>, in the app's -cicd namespace; its `pr-url` result is the pull request" }
+        replayed: { type: boolean }
+        dryRun: { type: boolean }
+        object: { type: object }
+        error: { type: string, description: "Fleet rows only: why this app was not started" }
+    ResyncFleetResult:
+      type: object
+      required: [version, apps, created, failed, results]
+      properties:
+        version: { type: string }
+        apps: { type: integer }
+        created: { type: integer }
+        failed: { type: integer }
+        results: { type: array, items: { $ref: "#/components/schemas/ResyncResult" } }
     FleetRelease:
       type: object
       required: [name, namespace, labels, data]

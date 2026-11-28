@@ -213,6 +213,14 @@ jobs:
       - uses: azure/setup-helm@v4
       - run: charts/glidepath-catalog/tests/onboarding_resync_decision_test.sh
 
+  # propose-resync (CG-10): the resync stamp is one line of cicd.yaml on a branch of its own, in a PR a person merges; never a push to main.
+  propose-resync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: charts/glidepath-catalog/tests/propose_resync_test.sh
+
   # image-scan's accepted findings (docs/admin/image-scan-exceptions.md): the real fetch-exceptions and scan steps against stubbed GitHub and Trivy.
   image-scan-exceptions:
     runs-on: ubuntu-latest

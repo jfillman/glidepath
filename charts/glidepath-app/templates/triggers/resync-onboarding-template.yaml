@@ -1,0 +1,52 @@
+{{- /*
+The PipelineRun glidepath-api's POST /v1/apps/{app}/onboarding/resync starts (CG-10, docs/admin/onboarding-mechanics.md,
+"Resync through a PR"): the catalog's `resync-pr` Pipeline, which opens a pull request on the app repo that changes one line
+of cicd.yaml (`# glidepath-resync: <version>`). A person merges it, and the merge fires this app's own onboarding-resync run.
+
+No Trigger points at it: glidepath-api reads this template and fills in its params, as for promote-release. The run's shape
+(cluster-resolver Pipeline in the catalog namespace, pipeline-runner, no taskRunSpecs, hostAliases-only podTemplate) is what the
+cluster's admission policy for glidepath-api's runs admits. Rendered for every app (any deploy target): every app has a cicd.yaml
+and a onboarding-resync trigger.
+*/ -}}
+{{- $appNamespace := include "glidepath-app.namespace" . }}
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: resync-onboarding
+  namespace: {{ $appNamespace }}
+  labels:
+    {{- include "glidepath-app.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "triggers"
+    hangar.io/purpose: resync
+spec:
+  params:
+    - name: pipeline-run-name
+    - name: git-url
+    - name: version
+    - name: initiator
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+      metadata:
+        name: $(tt.params.pipeline-run-name)
+        labels:
+          hangar.io/app: {{ .Values.platformIdentity.appName }}
+          hangar.io/flow: resync
+        annotations:
+          hangar.io/initiator: $(tt.params.initiator)
+      spec:
+        pipelineRef:
+          resolver: cluster
+          params:
+            - { name: kind, value: pipeline }
+            - { name: name, value: resync-pr }
+            - { name: namespace, value: {{ .Values.platformIdentity.catalogNamespace }} }
+        params:
+          - { name: git-url, value: $(tt.params.git-url) }
+          - { name: version, value: $(tt.params.version) }
+          - { name: initiator, value: $(tt.params.initiator) }
+        taskRunTemplate:
+          serviceAccountName: pipeline-runner
+          {{- include "glidepath-app.backstageHostAliases" . }}
+        timeouts:
+          pipeline: "10m"
