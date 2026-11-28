@@ -188,6 +188,16 @@ ren() { jq -cn --arg o "$1" --argjson from "$2" --argjson to "$3" '[range($from;
 GH_FILES_P2="$(ren hangar-prod/dev 100 150)" marked "${cid}" "$(ren hangar-prod/dev 0 100)" || { echo "FAIL: 150 renamed files (300 paths) are under the limit: $(cat "${tmp}/err")"; fail=1; }
 GH_FILES_P2="$(ren hangar-prod/dev 100 150)" marked "${cid}" "$(jq -cn '[range(0;100) | {filename: ("hangar-prod/dev/n\(.).yaml"), previous_filename: ("hangar-prod/prod/o\(.).yaml")}]')" \
   || { echo "FAIL: a file renamed out of the change's environment still matches by its old path: $(cat "${tmp}/err")"; fail=1; }
+# a filename holding a line feed must not forge a path in another environment: this PR changes prod, and a file named
+# "notes/x<LF>hangar-prod/dev/f.yaml" is one path, so a change created for dev still does not clear it
+lf="$(jq -cn '[{filename: "hangar-prod/prod/values.yaml"}, {filename: "notes/x\nhangar-prod/dev/f.yaml"}]')"
+devc="$(itsm_create promote boarding-api dev ghcr.io/o/boarding-api:3.0.0 chain-13:hangar-prod/dev "")"; devid="$(jq -r .id <<<"${devc}")"
+curl -fs -X POST "${base}/_mock/approve/${devid}" >/dev/null
+if marked "${devid}" "${lf}"; then echo "FAIL: a filename with a line feed must not forge a dev path (a dev change must not clear a prod PR)"; fail=1; fi
+contains "marker: the LF filename leaves the environments as they are" "$(cat "${tmp}/err")" "was created for hangar-prod/dev (correlation id chain-13:hangar-prod/dev), but https://github.com/o/gitops-boarding-api/pull/12 does not change that environment (it changes: hangar-prod/prod"
+lf2="$(jq -cn '[{filename: "hangar-prod/prod/values.yaml"}, {filename: "hangar-prod/dev\nx/f.yaml"}, {filename: "hangar-prod\ndev/f.yaml"}]')"
+if marked "${devid}" "${lf2}"; then echo "FAIL: an LF inside the environment or cluster name is not that environment"; fail=1; fi
+marked "${cid}" "${lf}" || { echo "FAIL: the real prod path in the same listing still matches: $(cat "${tmp}/err")"; fail=1; }
 # a change with no glidepath correlation id (made by hand) passes with a warning; one whose id is not <release>:<cluster>/<env> fails
 hand="$(itsm_create promote boarding-api prod ghcr.io/o/boarding-api:3.0.0 "" "")"; hid="$(jq -r .id <<<"${hand}")"
 curl -fs -X POST "${base}/_mock/approve/${hid}" >/dev/null
