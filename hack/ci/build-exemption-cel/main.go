@@ -174,7 +174,7 @@ func gatesFire() int {
 }
 
 var (
-	tmoRe  = regexp.MustCompile(`(?m)^    (tasks|finally|pipeline): "?([^"\s#]+)"?`)
+	tmoRe  = regexp.MustCompile(`(?m)^    (tasks|finally|pipeline): *["']?([^"'\s#]+)["']?`)
 	hasFin = regexp.MustCompile(`(?m)^  timeouts:`)
 )
 
