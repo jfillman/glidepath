@@ -30,8 +30,10 @@ echo 'github_app_installation_token() { echo tok; }' > "$d/lib/github-app.sh"
 cat > "$d/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
-  *"/check-runs?"*"&page="[2-9]*)   # a later page: $FX/page2.json, or none
-    if [[ "$*" == *"&page=2"* && -f "$FX/page2.json" ]]; then cat "$FX/page2.json"; else echo '{"check_runs":[]}'; fi ;;
+  *"/check-runs?"*"&page="[2-9]*|*"/check-runs?"*"&page=1"[0-9]*)   # a later page: $FX/page2.json, or none
+    [[ -f "$FX/page2.fail" ]] && exit 22
+    if [[ -f "$FX/pages.full" ]]; then cat "$FX/checks.1.json"
+    elif [[ "$*" == *"&page=2" && -f "$FX/page2.json" ]]; then cat "$FX/page2.json"; else echo '{"check_runs":[]}'; fi ;;
   */check-runs*)
     n=$(( $(cat "$FX/polls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FX/polls"
     while (( n > 1 )) && [[ ! -f "$FX/checks.$n.json" ]]; do n=$(( n - 1 )); done
@@ -183,6 +185,23 @@ expect "pages: complete" "$(waitout)" complete
 expect "pages: 101 check runs read" "$(jq '.checkRuns | length' "$FX/w/meta.json")" 101
 decide
 expect "pages: checks.ci = fail (the failure on page two counts)" "$(ci)" fail
+# a later page that cannot be read: the 100 in hand are not judged complete, the wait ends incomplete, ci=pending
+scenario page-down "${many[@]}"; answer 1 "${many[@]}"; : > "$FX/page2.fail"
+wait_step WAIT_TIMEOUT=30
+expect "page-down: incomplete" "$(waitout)" incomplete
+decide
+expect "page-down: checks.ci = pending" "$(ci)" pending
+# more than 10 pages: never a complete read
+scenario page-cap "${many[@]}"; answer 1 "${many[@]}"; : > "$FX/pages.full"
+wait_step WAIT_TIMEOUT=30
+expect "page-cap: incomplete" "$(waitout)" incomplete
+decide
+expect "page-cap: checks.ci = pending" "$(ci)" pending
+# no time left in the budget for the initial read of the other pages: no read, incomplete
+scenario page-nobudget "${many[@]}"; answer 1 "${many[@]}"; rm -f "$FX/pipelinerun.json"
+wait_step
+expect "page-nobudget: incomplete" "$(waitout)" incomplete
+expect "page-nobudget: no read" "$(cat "$FX/polls" 2>/dev/null || echo 0)" 0
 # the refresh stays inside the limit: the last sleep reaching the limit ends the wait without another read
 scenario edge "$(cr sbom in_progress)"
 answer 1 "$(cr sbom in_progress)"
@@ -256,6 +275,8 @@ r="$(reg several '[{"subject":"the checks","rule":"checks:ci,render","tier":2},{
 has "several: one line per named check (ci)" "$r" "raised to tier 2: ci was pending when the gate ran (no other check run had reported on this commit)"
 has "several: one line per named check (render)" "$r" 'raised to tier 2: render was `ok`, not ok'
 has "several: the lines reason" "$r" "raised to tier 2: the diff changes 640 lines, more than the 500 a tier-1 change may"
+r="$(reg incomplete "${checks_ci}" pending '{"ci":"pending","total":100,"open":[],"failed":[],"wait":{"outcome":"incomplete","waited":30,"limit":1200}}')" || fail=1
+has "incomplete: says the check runs could not all be read" "$r" "raised to tier 2: ci was pending when the gate ran (the check runs could not all be read from GitHub, so CI was not known to be done)"
 r="$(reg tier3 '[{"subject":"Secret/app-shop-prod/db","rule":"kind:Secret","tier":3}]' pass '{}')" || fail=1
 has "tier3: a kind" "$r" "raised to tier 3: Secret/app-shop-prod/db is a Secret, a kind the policy puts at tier 3"
 r="$(reg cleared '[{"subject":"Deployment/app-shop-prod/shop","rule":"image-bump","tier":1}]' pass '{}')" || fail=1

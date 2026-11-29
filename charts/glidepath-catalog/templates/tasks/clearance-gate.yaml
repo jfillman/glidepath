@@ -223,7 +223,11 @@ spec:
         not_ci = checks_named("clearance-gate") + checks_named("image-promotion")
         runs = [r for r in meta.get("checkRuns", []) if not any(r["name"].startswith(n) for n in not_ci)]
         FAILED = ("failure", "cancelled", "timed_out", "action_required", "startup_failure")
+        # wait-checks could not read every page of the check runs: what is in hand is not all of them, so CI is not known to be done.
+        partial = ((meta.get("checksWait") or {}).get("outcome") == "incomplete")
         def status_of(names):
+            if not names and partial:
+                return "pending"
             rs = [r for r in runs if any(r["name"].startswith(n) for n in names)] if names else runs
             if not rs:
                 return "unknown" if names else "pending"
@@ -429,12 +433,15 @@ spec:
           def some: map("`" + . + "`") | if length > 3 then (.[0:3] | join(", ")) + " and \(length - 3) more" else join(", ") end;
           def check_words($c; $v):
             if $c == "ci" then
-              if $v == "pending" then
+              if $v == "pending" and ($d.wait.outcome // "") == "incomplete" and (($d.open // []) | length) == 0 then
+                "ci was pending when the gate ran (the check runs could not all be read from GitHub, so CI was not known to be done)"
+              elif $v == "pending" then
                 "ci was pending when the gate ran ("
                 + (if ($d.open // []) | length > 0 then "another check had not finished: " + ($d.open | some)
                    else "no other check run had reported on this commit" end)
                 + (if ($d.wait.outcome // "") == "timeout" then "; the gate waited \($d.wait.waited | dur), its limit, for it"
                    elif ($d.wait.outcome // "") == "stalled" then "; it was queued behind this gate (a concurrency limit) and could not start until the gate ended"
+                   elif ($d.wait.outcome // "") == "incomplete" then "; the check runs could not all be read from GitHub, so CI was not known to be done"
                    else "" end) + ")"
               elif $v == "fail" then "ci was failing when the gate ran (" + (if ($d.failed // []) | length > 0 then ($d.failed | some) + " failed" else "a check failed" end) + ")"
               else "ci was \($v // "not sent") when the gate ran" end

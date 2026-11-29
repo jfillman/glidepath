@@ -151,7 +151,10 @@ The fetch task's `wait-checks` step now waits for them first:
   `queued` (none in progress, waiting or requested) for `stallSeconds` (default 120), the wait stops.
 - A wait that ends with checks still open (the timeout, a stall, or GitHub unreadable) registers `ci: pending`, as before.
   The step never fails the gate. `meta.json`'s `checksWait` records how the wait ended (`complete`, `timeout`, `stalled`,
-  `skipped`), and the PR comment says so.
+  `incomplete`, `skipped`), and the PR comment says so.
+- Every page of check runs is read (GitHub returns 100 per page). A partial list is never judged complete. If a page
+  can't be read, there are more than 10 pages, or no time is left to read the pages behind a full first one, the wait
+  ends `incomplete` and the decide task registers `ci: pending`.
 
 Each reason that raised an environment above tier 1 is stated in plain words under the table (**Why it is above tier 1**),
 with the table's rule names kept. For `checks:<names>`, each named check gets its own line with its value and its cause,

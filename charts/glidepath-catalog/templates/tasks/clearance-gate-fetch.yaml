@@ -511,10 +511,12 @@ spec:
         open_of() { jq -c --argjson apps "${pac_apps}" '[.[] | .name as $n
           | select([$apps[] | (. + " / clearance-gate-"), (. + " / image-promotion-")] | any(. as $p | $n | startswith($p)) | not)
           | select(.status != "completed") | {name, status}]'; }
-        read_all() { # <seconds>: every page of the head's check runs (GitHub returns at most 100 a page), within the time given
+        read_all() { # <seconds>: every page of the head's check runs (GitHub returns at most 100 a page), within the time given.
+          # Fails, printing nothing, when a page cannot be read or there are more than 10 pages: a partial list is never a read.
           local budget="$1" page=1 all='[]' one
           [[ -n "${token}" ]] || token="$(github_app_installation_token "${owner}" "${repo}" 2>/dev/null)" || token=""
-          while (( page <= 10 )); do
+          while :; do
+            (( page <= 10 )) || return 1
             one="$(curl --fail --silent --show-error --retry 2 --retry-connrefused --retry-max-time "${budget}" \
                   --max-time "$(( budget < 20 ? budget : 20 ))" -H "Authorization: Bearer ${token}" \
                   -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
@@ -527,36 +529,44 @@ spec:
           printf '%s' "${all}"
         }
         runs="$(jq -c '.checkRuns' "${meta}")"; last_active=0; outcome=""; open='[]'
-        # The fetch step read one page: a full one may have more behind it, so read them all once before judging.
+        # partial: the runs in hand may not be all of them (the fetch step reads one page, and a full one may have more behind it).
+        # A partial list is never judged complete: the wait reads every page or ends `incomplete`, which the decide task registers
+        # as ci=pending.
+        partial=false
         if (( $(jq length <<<"${runs}") >= 100 )); then
-          if fresh="$(read_all 20)"; then runs="${fresh}"; else echo "warning: could not read every page of the check runs" >&2; fi
+          partial=true
+          remaining=$(( limit - $(elapsed) ))
+          if (( remaining >= 1 )) && fresh="$(read_all "${remaining}")"; then runs="${fresh}"; partial=false
+          else echo "warning: could not read every page of the check runs" >&2; fi
         fi
         # last_active: the last time an open check was anything but `queued` (in progress, waiting for approval, requested); the stall
         # window runs only while every open check is queued.
         while :; do
           open="$(open_of <<<"${runs}")"
           n="$(jq length <<<"${open}")"
-          if (( n == 0 )); then outcome=complete; break; fi
+          if (( n == 0 )) && [[ "${partial}" == false ]]; then outcome=complete; break; fi
           all_queued=false
-          if jq -e 'all(.[]; .status == "queued")' <<<"${open}" >/dev/null; then all_queued=true; else last_active="$(elapsed)"; fi
+          if (( n > 0 )) && jq -e 'all(.[]; .status == "queued")' <<<"${open}" >/dev/null; then all_queued=true; else last_active="$(elapsed)"; fi
           if [[ "${all_queued}" == true ]] && (( $(elapsed) - last_active >= stall )); then outcome=stalled; break; fi
           if (( $(elapsed) + interval > limit )); then outcome=timeout; break; fi
-          echo "$(elapsed)s: waiting for ${n} check(s): $(jq -r 'map("\(.name) (\(.status))") | join(", ")' <<<"${open}")"
+          echo "$(elapsed)s: waiting for ${n} check(s)$([[ "${partial}" == true ]] && echo ' and the rest of the check runs'): $(jq -r 'map("\(.name) (\(.status))") | join(", ")' <<<"${open}")"
           sleep "${interval}"; waited=$(( waited + interval ))
           # The read itself, retries included, stays inside the limit: none left, the last read stands.
           remaining=$(( limit - $(elapsed) ))
           if (( remaining < 1 )); then outcome=timeout; break; fi
           if fresh="$(read_all "${remaining}")"; then
-            runs="${fresh}"
+            runs="${fresh}"; partial=false
           else
             echo "warning: could not read the check runs; keeping the last read" >&2
           fi
         done
+        [[ "${partial}" == true ]] && outcome=incomplete
         jq --argjson runs "${runs}" '.checkRuns = $runs' "${meta}" > "${meta}.new" && mv "${meta}.new" "${meta}"
         case "${outcome}" in
           complete) note complete "every other check run on the head had completed" ;;
           stalled) note stalled "the open checks were all queued, none in progress, for ${stall}s: queued behind this gate (a Pipelines-as-Code concurrency limit), they cannot start until it ends" "${open}" ;;
           timeout) note timeout "the open checks had not finished within the wait's limit of ${limit}s" "${open}" ;;
+          incomplete) note incomplete "the check runs could not all be read (a page unreadable, or more than 1000): registered as ci=pending" "${open}" ;;
         esac
         chmod -R a+rwX /work 2>/dev/null || true
     - name: publish
