@@ -42,6 +42,7 @@ SAFE_PROGRAMS = {
     ("oci-layout.sh", "$2"): "the same helpers, in the library",
     ("push-image", "${_OCI_JQ_DEFS}"): "a constant block of jq function definitions in the library",
     ("oci-layout.sh", "${_OCI_JQ_DEFS}"): "the same constant",
+    ("clearance-gate", "${REASONS_JQ}"): "register step: a constant jq program assigned in single quotes in the same script (I-94's plain-words reasons); the data goes in with --argjson and stdin",
     ("push-image", "[(${path})? | objects | keys_unsorted[]] | all(. as \\$k | \\$a | index(\\$k) != null)"): "_oci_keys_in: path is a literal expression from the library's validators; the allowed keys go in with --argjson",
     ("oci-layout.sh", "[(${path})? | objects | keys_unsorted[]] | all(. as \\$k | \\$a | index(\\$k) != null)"): "the same helper, in the library",
 }

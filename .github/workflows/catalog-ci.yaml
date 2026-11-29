@@ -335,6 +335,9 @@ jobs:
       - run: charts/glidepath-catalog/tests/release_file_commits_test.sh
       # clearance-gate registers every environment and Clearance decides protection; cicd.yaml's production flag is a declaration (I-53).
       - run: charts/glidepath-catalog/tests/clearance_gate_protection_test.sh
+      # clearance-gate waits, bounded, for the head's other check runs before it registers (ci=pass, not pending), and its comment
+      # states each escalation reason in plain words (I-94).
+      - run: charts/glidepath-catalog/tests/clearance_gate_checks_wait_test.sh
       # The default chart is the cluster default at its pinned revision, the one the validator image bakes; another revision of it
       # is an own chart in clearance-gate, policy-validation and values (W-49; glidepath#289 review).
       - run: charts/glidepath-catalog/tests/default_chart_revision_test.sh

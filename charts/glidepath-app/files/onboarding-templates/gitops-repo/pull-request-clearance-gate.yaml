@@ -62,6 +62,9 @@ spec:
   timeouts:
     # tasks/finally split - see pull-request-sast.yaml's own header (2026-08-23) for
     # why finally/comment-pr must never share a budget with the real check tasks.
-    tasks: "14m"
+    # I-94: 30m, up from 14m: the fetch task waits up to 20m (catalog clearanceGate.checksWait.timeoutSeconds) for the other
+    # gates' check runs, and the 10m left covers fetch, render, decide and finally. The wait never runs past this budget less
+    # its reserve, so a repo still on the old 14m file waits less instead of timing out red.
+    tasks: "30m"
     finally: "4m"
-    pipeline: "18m"
+    pipeline: "34m"

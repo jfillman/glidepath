@@ -4,6 +4,14 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### clearance-gate waits for the other checks before it registers (I-94)
+
+- **`wait-checks`**, a new step of `clearance-gate-fetch` between `fetch` and `publish`: it re-reads the PR head's check runs every `clearanceGate.checksWait.intervalSeconds` (15) until none is open, for at most `timeoutSeconds` (1200), and never past the PipelineRun's `timeouts.tasks` less `reserveSeconds` (360). It stops early when every open check has been queued, none in progress, for `stallSeconds` (120): a Pipelines-as-Code concurrency limit holding them behind this run. Before, `checks.ci` was read while the gates that started with it were still running, so every image release PR was registered `ci: pending` and held at tier 2 for `checks:ci` (gitops-backstage#349). A wait that ends with checks open registers `ci: pending` as before, and never fails the gate. Every page of check runs is read; a list that could not be read in full ends the wait `incomplete`, which registers `ci: pending`. A tasks budget it cannot read means no wait.
+- `image-promotion-` is no longer waited for or counted in `ci`: the promotion fan-in starts it only after the required gates (this one where required) are green.
+- The PR comment states each reason above tier 1 in plain words under the table (for `checks:<names>`, each check's value and cause: the open or failed checks, and how the wait ended).
+- `OT/gitops-repo/pull-request-clearance-gate.yaml`: `timeouts.tasks` 30m (was 14m), `pipeline` 34m. A repo reaches it on its next resync; until then the wait fits the old budget.
+- Tests: `clearance_gate_checks_wait_test.sh` (new, catalog CI). Docs: `clearance-gate.md` ("CI's state").
+
 ### Resync through a PR, not a push to main (CG-10)
 
 - **`POST /v1/apps/{app}/onboarding/resync`** and its fleet form **`POST /v1/onboarding/resync`** (glidepath-api 0.17.0, tier T2, platform admin: verb `resync` on `onboarding.glidepath.hangar.io`, the new `glidepath-api-onboarding-admin` ClusterRole bound by `api.onboardingAdmins`). They start the app's new `resync-onboarding` run (TriggerTemplate in glidepath-app, Pipeline `resync-pr` and Task `propose-resync` in the catalog), which opens a pull request on the app repository that changes one line of `cicd.yaml`, `# glidepath-resync: <version>`. A person merges it and the existing push trigger fires `onboarding-resync`: a reviewed merge Clearance can vouch for, instead of the direct push to `main` the old procedure told admins to make. The API pushes and opens nothing.
