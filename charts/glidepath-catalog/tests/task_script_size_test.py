@@ -26,6 +26,7 @@ Run:  python3 charts/glidepath-catalog/tests/task_script_size_test.py   (needs h
 """
 import base64
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -56,6 +57,19 @@ def render(extra):
     out = subprocess.run(["helm", "template", "t", CATALOG, "-f", VALUES, "--namespace", "platform-catalog", *extra],
                          capture_output=True, text=True, check=True).stdout
     return [d for d in yaml.safe_load_all(out) if d]
+
+
+def declared_tasks(templates_dir):
+    """{Task name: file} for every `kind: Task` document under a templates directory (names are literal in this chart)."""
+    declared = {}
+    for dirpath, _, files in os.walk(templates_dir):
+        for f in files:
+            path = os.path.join(dirpath, f)
+            with open(path) as fh:
+                text = fh.read()
+            for m in re.finditer(r"^kind: Task\s*\n(?:(?!^---).*\n)*?^  name: (\S+)", text, re.M):
+                declared[m.group(1)] = os.path.relpath(path, templates_dir)
+    return declared
 
 
 def ref_name(ref):
@@ -125,6 +139,34 @@ class TaskScriptSize(unittest.TestCase):
             over = {n: s for n, (s, _) in sizes.items() if s > LIMIT}
             self.assertFalse(over, f"{label}: Task scripts over {LIMIT} estimated place-scripts bytes (75% of the {HARD_CAP} Linux caps one "
                                    f"argument at):\n{report({n: sizes[n] for n in over}, n=len(over))}")
+
+    def test_every_task_template_is_measured(self):
+        # AW-4: a Task template whose Task none of RENDERS produces (behind a flag nobody turns on, or a name the guard cannot see)
+        # would escape the size guard. Every `kind: Task` in templates/ must show up in the union of the renders.
+        declared = declared_tasks(os.path.join(CATALOG, "templates"))
+        self.assertGreater(len(declared), 10, "found too few Task templates: the scan is looking at nothing")
+        measured = set()
+        for extra in RENDERS.values():
+            measured |= set(estimates(render(extra)))
+        missing = {n: f for n, f in declared.items() if n not in measured}
+        self.assertFalse(missing, f"Task templates no render in RENDERS produces, so the size guard never measures them "
+                                  f"(add a render that turns them on): {missing}")
+
+    def test_a_new_task_template_outside_the_renders_fails(self):
+        # Negative (AW-4): a copy of the templates plus one new Task template, no render of which produces it, must be reported.
+        import shutil
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copytree(os.path.join(CATALOG, "templates"), os.path.join(tmp, "templates"))
+            with open(os.path.join(tmp, "templates", "tasks", "brand-new-task.yaml"), "w") as f:
+                f.write("{{- if .Values.nobodySetsThis }}\napiVersion: tekton.dev/v1\nkind: Task\nmetadata:\n  name: brand-new-task\nspec:\n  steps: []\n{{- end }}\n")
+            declared = declared_tasks(os.path.join(tmp, "templates"))
+        self.assertIn("brand-new-task", declared)
+        measured = set()
+        for extra in RENDERS.values():
+            measured |= set(estimates(render(extra)))
+        self.assertNotIn("brand-new-task", measured)
+        self.assertIn("brand-new-task", {n for n in declared if n not in measured})
 
     def test_stepaction_scripts_are_counted(self):
         # The CG-3 regression: a step with a `ref` has no script of its own, and a guard that reads only `script:` misses it.
