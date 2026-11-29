@@ -77,7 +77,7 @@ KIND_TASK = re.compile(r"""^kind:[ \t]*(["']?)Task\1[ \t]*(#.*)?$""", re.M)
 NAME_LINE = re.compile(r"""^  name:[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s#"'][^\s#]*))[ \t]*(#.*)?$""", re.M)
 
 
-ANY_KIND = re.compile(r"""^kind:[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s#"']+))[ \t]*(#.*)?$""", re.M)
+ANY_KIND = re.compile(r"""^["']?kind["']?:[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s#"']+))[ \t]*(#.*)?$""", re.M)
 CONTROL_LINE = re.compile(r"^[ \t]*\{\{.*\}\}[ \t]*$")
 BRANCH_LINE = re.compile(r"^[ \t]*\{\{-?[ \t]*(?:if|else|end)\b.*\}\}[ \t]*$", re.M)
 
@@ -136,7 +136,11 @@ def declared_tasks(templates_dir):
             with open(path) as fh:
                 text = fh.read()
             for chunk in re.split(r"^---\s*$", text, flags=re.M):
-                declared += [(n, rel) for n in task_names(chunk, rel)]
+                for n in task_names(chunk, rel):
+                    if (n, rel) in declared:
+                        raise AssertionError(f"{rel}: declares the Task {n} more than once (two if/else branches?): one render would "
+                                             "satisfy both declarations, so the second is never measured separately")
+                    declared.append((n, rel))
     return declared
 
 
@@ -275,6 +279,15 @@ class TaskScriptSize(unittest.TestCase):
         text = ("{{- if .Values.a }}\nkind: Task\nmetadata:\n  name: branch-task\nspec:\n  steps: []\n{{- else }}\n"
                 "kind: ConfigMap\nmetadata:\n  name: other\n{{- end }}\n")
         self.assertEqual(self._scan({"tasks/b.yaml": text}), [("branch-task", "tasks/b.yaml")])
+
+    def test_a_quoted_kind_key_in_an_if_else_is_found(self):
+        text = ('{{- if .Values.a }}\n"kind": "Task"\nmetadata:\n  name: qk\n{{- else }}\nkind: ConfigMap\nmetadata:\n  name: o\n{{- end }}\n')
+        self.assertEqual(self._scan({"tasks/qk.yaml": text}), [("qk", "tasks/qk.yaml")])
+
+    def test_two_branches_declaring_one_task_name_are_refused(self):
+        text = ('{{- if .Values.a }}\nkind: Task\nmetadata:\n  name: twice\n{{- else }}\nkind: Task\nmetadata:\n  name: twice\n{{- end }}\n')
+        with self.assertRaises(AssertionError):
+            self._scan({"tasks/tw.yaml": text})
 
     def test_an_unclassifiable_template_fails_rather_than_counting_as_non_task(self):
         # CodeRabbit round 3: a document that does not parse and shows no readable kind must not be skipped.
