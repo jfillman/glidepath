@@ -73,6 +73,31 @@ def render(extra):
     return [d for _, d in split_docs(render_text(extra))]
 
 
+KIND_TASK = re.compile(r"""^kind:[ \t]*(["']?)Task\1[ \t]*(#.*)?$""", re.M)
+NAME_LINE = re.compile(r"""^  name:[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s#"'][^\s#]*))[ \t]*(#.*)?$""", re.M)
+
+
+def task_name(chunk):
+    """False when the template document is not a Task; else its metadata.name (None when unreadable). The document is parsed as YAML
+    once the template's own `{{ ... }}` control lines are dropped; a document that still does not parse (a `{{ }}` inside a value)
+    is read line by line, quotes and trailing comments allowed."""
+    plain = "\n".join(l for l in chunk.split("\n") if not re.fullmatch(r"\s*\{\{.*\}\}\s*", l))
+    try:
+        doc = yaml.safe_load(plain)
+    except yaml.YAMLError:
+        doc = None
+    if isinstance(doc, dict):
+        if doc.get("kind") != "Task":
+            return False
+        name = (doc.get("metadata") or {}).get("name")
+        return name if isinstance(name, str) else None
+    if not KIND_TASK.search(chunk):
+        return False
+    meta = re.search(r"^metadata:[ \t]*(#.*)?\n((?:[ \t]+.*\n|[ \t]*\n)*)", chunk + "\n", re.M)
+    m = NAME_LINE.search(meta.group(2)) if meta else None
+    return next((g for g in m.groups()[:3] if g), None) if m else None
+
+
 def declared_tasks(templates_dir):
     """[(Task name, template path under templates_dir)] for every `kind: Task` document in the templates, whatever order the mapping's
     keys come in. A Task document whose name this scan cannot read (a templated name, no metadata.name) raises: a Task the guard
@@ -85,13 +110,13 @@ def declared_tasks(templates_dir):
             with open(path) as fh:
                 text = fh.read()
             for chunk in re.split(r"^---\s*$", text, flags=re.M):
-                if not re.search(r"^kind:\s*Task\s*$", chunk, re.M):
+                name = task_name(chunk)
+                if name is False:
                     continue
-                m = re.search(r"^metadata:\s*\n(?:[ \t]+.*\n|[ \t]*\n)*?^  name:[ \t]*(\S+)[ \t]*$", chunk, re.M)
-                if not m or "{{" in m.group(1):
+                if not name or "{{" in name:
                     raise AssertionError(f"{rel}: a `kind: Task` document whose metadata.name this scan cannot read literally "
-                                         f"({m.group(1) if m else 'no metadata.name'}): the size guard cannot tell which Task it is")
-                declared.append((m.group(1), rel))
+                                         f"({name or 'no metadata.name'}): the size guard cannot tell which Task it is")
+                declared.append((name, rel))
     return declared
 
 
@@ -213,6 +238,17 @@ class TaskScriptSize(unittest.TestCase):
         declared = self._scan({"tasks/a.yaml": doc, "tasks/b.yaml": doc})
         self.assertEqual(sorted(declared), [("clearance-gate", "tasks/a.yaml"), ("clearance-gate", "tasks/b.yaml")])
         self.assertEqual(unmeasured(declared, {("clearance-gate", "tasks/a.yaml")}), [("clearance-gate", "tasks/b.yaml")])
+
+    def test_comments_and_quotes_do_not_hide_a_task(self):
+        # CodeRabbit, glidepath#311 (second review): `kind: Task # note`, `kind: "Task"` and a quoted name.
+        for kind, name in (("Task # why", "t1"), ('"Task"', '"t1"'), ("'Task'", "'t1' # c")):
+            text = f"apiVersion: tekton.dev/v1\nkind: {kind}\nmetadata:\n  name: {name}\nspec:\n  steps: []\n"
+            self.assertEqual(self._scan({"tasks/q.yaml": text}), [("t1", "tasks/q.yaml")], kind)
+        # the same with a template directive in the document (so it does not parse as plain YAML)
+        text = 'kind: "Task" # c\nmetadata:\n  name: "t2"\nspec:\n  x: {{ .Values.v }}\n'
+        self.assertEqual(self._scan({"tasks/q2.yaml": text}), [("t2", "tasks/q2.yaml")])
+        # a quoted name is compared unquoted, as helm renders it
+        self.assertNotIn('"', self._scan({"tasks/q.yaml": 'kind: Task\nmetadata:\n  name: "t3"\n'})[0][0])
 
     def test_a_task_the_scan_cannot_name_fails_loudly(self):
         for text in ("kind: Task\nmetadata:\n  name: {{ .Values.n }}\n", "kind: Task\nspec: {}\n"):
