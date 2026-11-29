@@ -137,7 +137,9 @@ The fetch task's `wait-checks` step now waits for them first:
   1200, 20 minutes; `0` does not wait).
 - It never waits past the PipelineRun's `timeouts.tasks` less `reserveSeconds` (default 360) for publish, render, decide
   and the comment. Tekton counts `timeouts.tasks` to the end of `finally`, so a longer wait would end the gate timed out,
-  red. The onboarding template's budget is 30 minutes (it was 14); a repo still on the older file waits less.
+  red. The onboarding template's budget is 30 minutes (it was 14); a repo still on the older file waits less. A budget the
+  step cannot read (the PipelineRun unreadable, or no timeout on it) is not assumed long enough: it does not wait. Each
+  re-read, retries included, is bounded by the time the limit leaves.
 - **Not waited for, and not counted in `ci`:** this gate's own runs (as before), and `image-promotion-`. The promotion
   fan-in starts image-promotion only once every required gate is green on the head, this gate among them where it is
   required ([Required or advisory](#required-or-advisory)), so its state comes after this gate's verdict and cannot feed
@@ -146,7 +148,7 @@ The fetch task's `wait-checks` step now waits for them first:
 - **Queued behind this gate:** with a Pipelines-as-Code `concurrency_limit` on the gitops repository (apron
   `glidepath.gateConcurrency`), the waiting run holds a slot, and the other gates' runs sit pending, their check runs
   `queued`, until a slot frees. With a limit of 1 nothing could start until this run ended. When every open check has been
-  queued, with none in progress, for `stallSeconds` (default 120), the wait stops.
+  `queued` (none in progress, waiting or requested) for `stallSeconds` (default 120), the wait stops.
 - A wait that ends with checks still open (the timeout, a stall, or GitHub unreadable) registers `ci: pending`, as before.
   The step never fails the gate. `meta.json`'s `checksWait` records how the wait ended (`complete`, `timeout`, `stalled`,
   `skipped`), and the PR comment says so.

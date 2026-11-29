@@ -62,6 +62,8 @@ scenario() { # <name> <check run>...: what the fetch step left (meta.json with t
     files: [{filename: "hangar-prod/prod/release.yaml", status: "modified", additions: 1, deletions: 1}], looksAgent: false,
     provenance: null, checkRuns: ., policyCommit: ""}' > "$FX/w/meta.json"
   echo "hangar-prod|prod|default|true" > "$FX/w/plan.txt"
+  # A run started now with the onboarding template's 30m budget: the configured limit stands unless a scenario says otherwise.
+  jq -n --arg s "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{spec: {timeouts: {tasks: "30m0s"}}, status: {startTime: $s}}' > "$FX/pipelinerun.json"
 }
 wait_step() { # [VAR=value ...]: runs wait-checks on $FX/w
   sed "s#/work#$FX/w#g" "$d/wait.tpl" > "$FX/wait.sh"
@@ -147,6 +149,29 @@ jq -n --arg s "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{spec: {timeouts: {tasks: "30m0s
 wait_step
 expect "roomy: complete" "$(waitout)" complete
 expect "roomy: the configured limit stands" "$(jq -r .checksWait.limit "$FX/w/meta.json")" 1200
+# a budget that cannot be read is not assumed long enough: no wait at all
+scenario no-budget "$(cr sbom in_progress)"; rm -f "$FX/pipelinerun.json"
+answer 1 "$(cr sbom completed success)"
+wait_step
+expect "no-budget: timeout at once" "$(waitout)" timeout
+expect "no-budget: limit 0" "$(jq -r .checksWait.limit "$FX/w/meta.json")" 0
+expect "no-budget: no poll" "$(cat "$FX/polls" 2>/dev/null || echo 0)" 0
+grep -q "could not be read" "$FX/wait.log" || { echo "FAIL no-budget: not reported"; fail=1; }
+
+# ---- the stall window runs only while every open check is queued: one waiting for approval keeps the wait going.
+scenario waiting "$(cr sbom waiting)" "$(cr values queued)"
+answer 1 "$(cr sbom waiting)" "$(cr values queued)"
+answer 4 "$(cr sbom completed success)" "$(cr values completed success)"
+wait_step WAIT_STALL=30
+expect "waiting: not a stall, it completes" "$(waitout)" complete
+decide
+expect "waiting: checks.ci = pass" "$(ci)" pass
+# the refresh stays inside the limit: the last sleep reaching the limit ends the wait without another read
+scenario edge "$(cr sbom in_progress)"
+answer 1 "$(cr sbom in_progress)"
+wait_step WAIT_TIMEOUT=30
+expect "edge: timeout" "$(waitout)" timeout
+expect "edge: two sleeps, one read (none at the limit)" "$(wc -l < "$FX/sleeps" | tr -d ' ')/$(cat "$FX/polls")" 2/1
 
 # ---- not waited for, not counted: this gate's own runs and image-promotion's (downstream of the gates).
 scenario excluded "$(cr clearance-gate in_progress)" "$(cr image-promotion in_progress)" "$(cr values completed success)" \
@@ -181,7 +206,7 @@ cat > "$d/bin/curl" <<'STUB'
 printf '%s\n200' "$(cat "$FX/clearance.json")"
 STUB
 chmod +x "$d/bin/curl"
-reg() { # <scenario> <reasons json> <ci> <checks-detail json>: the report
+reg() { # <scenario> <reasons json> <ci> <checks-detail json>: the report; non-zero when the register step failed (callers: || fail=1)
   FX="$d/reg-$1"; export FX; mkdir -p "$FX/w/eval/x" "$FX/secret"; echo tok > "$FX/secret/clearance-token"; echo plan > "$FX/w/plan.txt"
   jq -nc --arg ci "$3" '{cluster: "hangar-prod", env: "prod", pr: 7, linesChanged: 640, treeDigest: "t",
     checks: {ci: $ci, provenance: "not-agent", render: "ok", admission: "pass"}}' > "$FX/w/eval/x/change.json"
@@ -192,29 +217,31 @@ reg() { # <scenario> <reasons json> <ci> <checks-detail json>: the report
       -e "s|\$(results.change-ids.path)|$FX/ids|" -e "s|\$(results.joins.path)|$FX/joins|" -e "s|/var/run/secrets/clearance|$FX/secret|" \
       "$d/register.tpl" > "$FX/register.sh"
   PATH="$d/bin:$PATH" APP_NAME=shop CLEARANCE_URL=http://clearance TOWER_URL= PIPELINE_RUN= REPO_URL=https://github.com/o/gitops-shop \
-    NAMESPACE=app-shop-cicd bash "$FX/register.sh" > "$FX/out" 2>&1 || { echo "FAIL reg-$1: register exited non-zero"; cat "$FX/out"; fail=1; }
+    NAMESPACE=app-shop-cicd bash "$FX/register.sh" > "$FX/out" 2>&1
+  local rc=$?
   cat "$FX/w/report.md"
+  (( rc == 0 )) || { echo "FAIL reg-$1: register exited ${rc}: $(cat "$FX/out")" >&2; return 1; }
 }
 has() { # <name> <report> <text>
   if grep -qF -- "$3" <<<"$2"; then echo "ok   $1"; else echo "FAIL $1: the report lacks: $3"; echo "$2" | sed 's/^/    /'; fail=1; fi
 }
 checks_ci='[{"subject":"Deployment/app-shop-prod/shop","rule":"image-bump","tier":1},{"subject":"the checks","rule":"checks:ci","tier":2}]'
-r="$(reg pending "${checks_ci}" pending '{"ci":"pending","total":3,"open":["Glidepath / sbom-"],"failed":[],"wait":{"outcome":"timeout","waited":1200,"limit":1200}}')"
+r="$(reg pending "${checks_ci}" pending '{"ci":"pending","total":3,"open":["Glidepath / sbom-"],"failed":[],"wait":{"outcome":"timeout","waited":1200,"limit":1200}}')" || fail=1
 has "pending: plain words, the open check and the wait" "$r" \
   '- `hangar-prod/prod`: raised to tier 2: ci was pending when the gate ran (another check had not finished: `Glidepath / sbom-`; the gate waited 20m 0s, its limit, for it)'
 has "pending: the table is kept" "$r" "| | Environment | Tier | State | Admission | Why | Needs | Cleared by |"
 has "pending: the Why column keeps the rule" "$r" "checks:ci (the checks)"
-r="$(reg stalled "${checks_ci}" pending '{"ci":"pending","total":2,"open":["Glidepath / sbom-","Glidepath / values-"],"failed":[],"wait":{"outcome":"stalled","waited":120,"limit":1200}}')"
+r="$(reg stalled "${checks_ci}" pending '{"ci":"pending","total":2,"open":["Glidepath / sbom-","Glidepath / values-"],"failed":[],"wait":{"outcome":"stalled","waited":120,"limit":1200}}')" || fail=1
 has "stalled: says it was queued behind the gate" "$r" "another check had not finished: \`Glidepath / sbom-\`, \`Glidepath / values-\`; it was queued behind this gate (a concurrency limit)"
-r="$(reg failed "${checks_ci}" fail '{"ci":"fail","total":2,"open":[],"failed":["Glidepath / sbom-"],"wait":{"outcome":"complete","waited":30,"limit":1200}}')"
+r="$(reg failed "${checks_ci}" fail '{"ci":"fail","total":2,"open":[],"failed":["Glidepath / sbom-"],"wait":{"outcome":"complete","waited":30,"limit":1200}}')" || fail=1
 has "failed: names the failed check" "$r" 'raised to tier 2: ci was failing when the gate ran (`Glidepath / sbom-` failed)'
-r="$(reg several '[{"subject":"the checks","rule":"checks:ci,render","tier":2},{"subject":"the diff","rule":"lines>500","tier":2}]' pending '{"ci":"pending","total":0,"open":[],"failed":[],"wait":{"outcome":"complete","waited":0,"limit":1200}}')"
+r="$(reg several '[{"subject":"the checks","rule":"checks:ci,render","tier":2},{"subject":"the diff","rule":"lines>500","tier":2}]' pending '{"ci":"pending","total":0,"open":[],"failed":[],"wait":{"outcome":"complete","waited":0,"limit":1200}}')" || fail=1
 has "several: one line per named check (ci)" "$r" "raised to tier 2: ci was pending when the gate ran (no other check run had reported on this commit)"
 has "several: one line per named check (render)" "$r" 'raised to tier 2: render was `ok`, not ok'
 has "several: the lines reason" "$r" "raised to tier 2: the diff changes 640 lines, more than the 500 a tier-1 change may"
-r="$(reg tier3 '[{"subject":"Secret/app-shop-prod/db","rule":"kind:Secret","tier":3}]' pass '{}')"
+r="$(reg tier3 '[{"subject":"Secret/app-shop-prod/db","rule":"kind:Secret","tier":3}]' pass '{}')" || fail=1
 has "tier3: a kind" "$r" "raised to tier 3: Secret/app-shop-prod/db is a Secret, a kind the policy puts at tier 3"
-r="$(reg cleared '[{"subject":"Deployment/app-shop-prod/shop","rule":"image-bump","tier":1}]' pass '{}')"
+r="$(reg cleared '[{"subject":"Deployment/app-shop-prod/shop","rule":"image-bump","tier":1}]' pass '{}')" || fail=1
 [[ "$r" != *"Why it is above tier 1"* ]] && echo "ok   cleared: no reasons section at tier 1" || { echo "FAIL cleared: a tier-1 change got a reasons section"; fail=1; }
 
 [ $fail -eq 0 ] && echo ok || exit 1
