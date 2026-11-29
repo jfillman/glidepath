@@ -511,12 +511,19 @@ spec:
         open_of() { jq -c --argjson apps "${pac_apps}" '[.[] | .name as $n
           | select([$apps[] | (. + " / clearance-gate-"), (. + " / image-promotion-")] | any(. as $p | $n | startswith($p)) | not)
           | select(.status != "completed") | {name, status}]'; }
-        read_all() { # <seconds>: every page of the head's check runs (GitHub returns at most 100 a page), within the time given.
-          # Fails, printing nothing, when a page cannot be read or there are more than 10 pages: a partial list is never a read.
-          local budget="$1" page=1 all='[]' one
-          [[ -n "${token}" ]] || token="$(github_app_installation_token "${owner}" "${repo}" 2>/dev/null)" || token=""
+        read_all() { # <deadline, in elapsed seconds>: every page of the head's check runs (GitHub returns at most 100 a page), by then.
+          # Fails, printing nothing, when a page cannot be read, there are more than 10 pages, or the deadline comes first: a partial
+          # list is never a read. Each page's request, retries included, gets only the time left; a token is minted again only with a
+          # minute to spare (the helper retries for longer than a request).
+          local deadline="$1" page=1 all='[]' one budget
+          if [[ -z "${token}" ]]; then
+            (( deadline - $(elapsed) >= 60 )) || return 1
+            token="$(github_app_installation_token "${owner}" "${repo}" 2>/dev/null)" || return 1
+          fi
           while :; do
             (( page <= 10 )) || return 1
+            budget=$(( deadline - $(elapsed) ))
+            (( budget >= 1 )) || return 1
             one="$(curl --fail --silent --show-error --retry 2 --retry-connrefused --retry-max-time "${budget}" \
                   --max-time "$(( budget < 20 ? budget : 20 ))" -H "Authorization: Bearer ${token}" \
                   -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
@@ -536,7 +543,7 @@ spec:
         if (( $(jq length <<<"${runs}") >= 100 )); then
           partial=true
           remaining=$(( limit - $(elapsed) ))
-          if (( remaining >= 1 )) && fresh="$(read_all "${remaining}")"; then runs="${fresh}"; partial=false
+          if (( remaining >= 1 )) && fresh="$(read_all "${limit}")"; then runs="${fresh}"; partial=false
           else echo "warning: could not read every page of the check runs" >&2; fi
         fi
         # last_active: the last time an open check was anything but `queued` (in progress, waiting for approval, requested); the stall
@@ -554,7 +561,7 @@ spec:
           # The read itself, retries included, stays inside the limit: none left, the last read stands.
           remaining=$(( limit - $(elapsed) ))
           if (( remaining < 1 )); then outcome=timeout; break; fi
-          if fresh="$(read_all "${remaining}")"; then
+          if fresh="$(read_all "${limit}")"; then
             runs="${fresh}"; partial=false
           else
             echo "warning: could not read the check runs; keeping the last read" >&2

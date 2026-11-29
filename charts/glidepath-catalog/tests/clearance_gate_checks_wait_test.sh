@@ -235,6 +235,13 @@ wait_step WAIT_TIMEOUT=30
 expect "gh-down: exits 0" "$(cat "$FX/wait.rc")" 0
 expect "gh-down: timeout" "$(waitout)" timeout
 
+# ---- no token, and under a minute to the deadline: no re-mint (it retries for longer than a request), no read, the last read stands.
+mkdir -p "$d/badlib"; echo 'github_app_installation_token() { return 1; }' > "$d/badlib/github-app.sh"
+scenario no-token "$(cr sbom in_progress)"; answer 1 "$(cr sbom completed success)"
+wait_step WAIT_TIMEOUT=45 PLATFORM_LIB="$d/badlib"
+expect "no-token: timeout" "$(waitout)" timeout
+expect "no-token: no read" "$(cat "$FX/polls" 2>/dev/null || echo 0)" 0
+
 # ---- the register step: the PR comment says each escalation reason in plain words, beside the table.
 sstep "$d/task.yaml" register > "$d/register.tpl"
 cat > "$d/bin/curl" <<'STUB'
