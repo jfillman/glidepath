@@ -488,7 +488,8 @@ spec:
         limit="$(num "${WAIT_TIMEOUT:-}" 1200)"; stall="$(num "${WAIT_STALL:-}" 120)"; reserve="$(num "${WAIT_RESERVE:-}" 360)"
         # Tekton counts timeouts.tasks from the run's start to the end of finally (comment-pr-check-result's promotion-ready step):
         # the wait leaves `reserve` of it for publish, render, decide and the comment, so a long wait never times the gate out red.
-        left="$(kubectl get pipelinerun "${PIPELINE_RUN}" -n "${NAMESPACE}" -o json 2>/dev/null | jq -r --argjson now "$(date -u +%s)" '
+        # --request-timeout: kubectl's default is none, and a stalled API server must reach the no-wait fallback below, not hang the step.
+        left="$(kubectl get pipelinerun "${PIPELINE_RUN}" -n "${NAMESPACE}" -o json --request-timeout=15s 2>/dev/null | jq -r --argjson now "$(date -u +%s)" '
           def secs: [scan("([0-9.]+)(h|ms|m|s)")] | map((.[0] | tonumber) * {"h": 3600, "m": 60, "s": 1, "ms": 0.001}[.[1]]) | add // empty;
           (.spec.timeouts.tasks // .spec.timeouts.pipeline // empty | secs) as $t
           | (.status.startTime // empty | fromdateiso8601) as $s
