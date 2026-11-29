@@ -77,25 +77,49 @@ KIND_TASK = re.compile(r"""^kind:[ \t]*(["']?)Task\1[ \t]*(#.*)?$""", re.M)
 NAME_LINE = re.compile(r"""^  name:[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s#"'][^\s#]*))[ \t]*(#.*)?$""", re.M)
 
 
-def task_name(chunk):
-    """False when the template document is not a Task; else its metadata.name (None when unreadable). The document is parsed as YAML
-    once the template's own `{{ ... }}` control lines are dropped; a document that still does not parse (a `{{ }}` inside a value)
-    is read line by line, quotes and trailing comments allowed."""
-    plain = "\n".join(l for l in chunk.split("\n") if not re.fullmatch(r"\s*\{\{.*\}\}\s*", l))
+ANY_KIND = re.compile(r"""^kind:[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s#"']+))[ \t]*(#.*)?$""", re.M)
+CONTROL_LINE = re.compile(r"^[ \t]*\{\{.*\}\}[ \t]*$")
+BRANCH_LINE = re.compile(r"^[ \t]*\{\{-?[ \t]*(?:if|else|end)\b.*\}\}[ \t]*$", re.M)
+
+
+def _segment_tasks(seg, rel):
+    """[Task names] of one single-resource piece of a template (control lines dropped). Raises when it cannot tell what the piece is."""
+    plain = "\n".join(l for l in seg.split("\n") if not CONTROL_LINE.match(l))
+    if not [l for l in plain.split("\n") if l.strip() and not l.lstrip().startswith("#")]:
+        return []
+    kinds = [next(g for g in m.groups()[:3] if g is not None) for m in ANY_KIND.finditer(plain)]
+    if len(kinds) > 1:
+        raise AssertionError(f"{rel}: more than one top-level kind ({kinds}) in one piece of a template: this scan cannot tell which resource is which")
     try:
         doc = yaml.safe_load(plain)
     except yaml.YAMLError:
         doc = None
-    if isinstance(doc, dict):
-        if doc.get("kind") != "Task":
-            return False
-        name = (doc.get("metadata") or {}).get("name")
-        return name if isinstance(name, str) else None
-    if not KIND_TASK.search(chunk):
-        return False
-    meta = re.search(r"^metadata:[ \t]*(#.*)?\n((?:[ \t]+.*\n|[ \t]*\n)*)", chunk + "\n", re.M)
-    m = NAME_LINE.search(meta.group(2)) if meta else None
-    return next((g for g in m.groups()[:3] if g), None) if m else None
+    if isinstance(doc, dict) and "kind" in doc:
+        kind, name = doc["kind"], (doc.get("metadata") or {}).get("name")
+    elif kinds:  # does not parse as plain YAML (a `{{ }}` inside a value): the line reader
+        kind = kinds[0]
+        meta = re.search(r"^metadata:[ \t]*(#.*)?\n((?:[ \t]+.*\n|[ \t]*\n)*)", plain + "\n", re.M)
+        m = NAME_LINE.search(meta.group(2)) if meta else None
+        name = next((g for g in m.groups()[:3] if g), None) if m else None
+    else:
+        raise AssertionError(f"{rel}: a piece of a template that is neither parseable YAML nor has a readable top-level kind: it is not assumed to be a non-Task")
+    if kind != "Task":
+        return []
+    if not isinstance(name, str) or not name or "{{" in name:
+        raise AssertionError(f"{rel}: a `kind: Task` document whose metadata.name this scan cannot read literally "
+                             f"({name or 'no metadata.name'}): the size guard cannot tell which Task it is")
+    return [name]
+
+
+def task_names(chunk, rel="<template>"):
+    """The Task names a template document declares. A document that picks between resources with if/else (two top-level kinds) is read
+    one branch at a time, so a Task is not hidden by the other branch's kind. Whatever cannot be classified raises."""
+    if len(ANY_KIND.findall(chunk)) > 1:
+        names = []
+        for seg in BRANCH_LINE.split(chunk):
+            names += _segment_tasks(seg, rel)
+        return names
+    return _segment_tasks(chunk, rel)
 
 
 def declared_tasks(templates_dir):
@@ -105,18 +129,14 @@ def declared_tasks(templates_dir):
     declared = []
     for dirpath, _, files in os.walk(templates_dir):
         for f in sorted(files):
+            if not f.endswith((".yaml", ".yml")):
+                continue  # _helpers.tpl and the like hold no resources
             path = os.path.join(dirpath, f)
             rel = os.path.relpath(path, templates_dir)
             with open(path) as fh:
                 text = fh.read()
             for chunk in re.split(r"^---\s*$", text, flags=re.M):
-                name = task_name(chunk)
-                if name is False:
-                    continue
-                if not name or "{{" in name:
-                    raise AssertionError(f"{rel}: a `kind: Task` document whose metadata.name this scan cannot read literally "
-                                         f"({name or 'no metadata.name'}): the size guard cannot tell which Task it is")
-                declared.append((name, rel))
+                declared += [(n, rel) for n in task_names(chunk, rel)]
     return declared
 
 
@@ -249,6 +269,20 @@ class TaskScriptSize(unittest.TestCase):
         self.assertEqual(self._scan({"tasks/q2.yaml": text}), [("t2", "tasks/q2.yaml")])
         # a quoted name is compared unquoted, as helm renders it
         self.assertNotIn('"', self._scan({"tasks/q.yaml": 'kind: Task\nmetadata:\n  name: "t3"\n'})[0][0])
+
+    def test_a_task_in_an_if_else_next_to_another_kind_is_found(self):
+        # CodeRabbit round 3: yaml keeps the last of two top-level kinds, which hid the Task.
+        text = ("{{- if .Values.a }}\nkind: Task\nmetadata:\n  name: branch-task\nspec:\n  steps: []\n{{- else }}\n"
+                "kind: ConfigMap\nmetadata:\n  name: other\n{{- end }}\n")
+        self.assertEqual(self._scan({"tasks/b.yaml": text}), [("branch-task", "tasks/b.yaml")])
+
+    def test_an_unclassifiable_template_fails_rather_than_counting_as_non_task(self):
+        # CodeRabbit round 3: a document that does not parse and shows no readable kind must not be skipped.
+        for text in ("metadata:\n  name: x: y: z\n  [\n", "kind: ConfigMap\n---\nfoo: [unclosed\n"):
+            with self.assertRaises(AssertionError):
+                self._scan({"tasks/u.yaml": text})
+        with self.assertRaises(AssertionError):  # two kinds with no if/else to tell them apart
+            self._scan({"tasks/u2.yaml": "kind: Task\nmetadata:\n  name: a\n{{- if .X }}\nkind: Job\n{{- end }}\nspec: [\n"})
 
     def test_a_task_the_scan_cannot_name_fails_loudly(self):
         for text in ("kind: Task\nmetadata:\n  name: {{ .Values.n }}\n", "kind: Task\nspec: {}\n"):
