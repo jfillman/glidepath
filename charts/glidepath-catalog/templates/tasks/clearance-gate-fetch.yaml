@@ -10,7 +10,7 @@
 # to 131559 bytes on eks-dev: `exec /bin/sh: argument list too long`, and the gate failed before any step ran. Split into this Task
 # and clearance-gate, each pod carries only its own steps' scripts (tests/task_script_size_test.py holds every Task to 75% of the cap).
 #
-# Three steps:
+# Four steps:
 #   classify  (StepAction)       CG-3: the PR head's change kind and this gate's applicability (run | advisory | n/a): the Pipeline's
 #                                `when`s read this Task's results
 #   fetch     (toolbox)          the PR (base, head, author, files with their line counts), the environments it changes
@@ -23,7 +23,19 @@
 #                                runs, a one-commit checkout of base and head, and each target cluster's admission
 #                                policy bundle (the broker's /policy-bundle; unreadable = an `error` verdict, not a
 #                                failed check)
-#   publish   (toolbox)          the checkouts, charts and plan onto the run's workspace for the render task (inputs/), the rest
+#   wait-checks (toolbox)        I-94: waits, bounded, for the head's other check runs to complete, so the change is registered
+#                                with CI's settled state (`checks.ci`), not with the `pending` of gates that started with this
+#                                one. Clearance clears tier 1 by policy only with ci=pass, and every image release PR was held
+#                                at tier 2 for "checks:ci" (gitops-backstage#349). Re-reads the check runs every
+#                                checks-wait-interval seconds up to checks-wait-timeout, capped by what the PipelineRun's tasks
+#                                timeout leaves less checks-wait-reserve. Not waited for: this gate's own runs, and
+#                                image-promotion's (the promotion fan-in starts it only once the required gates, this one among
+#                                them where it is required, are green: waiting for it could never end). It stops early when the
+#                                open checks have all been queued, none in progress, for checks-wait-stall seconds: a
+#                                Pipelines-as-Code concurrency_limit holds them until this run ends (a limit of 1 would
+#                                otherwise wait out the whole timeout). On a timeout or a stall the change is registered
+#                                with ci=pending, as before, and the report says why (meta.json checksWait).
+#   publish  (toolbox)          the checkouts, charts and plan onto the run's workspace for the render task (inputs/), the rest
 #                                for the decide task's reading (trusted/, with a marker naming this run). This workspace is the only
 #                                thing the two tasks share: the decide task refuses a volume whose marker names another run.
 #
@@ -64,7 +76,23 @@ spec:
       description: "Clearance's in-cluster URL (agentGates.clearanceUrl): the provenance verdict is asked here."
     - name: phase
       type: string
-      description: "fetch. The Pipeline still names the phase each gate task runs. The classify step runs whatever the value; fetch and publish run only for `fetch` (any other value skips them, and the decide task then finds no data published by this run and fails)."
+      description: "fetch. The Pipeline still names the phase each gate task runs. The classify step runs whatever the value; fetch, wait-checks and publish run only for `fetch` (any other value skips them, and the decide task then finds no data published by this run and fails)."
+    - name: checks-wait-interval
+      type: string
+      default: {{ .Values.clearanceGate.checksWait.intervalSeconds | toString | quote }}
+      description: "Seconds between two reads of the head's check runs while wait-checks waits for the other gates (clearanceGate.checksWait.intervalSeconds)."
+    - name: checks-wait-timeout
+      type: string
+      default: {{ .Values.clearanceGate.checksWait.timeoutSeconds | toString | quote }}
+      description: "The longest wait-checks waits, in seconds, for the other check runs to complete (clearanceGate.checksWait.timeoutSeconds); 0 does not wait. Capped by what the PipelineRun's tasks timeout leaves less checks-wait-reserve."
+    - name: checks-wait-stall
+      type: string
+      default: {{ .Values.clearanceGate.checksWait.stallSeconds | toString | quote }}
+      description: "Seconds with checks still open and none of them in progress after which wait-checks stops (clearanceGate.checksWait.stallSeconds): they are queued behind this gate."
+    - name: checks-wait-reserve
+      type: string
+      default: {{ .Values.clearanceGate.checksWait.reserveSeconds | toString | quote }}
+      description: "Seconds of the PipelineRun's tasks timeout kept for what runs after the wait: publish, render, decide and finally (clearanceGate.checksWait.reserveSeconds)."
     {{- include "glidepath-catalog.classifyParams" . | nindent 4 }}
   results:
     {{- include "glidepath-catalog.classifyResults" . | nindent 4 }}
@@ -412,6 +440,97 @@ spec:
           --arg policy_commit "${policy_commit}" \
           '{owner: $owner, repo: $repo, pr: $pr, head: $head, base: $base, author: $author, files: $files, looksAgent: $looks_agent, provenance: $verdict, checkRuns: $checks, policyCommit: $policy_commit}' \
           > /work/meta.json
+        chmod -R a+rwX /work 2>/dev/null || true
+    # I-94 (header): the other gates' check runs, waited for so that checks.ci is their outcome, not "pending". Never fails the gate:
+    # whatever happens here, the change is registered with the check runs last read, and meta.json's checksWait says how the wait ended.
+    - name: wait-checks
+      image: {{ .Values.toolboxImage }}
+      imagePullPolicy: IfNotPresent
+      volumeMounts:
+        - { name: github-token-broker-token, mountPath: /var/run/secrets/platform, readOnly: true }
+        - { name: work, mountPath: /work }
+      env:
+        {{- include "glidepath-catalog.applicabilityEnv" . | nindent 8 }}
+        - name: GITHUB_TOKEN_BROKER_URL
+          value: http://cdevents-broker-auth.platform-system.svc.cluster.local:8080/github-installation-token
+        - name: CLEARANCE_URL
+          value: $(params.clearance-url)
+        - name: NAMESPACE
+          value: $(context.taskRun.namespace)
+        - name: WAIT_INTERVAL
+          value: $(params.checks-wait-interval)
+        - name: WAIT_TIMEOUT
+          value: $(params.checks-wait-timeout)
+        - name: WAIT_STALL
+          value: $(params.checks-wait-stall)
+        - name: WAIT_RESERVE
+          value: $(params.checks-wait-reserve)
+      script: |
+        #!/usr/bin/env bash
+        {{- include "glidepath-catalog.notApplicableExit" . | nindent 8 }}
+        set -uo pipefail
+        [[ "${PHASE}" == fetch ]] || exit 0
+        meta=/work/meta.json
+        # Nothing to register (no PR, or a fetch that stopped early): nothing to wait for.
+        jq -e 'has("checkRuns")' "${meta}" >/dev/null 2>&1 || { echo "no change to register: not waiting for the other checks"; exit 0; }
+        start=${SECONDS}; waited=0; limit=0
+        # The time waited: the wall clock, or the sleeps counted (whichever is longer).
+        elapsed() { local s=$(( SECONDS - start )); (( s > waited )) && echo "${s}" || echo "${waited}"; }
+        note() { # <outcome> <detail> [open check runs, JSON]: how the wait ended, for the decide task's report
+          jq --arg o "$1" --arg d "$2" --argjson open "${3:-[]}" --argjson w "$(elapsed)" --argjson l "${limit}" \
+            '.checksWait = {outcome: $o, detail: $d, waited: $w, limit: $l, open: $open}' "${meta}" > "${meta}.new" && mv "${meta}.new" "${meta}"
+          echo "checks wait: $1 after $(elapsed)s: $2"
+        }
+        [[ -s /work/plan.txt ]] || { note skipped "this PR changes no environment"; exit 0; }
+        [[ -n "${CLEARANCE_URL}" ]] || { note skipped "no Clearance on this cluster"; exit 0; }
+        num() { [[ "$1" =~ ^[0-9]+$ ]] && echo "$((10#$1))" || echo "$2"; }
+        interval="$(num "${WAIT_INTERVAL:-}" 15)"; (( interval > 0 )) || interval=15
+        limit="$(num "${WAIT_TIMEOUT:-}" 1200)"; stall="$(num "${WAIT_STALL:-}" 120)"; reserve="$(num "${WAIT_RESERVE:-}" 360)"
+        # Tekton counts timeouts.tasks from the run's start to the end of finally (comment-pr-check-result's promotion-ready step):
+        # the wait leaves `reserve` of it for publish, render, decide and the comment, so a long wait never times the gate out red.
+        left="$(kubectl get pipelinerun "${PIPELINE_RUN}" -n "${NAMESPACE}" -o json 2>/dev/null | jq -r --argjson now "$(date -u +%s)" '
+          def secs: [scan("([0-9.]+)(h|ms|m|s)")] | map((.[0] | tonumber) * {"h": 3600, "m": 60, "s": 1, "ms": 0.001}[.[1]]) | add // empty;
+          (.spec.timeouts.tasks // .spec.timeouts.pipeline // empty | secs) as $t
+          | (.status.startTime // empty | fromdateiso8601) as $s
+          | if $t > 0 then ($s + $t - $now | floor) else empty end' 2>/dev/null || true)"
+        if [[ "${left}" =~ ^-?[0-9]+$ ]] && (( left - reserve < limit )); then
+          limit=$(( left - reserve > 0 ? left - reserve : 0 ))
+          echo "the run's tasks timeout leaves ${left}s: waiting at most ${limit}s (${reserve}s kept for the steps after the wait)"
+        fi
+        source "${PLATFORM_LIB}/github-app.sh"
+        owner="$(jq -r .owner "${meta}")"; repo="$(jq -r .repo "${meta}")"; head="$(jq -r .head "${meta}")"
+        token="$(github_app_installation_token "${owner}" "${repo}" 2>/dev/null)" || token=""
+        # Not waited for: this gate's own runs, and image-promotion's, which the promotion fan-in starts after the required gates (this
+        # one where it is required) are green. A gate's check is "<PaC application name> / <gate>-" (catalog pipelinesAsCode).
+        pac_apps={{ include "glidepath-catalog.pacAppNames" . | squote }}
+        open_of() { jq -c --argjson apps "${pac_apps}" '[.[] | .name as $n
+          | select([$apps[] | (. + " / clearance-gate-"), (. + " / image-promotion-")] | any(. as $p | $n | startswith($p)) | not)
+          | select(.status != "completed") | {name, status}]'; }
+        runs="$(jq -c '.checkRuns' "${meta}")"; last_running=0; outcome=""; open='[]'
+        while :; do
+          open="$(open_of <<<"${runs}")"
+          n="$(jq length <<<"${open}")"
+          if (( n == 0 )); then outcome=complete; break; fi
+          jq -e 'any(.[]; .status == "in_progress")' <<<"${open}" >/dev/null && last_running="$(elapsed)"
+          if (( $(elapsed) - last_running >= stall )); then outcome=stalled; break; fi
+          if (( $(elapsed) + interval > limit )); then outcome=timeout; break; fi
+          echo "$(elapsed)s: waiting for ${n} check(s): $(jq -r 'map("\(.name) (\(.status))") | join(", ")' <<<"${open}")"
+          sleep "${interval}"; waited=$(( waited + interval ))
+          [[ -n "${token}" ]] || token="$(github_app_installation_token "${owner}" "${repo}" 2>/dev/null)" || token=""
+          if fresh="$(curl --fail --silent --show-error --retry 2 --retry-connrefused --max-time 20 -H "Authorization: Bearer ${token}" \
+                -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+                "https://api.github.com/repos/${owner}/${repo}/commits/${head}/check-runs?per_page=100" | jq -ce '[.check_runs[] | {name, status, conclusion}]')"; then
+            runs="${fresh}"
+          else
+            echo "warning: could not read the check runs; keeping the last read" >&2
+          fi
+        done
+        jq --argjson runs "${runs}" '.checkRuns = $runs' "${meta}" > "${meta}.new" && mv "${meta}.new" "${meta}"
+        case "${outcome}" in
+          complete) note complete "every other check run on the head had completed" ;;
+          stalled) note stalled "the open checks were all queued, none in progress, for ${stall}s: queued behind this gate (a Pipelines-as-Code concurrency limit), they cannot start until it ends" "${open}" ;;
+          timeout) note timeout "the open checks had not finished within the wait's limit of ${limit}s" "${open}" ;;
+        esac
         chmod -R a+rwX /work 2>/dev/null || true
     - name: publish
       image: {{ .Values.toolboxImage }}

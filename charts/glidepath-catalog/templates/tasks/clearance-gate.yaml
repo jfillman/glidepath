@@ -212,22 +212,32 @@ spec:
                     return None
             return cur
 
-        # CI's state from the head's check runs, this gate's own runs excluded.
+        # CI's state from the head's check runs (as clearance-gate-fetch's wait-checks step last read them, I-94), this gate's
+        # own runs and image-promotion's excluded: the promotion fan-in starts image-promotion only after the required gates
+        # (this one among them where it is required) are green, so it is downstream of this verdict, never an input to it.
         # A gate's check is "<PaC application name> / <gate>-", under the current name or an earlier one (catalog
         # pipelinesAsCode).
         pac_apps = {{ include "glidepath-catalog.pacAppNames" . }}
         def checks_named(gate):
             return [f"{a} / {gate}-" for a in pac_apps]
-        runs = [r for r in meta.get("checkRuns", []) if not any(r["name"].startswith(n) for n in checks_named("clearance-gate"))]
+        not_ci = checks_named("clearance-gate") + checks_named("image-promotion")
+        runs = [r for r in meta.get("checkRuns", []) if not any(r["name"].startswith(n) for n in not_ci)]
+        FAILED = ("failure", "cancelled", "timed_out", "action_required", "startup_failure")
         def status_of(names):
             rs = [r for r in runs if any(r["name"].startswith(n) for n in names)] if names else runs
             if not rs:
                 return "unknown" if names else "pending"
             if any(r["status"] != "completed" for r in rs):
                 return "pending"
-            if any(r["conclusion"] in ("failure", "cancelled", "timed_out", "action_required", "startup_failure") for r in rs):
+            if any(r["conclusion"] in FAILED for r in rs):
                 return "fail"
             return "pass"
+        # What made ci what it is, for the PR comment's plain-words reasons (the register step): Clearance's change takes no such field.
+        with open("/work/checks-detail.json", "w") as f:
+            json.dump({"ci": status_of(None), "total": len(runs),
+                       "open": sorted({r["name"] for r in runs if r["status"] != "completed"}),
+                       "failed": sorted({r["name"] for r in runs if r["status"] == "completed" and r["conclusion"] in FAILED}),
+                       "wait": meta.get("checksWait")}, f)
         prov = meta.get("provenance") or {}
         identity = ((prov.get("identity") or {}).get("status")) or ("unknown" if meta.get("looksAgent") else "not-agent")
         rec = prov.get("record") or {}
@@ -413,6 +423,37 @@ spec:
           printf '%s' "$1" > "$(results.outcome.path)"
           printf '%s' "$2" | head -c 900 > "$(results.findings-summary.path)"
         }
+        # One line per reason above tier 1, per environment row ($d: /work/checks-detail.json). No single quote in it.
+        REASONS_JQ='
+          def dur: if . >= 60 then "\(. / 60 | floor)m \(. % 60)s" else "\(.)s" end;
+          def some: map("`" + . + "`") | if length > 3 then (.[0:3] | join(", ")) + " and \(length - 3) more" else join(", ") end;
+          def check_words($c; $v):
+            if $c == "ci" then
+              if $v == "pending" then
+                "ci was pending when the gate ran ("
+                + (if ($d.open // []) | length > 0 then "another check had not finished: " + ($d.open | some)
+                   else "no other check run had reported on this commit" end)
+                + (if ($d.wait.outcome // "") == "timeout" then "; the gate waited \($d.wait.waited | dur), its limit, for it"
+                   elif ($d.wait.outcome // "") == "stalled" then "; it was queued behind this gate (a concurrency limit) and could not start until the gate ended"
+                   else "" end) + ")"
+              elif $v == "fail" then "ci was failing when the gate ran (" + (if ($d.failed // []) | length > 0 then ($d.failed | some) + " failed" else "a check failed" end) + ")"
+              else "ci was \($v // "not sent") when the gate ran" end
+            elif $c == "provenance" then "provenance was `\($v // "not sent")`: Clearance clears by policy only a confirmed agent, a person (not-agent) or an unattested person"
+            elif $c == "render" then "render was `\($v // "not sent")`, not ok"
+            else "\($c) was `\($v // "not sent")`" end;
+          . as $row | [$row.raised[]? | .tier as $t | .subject as $s | .rule as $r
+            | if ($r | startswith("checks:")) then ($r | ltrimstr("checks:") | split(","))[] | "raised to tier \($t): " + check_words(.; $row.checks[.])
+              else "raised to tier \($t): " + (
+                if ($r | startswith("lines>")) then "the diff changes \($row.lines // "?") lines, more than the \($r | ltrimstr("lines>")) a tier-1 change may"
+                elif $r == "image:not-trusted-registry" then "\($s) runs an image from outside the trusted registries"
+                elif ($r | startswith("kind:")) and $t >= 3 then "\($s) is a \($r | ltrimstr("kind:")), a kind the policy puts at tier 3 (secrets, identity, policy)"
+                elif ($r | startswith("kind:")) then "\($s) is added, removed or changed beyond its image (runtime shape)"
+                elif ($r | startswith("field:")) then "\($s) changes `\($r | ltrimstr("field:"))`, a field the policy puts at tier 3"
+                elif ($r | startswith("path:")) then "`\($s)` is a path the policy puts at tier \($t)"
+                elif $r == "provenance:unknown" then "the proposer could not be established"
+                elif $r == "provenance:unvouched-commits" then "\($s): commits no merged pull request contains"
+                else "\($r) (\($s))" end) end] | unique | reverse as $lines
+          | ($lines[0:10][] | "- `\($row.env)`: " + .), (if ($lines | length) > 10 then "- `\($row.env)`: and \(($lines | length) - 10) more (the Why column, and the change in Tower)" else empty end)'
         printf '' > "$(results.change-ids.path)"
         printf 0 > /work/failed
         if [[ ! -s /work/plan.txt ]] || ! ls /work/eval/*/change.json >/dev/null 2>&1; then
@@ -478,7 +519,9 @@ spec:
             echo "{\"env\":\"${env}\",\"state\":\"error\",\"detail\":$(jq -Rs . <<<"HTTP ${code:-none}: $(head -c 300 <<<"${body}")")}" >> /work/rows.jsonl
             continue
           fi
-          jq -c --arg env "${env}" --arg tower "${TOWER_URL%/}" --arg adm "$(jq -r '.admission.verdict // ""' "${f}")" '{env: $env, id, state, tier, admission: $adm, why: ([.reasons[] | select(.tier == (.tier)) | "\(.rule) (\(.subject))"] | unique | join(", ")),
+          # raised/checks/lines: what the comment's plain-words reasons read (the reasons above tier 1, and what this check sent).
+          jq -c --arg env "${env}" --arg tower "${TOWER_URL%/}" --arg adm "$(jq -r '.admission.verdict // ""' "${f}")" --slurpfile ch "${f}" '{env: $env, id, state, tier, admission: $adm, why: ([.reasons[] | select(.tier == (.tier)) | "\(.rule) (\(.subject))"] | unique | join(", ")),
+             raised: ([(.reasons // [])[] | select(.tier >= 2)] | unique | sort_by(-.tier)), checks: ($ch[0].checks // {}), lines: $ch[0].linesChanged,
              requirement: (if .requirement then "\(.requirement.owner) from \(.requirement.ownerGroup)" + (if .requirement.outside > 0 then " and \(.requirement.outside) from \(.requirement.outsideGroups | join(", "))" else "" end) else "none" end),
              approvals: ([.approvals[] | "\(.person) (\(.role))"] | join(", ")), cleared_by, deny_reason, expires_at,
              link: (if $tower != "" then "\($tower)/clearance?view=clearances&change=\(.id)" else "" end)}' <<<"${body}" >> /work/rows.jsonl
@@ -513,6 +556,14 @@ spec:
           echo "|---|---|---|---|---|---|---|---|"
           jq -r '"| \(if .state == "cleared" then "✅" elif .state == "holding" then "⏳" else "❌" end) | \(.env) | \(.tier // "") | \(.state)\(if .state == "error" then ": " + .detail else "" end) | \(.admission // "") | \((.why // "") | .[0:200]) | \(.requirement // "") | \(if .cleared_by == "policy" then "policy" elif (.approvals // "") != "" then .approvals else "" end)\(if .deny_reason then " · denied: " + .deny_reason else "" end) |"' /work/rows.jsonl
           links="$(jq -r 'select(.link != "") | "[\(.env)](\(.link))"' /work/rows.jsonl | paste -sd ' ' -)"
+          # Each reason that raised an environment above tier 1, in plain words (I-94): the table's rule names (checks:ci) say what,
+          # not why. checks:<names> names each check with the value this check sent and, for ci, what made it so
+          # (/work/checks-detail.json, the ingest step's: the open or failed check runs and how the wait for them ended).
+          if jq -se 'any(.[]; (.raised // []) | length > 0)' /work/rows.jsonl >/dev/null 2>&1; then
+            echo
+            echo "**Why it is above tier 1** (Clearance's reasons, in plain words):"
+            jq -r --argjson d "$(jq -c . /work/checks-detail.json 2>/dev/null || echo '{}')" "${REASONS_JQ}" /work/rows.jsonl
+          fi
           if [[ "${nwarn}" -gt 0 ]]; then
             echo
             echo "**Protection:** the platform decides which environments are protected, not cicd.yaml (Clearance's protected environments, and the pairs its Argo CD agents report). cicd.yaml and Clearance disagree here:"

@@ -252,6 +252,18 @@ clearanceGate:
   # that no release record names is registered with proposer kind `unknown`, never as a person's change (docs/admin/
   # clearance-gate.md, "Who proposed a release"). Empty: every unrecorded PR is a person's. Set it per deployment.
   pipelineLogins: []
+  # I-94: before it registers a change the gate waits for the PR head's other check runs to complete, so Clearance gets CI's
+  # settled state (checks.ci), not the `pending` of the gates that started with it (Clearance clears tier 1 by policy only
+  # with ci=pass). The check runs are read every intervalSeconds, for at most timeoutSeconds, and never past the PipelineRun's
+  # tasks timeout less reserveSeconds (kept for render, decide and the comment). The wait stops early once every open check
+  # has been queued, none in progress, for stallSeconds (a Pipelines-as-Code concurrency limit holding them behind this gate).
+  # A wait that ends with checks still open registers ci=pending, as before, and the PR comment says why
+  # (docs/admin/clearance-gate.md, "CI's state"). timeoutSeconds: 0 does not wait.
+  checksWait:
+    intervalSeconds: 15
+    timeoutSeconds: 1200
+    stallSeconds: 120
+    reserveSeconds: 360
 
 agentGates:
   # Clearance's in-cluster URL, reached by the gate's pod with a projected token for `audience`. Empty: no Clearance

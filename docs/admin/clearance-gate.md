@@ -32,7 +32,7 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
   comment-only values edit renders nothing new and is tier 0). The finally task `join-release` finds no release record
   for it and writes nothing.
 - Pipeline **`clearance-gate-check`**, three tasks on one workspace volume (`platform-catalog`): `fetch` runs the Task
-  **`clearance-gate-fetch`** (CG-3's `classify` step, then `fetch` and `publish`), `render` runs `render-manifests`, and `register`
+  **`clearance-gate-fetch`** (CG-3's `classify` step, then `fetch`, `wait-checks` and `publish`), `render` runs `render-manifests`, and `register`
   (or `register-advisory` and `render-check`) runs the Task **`clearance-gate`** (`ingest`, `admission`, `register`, `report`). The two
   gate Tasks were one Task, run twice in two phases, until 2026-11-26: Tekton passes every script of a Task's pod to its `place-scripts`
   init container as one `sh -c` argument, Linux caps one argument at 131072 bytes, and with the `classify` StepAction inlined the one
@@ -51,7 +51,9 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
      source change's author and provenance replace this, [below](#who-proposed-a-release)); the head's check runs; one-commit checkouts of base and head; and each protected
      environment's target cluster's **admission policy bundle** from the broker's `/policy-bundle` (the
      [policy-validation](policy-validation.md) source; an unreadable bundle is an `error` verdict below, not a failed
-     check).
+     check). Then `wait-checks` (toolbox) waits, bounded, for the head's **other check runs** to complete before anything
+     is registered, so `checks.ci` is their outcome rather than the `pending` of gates that started with this one
+     ([CI's state](#cis-state-checksci)).
   2. `render` (**the `render-manifests` task, as `source-runner`: no token, no Secret**; the gate publishes the checkouts and the plan to
      the run's volume first and reads the result back read-only as data, then verifies it: [security.md](security.md#rendering-is-not-done-where-the-credentials-are)):
      `helm template` of base and head per registered environment **exactly as Argo CD
@@ -117,6 +119,42 @@ while hangar-prod's Argo CD gate covers `hangar-prod/prod` for its `gate.apps`. 
 core is what it registers with and what records the decision. A staging release on hangar-prod is therefore registered and
 classified: an image bump clears at tier 1 by policy, and a runtime-shape change holds for the owners. To protect less,
 narrow the core's `clearance.protectedEnvironments`, a platform setting, never `cicd.yaml`.
+
+## CI's state (`checks.ci`)
+
+Clearance clears tier 1 by policy only when the change's `checks` say `ci: pass`, `render: ok` and an acceptable
+`provenance`; otherwise it adds the reason `checks:<names>` and raises the change to tier 2. `checks.ci` is the aggregate
+of the PR head's check runs, this gate's own excluded: `pass` when all completed and none failed, `fail` when one failed
+(`failure`, `cancelled`, `timed_out`, `action_required`, `startup_failure`), `pending` while one is open or none has
+reported. Every gate starts on the same webhook, so until I-94 the gate read the others while they were still running:
+every image release PR was registered with `ci: pending` and held at tier 2 for `checks:ci` (gitops-backstage#349,
+change `ch-930860cc5f2114a4`).
+
+The fetch task's `wait-checks` step now waits for them first:
+
+- It re-reads the head's check runs (the fetch step's GitHub App installation token path, `GET .../commits/<head>/check-runs`)
+  every `clearanceGate.checksWait.intervalSeconds` (default 15) until none is open, for at most `timeoutSeconds` (default
+  1200, 20 minutes; `0` does not wait).
+- It never waits past the PipelineRun's `timeouts.tasks` less `reserveSeconds` (default 360) for publish, render, decide
+  and the comment. Tekton counts `timeouts.tasks` to the end of `finally`, so a longer wait would end the gate timed out,
+  red. The onboarding template's budget is 30 minutes (it was 14); a repo still on the older file waits less.
+- **Not waited for, and not counted in `ci`:** this gate's own runs (as before), and `image-promotion-`. The promotion
+  fan-in starts image-promotion only once every required gate is green on the head, this gate among them where it is
+  required ([Required or advisory](#required-or-advisory)), so its state comes after this gate's verdict and cannot feed
+  it. Waiting for it would never end. No other gate waits on this one: the fan-in in each gate's `finally` waits briefly
+  only for Clearance's own App checks (`agent-identity`, `agent-scope`), and those do not depend on this gate.
+- **Queued behind this gate:** with a Pipelines-as-Code `concurrency_limit` on the gitops repository (apron
+  `glidepath.gateConcurrency`), the waiting run holds a slot, and the other gates' runs sit pending, their check runs
+  `queued`, until a slot frees. With a limit of 1 nothing could start until this run ended. When every open check has been
+  queued, with none in progress, for `stallSeconds` (default 120), the wait stops.
+- A wait that ends with checks still open (the timeout, a stall, or GitHub unreadable) registers `ci: pending`, as before.
+  The step never fails the gate. `meta.json`'s `checksWait` records how the wait ended (`complete`, `timeout`, `stalled`,
+  `skipped`), and the PR comment says so.
+
+Each reason that raised an environment above tier 1 is stated in plain words under the table (**Why it is above tier 1**),
+with the table's rule names kept. For `checks:<names>`, each named check gets its own line with its value and its cause,
+for example: "raised to tier 2: ci was pending when the gate ran (another check had not finished: `Glidepath / sbom-`; the
+gate waited 20m 0s, its limit, for it)". Tested by `tests/clearance_gate_checks_wait_test.sh` (catalog CI).
 
 ## Green, red, and holding
 
