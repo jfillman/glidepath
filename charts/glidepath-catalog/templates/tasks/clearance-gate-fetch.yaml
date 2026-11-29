@@ -502,9 +502,16 @@ spec:
           limit=$(( left - reserve > 0 ? left - reserve : 0 ))
           echo "the run's tasks timeout leaves ${left}s: waiting at most ${limit}s (${reserve}s kept for the steps after the wait)"
         fi
-        source "${PLATFORM_LIB}/github-app.sh"
         owner="$(jq -r .owner "${meta}")"; repo="$(jq -r .repo "${meta}")"; head="$(jq -r .head "${meta}")"
-        token="$(github_app_installation_token "${owner}" "${repo}" 2>/dev/null)" || token=""
+        # mint_within <seconds>: an installation token, or a failure, within that time. The helper ($PLATFORM_LIB/github-app.sh) makes up
+        # to four 15s attempts with curl's retry delays between them, longer than the wait may have left, so it runs in a child shell
+        # under coreutils timeout (the toolbox's), killed a second after. No time left: no mint at all.
+        mint_within() {
+          (( $1 >= 2 )) || return 1
+          timeout -k 1 "$(( $1 - 1 ))" bash -c 'source "${PLATFORM_LIB}/github-app.sh" && github_app_installation_token "$1" "$2"' _ \
+            "${owner}" "${repo}" 2>/dev/null
+        }
+        token="$(mint_within "$(( limit - $(elapsed) ))")" || token=""
         # Not waited for: this gate's own runs, and image-promotion's, which the promotion fan-in starts after the required gates (this
         # one where it is required) are green. A gate's check is "<PaC application name> / <gate>-" (catalog pipelinesAsCode).
         pac_apps={{ include "glidepath-catalog.pacAppNames" . | squote }}
@@ -513,12 +520,10 @@ spec:
           | select(.status != "completed") | {name, status}]'; }
         read_all() { # <deadline, in elapsed seconds>: every page of the head's check runs (GitHub returns at most 100 a page), by then.
           # Fails, printing nothing, when a page cannot be read, there are more than 10 pages, or the deadline comes first: a partial
-          # list is never a read. Each page's request, retries included, gets only the time left; a token is minted again only with a
-          # minute to spare (the helper retries for longer than a request).
+          # list is never a read. Each page's request, retries included, and a token minted again (mint_within), get only the time left.
           local deadline="$1" page=1 all='[]' one budget
           if [[ -z "${token}" ]]; then
-            (( deadline - $(elapsed) >= 60 )) || return 1
-            token="$(github_app_installation_token "${owner}" "${repo}" 2>/dev/null)" || return 1
+            token="$(mint_within "$(( deadline - $(elapsed) ))")" || return 1
           fi
           while :; do
             (( page <= 10 )) || return 1

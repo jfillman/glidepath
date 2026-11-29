@@ -49,6 +49,15 @@ cat > "$d/bin/sleep" <<'STUB'
 #!/usr/bin/env bash
 echo "$1" >> "$FX/sleeps"
 STUB
+# The step bounds the token helper with coreutils timeout (the toolbox has it). Where this runs without one (macOS), a stand-in that
+# kills the command's process group at the same deadline, as coreutils timeout signals its whole group.
+if ! command -v timeout >/dev/null 2>&1; then
+  cat > "$d/bin/timeout" <<'STUB'
+#!/usr/bin/env bash
+[[ "$1" == -k ]] && shift 2
+exec perl -e '$t = shift; $pid = fork; if (!$pid) { setpgrp(0, 0); exec @ARGV } $SIG{ALRM} = sub { kill "KILL", -$pid; exit 124 }; alarm $t; waitpid($pid, 0); exit($? >> 8)' "$@"
+STUB
+fi
 chmod +x "$d/bin/"*
 sstep "$d/ftask.yaml" wait-checks > "$d/wait.tpl"
 [[ -s "$d/wait.tpl" ]] || { echo "FAIL: no wait-checks step rendered"; exit 1; }
@@ -241,6 +250,30 @@ scenario no-token "$(cr sbom in_progress)"; answer 1 "$(cr sbom completed succes
 wait_step WAIT_TIMEOUT=45 PLATFORM_LIB="$d/badlib"
 expect "no-token: timeout" "$(waitout)" timeout
 expect "no-token: no read" "$(cat "$FX/polls" 2>/dev/null || echo 0)" 0
+
+# ---- the token helper is bounded by the time left: it makes up to four 15s attempts, longer than the wait may have.
+mint_lib() { # <dir> <body>: a github-app.sh whose helper counts its calls in $FX/mints and then does <body>
+  mkdir -p "$1"; printf 'github_app_installation_token() { echo x >> "$FX/mints"; %s; }\n' "$2" > "$1/github-app.sh"
+}
+mints() { if [[ -f "$FX/mints" ]]; then wc -l < "$FX/mints" | tr -d ' '; else echo 0; fi; }
+mint_lib "$d/slowlib" '/bin/sleep 8; echo tok'
+# no time left (an unreadable budget: limit 0): no mint at all
+scenario mint-none "$(cr sbom in_progress)"; rm -f "$FX/pipelinerun.json"
+wait_step PLATFORM_LIB="$d/slowlib"
+expect "mint-none: no mint with no time left" "$(mints)" 0
+# a slow first mint is cut off at the limit (4s), not after the helper's own retries
+scenario mint-slow "$(cr sbom in_progress)"; answer 1 "$(cr sbom completed success)"
+t0=$(date +%s); wait_step WAIT_TIMEOUT=4 PLATFORM_LIB="$d/slowlib"; took=$(( $(date +%s) - t0 ))
+expect "mint-slow: one mint" "$(mints)" 1
+expect "mint-slow: cut off within the limit (took ${took}s, the helper sleeps 8s)" "$(( took <= 5 ? 1 : 0 ))" 1
+expect "mint-slow: timeout, no read" "$(waitout)/$(cat "$FX/polls" 2>/dev/null || echo 0)" timeout/0
+# the re-mint in a later read gets only what is left: the first mint fails at once, the second is slow; 18s limit, one 15s sleep
+mint_lib "$d/flakylib" '[[ $(wc -l < "$FX/mints") -gt 1 ]] || return 1; /bin/sleep 8; echo tok'
+scenario mint-again "$(cr sbom in_progress)"; answer 1 "$(cr sbom completed success)"
+t0=$(date +%s); wait_step WAIT_TIMEOUT=18 PLATFORM_LIB="$d/flakylib"; took=$(( $(date +%s) - t0 ))
+expect "mint-again: two mints" "$(mints)" 2
+expect "mint-again: the re-mint is cut off at the 3s left (took ${took}s)" "$(( took <= 4 ? 1 : 0 ))" 1
+expect "mint-again: timeout, no read" "$(waitout)/$(cat "$FX/polls" 2>/dev/null || echo 0)" timeout/0
 
 # ---- the register step: the PR comment says each escalation reason in plain words, beside the table.
 sstep "$d/task.yaml" register > "$d/register.tpl"
