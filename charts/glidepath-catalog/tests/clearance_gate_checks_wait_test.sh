@@ -30,6 +30,8 @@ echo 'github_app_installation_token() { echo tok; }' > "$d/lib/github-app.sh"
 cat > "$d/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
+  *"/check-runs?"*"&page="[2-9]*)   # a later page: $FX/page2.json, or none
+    if [[ "$*" == *"&page=2"* && -f "$FX/page2.json" ]]; then cat "$FX/page2.json"; else echo '{"check_runs":[]}'; fi ;;
   */check-runs*)
     n=$(( $(cat "$FX/polls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FX/polls"
     while (( n > 1 )) && [[ ! -f "$FX/checks.$n.json" ]]; do n=$(( n - 1 )); done
@@ -166,6 +168,21 @@ wait_step WAIT_STALL=30
 expect "waiting: not a stall, it completes" "$(waitout)" complete
 decide
 expect "waiting: checks.ci = pass" "$(ci)" pass
+# stall 0 never cuts a wait short while a check is in progress
+scenario stall0 "$(cr sbom in_progress)"
+answer 2 "$(cr sbom completed success)"
+wait_step WAIT_STALL=0
+expect "stall0: completes, not stalled" "$(waitout)" complete
+# every page is read: 100 completed runs on page one, a failed one on page two
+many=(); for i in $(seq 1 100); do many+=("$(cr "g$i" completed success)"); done
+scenario pages "${many[@]}"
+answer 1 "${many[@]}"
+printf '%s\n' "$(cr sbom completed failure)" | jq -s '{check_runs: .}' > "$FX/page2.json"
+wait_step
+expect "pages: complete" "$(waitout)" complete
+expect "pages: 101 check runs read" "$(jq '.checkRuns | length' "$FX/w/meta.json")" 101
+decide
+expect "pages: checks.ci = fail (the failure on page two counts)" "$(ci)" fail
 # the refresh stays inside the limit: the last sleep reaching the limit ends the wait without another read
 scenario edge "$(cr sbom in_progress)"
 answer 1 "$(cr sbom in_progress)"

@@ -511,26 +511,42 @@ spec:
         open_of() { jq -c --argjson apps "${pac_apps}" '[.[] | .name as $n
           | select([$apps[] | (. + " / clearance-gate-"), (. + " / image-promotion-")] | any(. as $p | $n | startswith($p)) | not)
           | select(.status != "completed") | {name, status}]'; }
+        read_all() { # <seconds>: every page of the head's check runs (GitHub returns at most 100 a page), within the time given
+          local budget="$1" page=1 all='[]' one
+          [[ -n "${token}" ]] || token="$(github_app_installation_token "${owner}" "${repo}" 2>/dev/null)" || token=""
+          while (( page <= 10 )); do
+            one="$(curl --fail --silent --show-error --retry 2 --retry-connrefused --retry-max-time "${budget}" \
+                  --max-time "$(( budget < 20 ? budget : 20 ))" -H "Authorization: Bearer ${token}" \
+                  -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+                  "https://api.github.com/repos/${owner}/${repo}/commits/${head}/check-runs?per_page=100&page=${page}" \
+                  | jq -ce '[.check_runs[] | {name, status, conclusion}]')" || return 1
+            all="$(jq -c --argjson one "${one}" '. + $one' <<<"${all}")"
+            (( $(jq length <<<"${one}") == 100 )) || break
+            page=$(( page + 1 ))
+          done
+          printf '%s' "${all}"
+        }
+        runs="$(jq -c '.checkRuns' "${meta}")"; last_active=0; outcome=""; open='[]'
+        # The fetch step read one page: a full one may have more behind it, so read them all once before judging.
+        if (( $(jq length <<<"${runs}") >= 100 )); then
+          if fresh="$(read_all 20)"; then runs="${fresh}"; else echo "warning: could not read every page of the check runs" >&2; fi
+        fi
         # last_active: the last time an open check was anything but `queued` (in progress, waiting for approval, requested); the stall
         # window runs only while every open check is queued.
-        runs="$(jq -c '.checkRuns' "${meta}")"; last_active=0; outcome=""; open='[]'
         while :; do
           open="$(open_of <<<"${runs}")"
           n="$(jq length <<<"${open}")"
           if (( n == 0 )); then outcome=complete; break; fi
-          jq -e 'all(.[]; .status == "queued")' <<<"${open}" >/dev/null || last_active="$(elapsed)"
-          if (( $(elapsed) - last_active >= stall )); then outcome=stalled; break; fi
+          all_queued=false
+          if jq -e 'all(.[]; .status == "queued")' <<<"${open}" >/dev/null; then all_queued=true; else last_active="$(elapsed)"; fi
+          if [[ "${all_queued}" == true ]] && (( $(elapsed) - last_active >= stall )); then outcome=stalled; break; fi
           if (( $(elapsed) + interval > limit )); then outcome=timeout; break; fi
           echo "$(elapsed)s: waiting for ${n} check(s): $(jq -r 'map("\(.name) (\(.status))") | join(", ")' <<<"${open}")"
           sleep "${interval}"; waited=$(( waited + interval ))
           # The read itself, retries included, stays inside the limit: none left, the last read stands.
           remaining=$(( limit - $(elapsed) ))
           if (( remaining < 1 )); then outcome=timeout; break; fi
-          [[ -n "${token}" ]] || token="$(github_app_installation_token "${owner}" "${repo}" 2>/dev/null)" || token=""
-          if fresh="$(curl --fail --silent --show-error --retry 2 --retry-connrefused --retry-max-time "${remaining}" \
-                --max-time "$(( remaining < 20 ? remaining : 20 ))" -H "Authorization: Bearer ${token}" \
-                -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
-                "https://api.github.com/repos/${owner}/${repo}/commits/${head}/check-runs?per_page=100" | jq -ce '[.check_runs[] | {name, status, conclusion}]')"; then
+          if fresh="$(read_all "${remaining}")"; then
             runs="${fresh}"
           else
             echo "warning: could not read the check runs; keeping the last read" >&2
