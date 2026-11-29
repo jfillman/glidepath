@@ -53,23 +53,59 @@ RENDERS = {
 }
 
 
+def render_text(extra):
+    return subprocess.run(["helm", "template", "t", CATALOG, "-f", VALUES, "--namespace", "platform-catalog", *extra],
+                          capture_output=True, text=True, check=True).stdout
+
+
+def split_docs(text):
+    """[(template path under templates/, document)] of helm's output: helm puts `# Source: <chart>/templates/<path>` above each document."""
+    out = []
+    for chunk in re.split(r"^---\s*$", text, flags=re.M):
+        m = re.search(r"^# Source: [^/]+/templates/(\S+)\s*$", chunk, re.M)
+        doc = yaml.safe_load(chunk)
+        if doc:
+            out.append((m.group(1) if m else None, doc))
+    return out
+
+
 def render(extra):
-    out = subprocess.run(["helm", "template", "t", CATALOG, "-f", VALUES, "--namespace", "platform-catalog", *extra],
-                         capture_output=True, text=True, check=True).stdout
-    return [d for d in yaml.safe_load_all(out) if d]
+    return [d for _, d in split_docs(render_text(extra))]
 
 
 def declared_tasks(templates_dir):
-    """{Task name: file} for every `kind: Task` document under a templates directory (names are literal in this chart)."""
-    declared = {}
+    """[(Task name, template path under templates_dir)] for every `kind: Task` document in the templates, whatever order the mapping's
+    keys come in. A Task document whose name this scan cannot read (a templated name, no metadata.name) raises: a Task the guard
+    cannot identify must fail the test, not drop out of it."""
+    declared = []
     for dirpath, _, files in os.walk(templates_dir):
-        for f in files:
+        for f in sorted(files):
             path = os.path.join(dirpath, f)
+            rel = os.path.relpath(path, templates_dir)
             with open(path) as fh:
                 text = fh.read()
-            for m in re.finditer(r"^kind: Task\s*\n(?:(?!^---).*\n)*?^  name: (\S+)", text, re.M):
-                declared[m.group(1)] = os.path.relpath(path, templates_dir)
+            for chunk in re.split(r"^---\s*$", text, flags=re.M):
+                if not re.search(r"^kind:\s*Task\s*$", chunk, re.M):
+                    continue
+                m = re.search(r"^metadata:\s*\n(?:[ \t]+.*\n|[ \t]*\n)*?^  name:[ \t]*(\S+)[ \t]*$", chunk, re.M)
+                if not m or "{{" in m.group(1):
+                    raise AssertionError(f"{rel}: a `kind: Task` document whose metadata.name this scan cannot read literally "
+                                         f"({m.group(1) if m else 'no metadata.name'}): the size guard cannot tell which Task it is")
+                declared.append((m.group(1), rel))
     return declared
+
+
+def rendered_task_sources():
+    """{(Task name, template path)} over every render in RENDERS."""
+    out = set()
+    for extra in RENDERS.values():
+        out |= {(d["metadata"]["name"], src) for src, d in split_docs(render_text(extra)) if d.get("kind") == "Task"}
+    return out
+
+
+def unmeasured(declared, rendered_sources):
+    """The declarations no render produced: (name, template) pairs, so a template that reuses a measured Task's name still counts."""
+    return sorted(set(declared) - set(rendered_sources))
 
 
 def ref_name(ref):
@@ -141,32 +177,47 @@ class TaskScriptSize(unittest.TestCase):
                                    f"argument at):\n{report({n: sizes[n] for n in over}, n=len(over))}")
 
     def test_every_task_template_is_measured(self):
-        # AW-4: a Task template whose Task none of RENDERS produces (behind a flag nobody turns on, or a name the guard cannot see)
-        # would escape the size guard. Every `kind: Task` in templates/ must show up in the union of the renders.
+        # AW-4: a Task template none of RENDERS produces (behind a flag nobody turns on) would escape the size guard. Every
+        # `kind: Task` in templates/ must be rendered, matched by the template it came from and not only by Task name: a
+        # replacement template that reuses a measured Task's name is still unmeasured.
         declared = declared_tasks(os.path.join(CATALOG, "templates"))
         self.assertGreater(len(declared), 10, "found too few Task templates: the scan is looking at nothing")
-        measured = set()
-        for extra in RENDERS.values():
-            measured |= set(estimates(render(extra)))
-        missing = {n: f for n, f in declared.items() if n not in measured}
+        missing = unmeasured(declared, rendered_task_sources())
         self.assertFalse(missing, f"Task templates no render in RENDERS produces, so the size guard never measures them "
                                   f"(add a render that turns them on): {missing}")
 
-    def test_a_new_task_template_outside_the_renders_fails(self):
-        # Negative (AW-4): a copy of the templates plus one new Task template, no render of which produces it, must be reported.
-        import shutil
+    def _scan(self, files):
+        """declared_tasks over a throwaway templates directory holding {relative path: text}."""
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            shutil.copytree(os.path.join(CATALOG, "templates"), os.path.join(tmp, "templates"))
-            with open(os.path.join(tmp, "templates", "tasks", "brand-new-task.yaml"), "w") as f:
-                f.write("{{- if .Values.nobodySetsThis }}\napiVersion: tekton.dev/v1\nkind: Task\nmetadata:\n  name: brand-new-task\nspec:\n  steps: []\n{{- end }}\n")
-            declared = declared_tasks(os.path.join(tmp, "templates"))
-        self.assertIn("brand-new-task", declared)
-        measured = set()
-        for extra in RENDERS.values():
-            measured |= set(estimates(render(extra)))
-        self.assertNotIn("brand-new-task", measured)
-        self.assertIn("brand-new-task", {n for n in declared if n not in measured})
+            for rel, text in files.items():
+                os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+                with open(os.path.join(tmp, rel), "w") as f:
+                    f.write(text)
+            return declared_tasks(tmp)
+
+    def test_a_new_task_template_outside_the_renders_fails(self):
+        # Negative (AW-4): a new Task template behind a flag no render sets, next to the real templates, is reported.
+        new = "{{- if .Values.nobodySetsThis }}\napiVersion: tekton.dev/v1\nkind: Task\nmetadata:\n  name: brand-new-task\nspec:\n  steps: []\n{{- end }}\n"
+        declared = declared_tasks(os.path.join(CATALOG, "templates")) + self._scan({"tasks/brand-new-task.yaml": new})
+        self.assertIn(("brand-new-task", "tasks/brand-new-task.yaml"), unmeasured(declared, rendered_task_sources()))
+
+    def test_discovery_does_not_depend_on_key_order(self):
+        # metadata before kind is as valid as kind before metadata (CodeRabbit, glidepath#311)
+        text = "apiVersion: tekton.dev/v1\nmetadata:\n  labels: {a: b}\n  name: reordered\nkind: Task\nspec:\n  steps: []\n"
+        self.assertEqual(self._scan({"tasks/r.yaml": text}), [("reordered", "tasks/r.yaml")])
+
+    def test_two_templates_with_one_task_name_are_both_counted(self):
+        # A replacement template (flag off) declaring a name a rendered template also has must not be satisfied by that rendered one.
+        doc = "kind: Task\nmetadata:\n  name: clearance-gate\n"
+        declared = self._scan({"tasks/a.yaml": doc, "tasks/b.yaml": doc})
+        self.assertEqual(sorted(declared), [("clearance-gate", "tasks/a.yaml"), ("clearance-gate", "tasks/b.yaml")])
+        self.assertEqual(unmeasured(declared, {("clearance-gate", "tasks/a.yaml")}), [("clearance-gate", "tasks/b.yaml")])
+
+    def test_a_task_the_scan_cannot_name_fails_loudly(self):
+        for text in ("kind: Task\nmetadata:\n  name: {{ .Values.n }}\n", "kind: Task\nspec: {}\n"):
+            with self.assertRaises(AssertionError):
+                self._scan({"tasks/x.yaml": text})
 
     def test_stepaction_scripts_are_counted(self):
         # The CG-3 regression: a step with a `ref` has no script of its own, and a guard that reads only `script:` misses it.
