@@ -81,7 +81,10 @@ case "$method $url" in
     else echo '{}' > "${out:-/dev/stdout}"; [[ -z "$fmt" ]] || printf '404'; fi
     exit 0 ;;
   "POST http://el-cdevents-broker"*) printf '%s\n' "$data" >> "$FX/events"; exit 0 ;;
-  "GET "*/pulls/53/files*) [[ ! -f "$FX/files-fail" ]] || exit 22; cat "$FX/files.json" ;;
+  "GET "*/pulls/53/files*) [[ ! -f "$FX/files-fail" ]] || exit 22
+    page="${url##*page=}"; [[ "$url" == *page=* ]] || page=1
+    [[ "$page" != 2 || ! -f "$FX/files-fail-p2" ]] || exit 22
+    jq -c --argjson p "$page" '.[(($p - 1) * 100):($p * 100)]' "$FX/files.json" ;;
   "GET "*/pulls/53) cat "$FX/pr.json" ;;
   "POST "*/check-runs) printf '%s\n' "$data" >> "$FX/check-posts"; [[ ! -f "$FX/post-fail" ]] || exit 22; echo '{"id":99}' ;;
   "GET "*/check-runs*)
@@ -365,8 +368,8 @@ expect "ip-release-red: no n/a" "$(na_posts)" 0
 # a release PR with no answer from glidepath-api (release-* branch, the old rule) is still a release PR.
 scenario ip-release-unanswered; touch "$FX/cls-down"; run
 expect "ip-release-unanswered: event, no n/a" "$(events)/$(na_posts)" 1/0
-# a PR that is not a release (branch not release-*, no answer from glidepath-api): one completed neutral n/a check, the real name.
-scenario ip-na-branch; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; run
+# a PR that is not a release (glidepath-api confirms a no-op change on a branch that is not release-*): one completed neutral n/a check, the real name.
+scenario ip-na-branch; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified no-op '[]'; claims 'api|no-op|n/a'; run
 expect "ip-na-branch: no event" "$(events)" 0
 expect "ip-na-branch: one check posted" "$(na_posts)" 1
 expect "ip-na-branch: name is <applicationName> / image-promotion-" "$(jq -r .name "$FX/check-posts")" "Glidepath / image-promotion-"
@@ -384,15 +387,37 @@ expect "ip-kind-image: event, no n/a" "$(events)/$(na_posts)" 1/0
 scenario ip-na-no-file; echo '[{"filename":"hangar-prod/prod/values.yaml"}]' > "$FX/files.json"; run
 expect "ip-na-no-file: one n/a check, no event" "$(na_posts)/$(events)" 1/0
 # a failed gate on a non-release PR still gets it (the PR is blocked by the red gate, not by a missing check).
-scenario ip-na-red; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; echo failure > "$FX/gate/verdict"; run
+scenario ip-na-red; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified no-op '[]'; claims 'api|no-op|n/a'; echo failure > "$FX/gate/verdict"; run
 expect "ip-na-red: one n/a check" "$(na_posts)" 1
 # once: when image-promotion is already reported on the commit (another gate got there first), nothing more is posted.
-scenario ip-na-once; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"
+scenario ip-na-once; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified no-op '[]'; claims 'api|no-op|n/a'
 jq '.check_runs += [{name: "Glidepath / image-promotion-", status: "completed", conclusion: "neutral", started_at: "2026-10-28T10:05:00Z", output: {title: "n/a: not a release PR"}}]' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; run
 expect "ip-na-once: nothing posted again" "$(na_posts)" 0
 # the check cannot be posted, or the listing cannot be read: a warning, the gate's own exit stays 0.
-scenario ip-na-post-fails; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; touch "$FX/post-fail"; run
+scenario ip-na-post-fails; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified no-op '[]'; claims 'api|no-op|n/a'; touch "$FX/post-fail"; run
 expect "ip-na-post-fails: exit 0, says so" "$(cat "$FX/rc")/$(grep -c 'could not post the image-promotion n/a' "$FX/out")" 0/1
+# review findings (glidepath#318): n/a only on a CONFIRMED non-release result.
+# classification unavailable (unreachable, and 404) on a branch that is not release-*: the branch rule stops the promotion, but proves nothing: no n/a.
+scenario ip-cls-down; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; touch "$FX/cls-down"; run
+expect "ip-cls-down: no n/a, no event" "$(na_posts)/$(events)" 0/0
+scenario ip-cls-404; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; run
+expect "ip-cls-404: no n/a, no event" "$(na_posts)/$(events)" 0/0
+# an n/a left on the commit is not "already promoted": the next run, classified an image release, still promotes (and attempt ids ignore it).
+scenario ip-na-then-release; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified image-release '["values"]'; claims 'api|image-release|run'
+jq '.check_runs += [{name: "Pipelines as Code CI / image-promotion-", status: "completed", conclusion: "neutral", started_at: "2026-10-28T10:05:00Z", output: {title: "n/a: not a release PR"}}]' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; run
+expect "ip-na-then-release: promotes (one event, not already promoted)" "$(events)/$(grep -c 'already promoted' "$FX/out")" 1/0
+expect "ip-na-then-release: same attempt id as with no n/a" "$(jq -r .context.id "$FX/events")" "$id_first"
+# a real success is still "already promoted".
+scenario ip-real-promoted; jq '.check_runs += [{name: "Pipelines as Code CI / image-promotion-", status: "completed", conclusion: "success", started_at: "2026-10-28T10:05:00Z", output: {title: "Promoted"}}]' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; run
+expect "ip-real-promoted: no event" "$(events)" 0
+# the PR's files: release.yaml on page 2 is found (no n/a, asks); a failing page 2, or a list at the cap, posts nothing.
+files_pages() { jq -nc --arg last "$1" '[range(100) | {filename: ("docs/f" + tostring + ".md")}] + [{filename: $last}]' > "$FX/files.json"; }
+scenario ip-files-p2; files_pages 'hangar-prod/prod/release.yaml'; run
+expect "ip-files-p2: release.yaml on page 2: event, no n/a" "$(events)/$(na_posts)" 1/0
+scenario ip-files-p2-none; files_pages 'docs/last.md'; run
+expect "ip-files-p2-none: complete list, no release file: n/a" "$(na_posts)/$(events)" 1/0
+scenario ip-files-p2-fails; files_pages 'hangar-prod/prod/release.yaml'; touch "$FX/files-fail-p2"; run
+expect "ip-files-p2-fails: no n/a, no event, exit 0" "$(na_posts)/$(events)/$(cat "$FX/rc")" 0/0/0
 # the neutral n/a is satisfied wherever the catalog reads image-promotion (glidepath-catalog.neutralOkJq): success, only for n/a.
 ok_jq="$(grep -F '(if .conclusion == "neutral" and' charts/glidepath-catalog/templates/_helpers.tpl | head -1)"
 [[ -n "${ok_jq}" ]] || { echo "FAIL neutralOkJq not found in the rendered detect-bypass-merge"; fail=1; }

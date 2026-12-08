@@ -604,9 +604,9 @@ spec:
         # answer, the old rule stands (fail closed): only a release-* branch can be a release PR.
         na_lookup "${app}" "${pr_number}" "${head_sha}"
         [[ "${NA_SOURCE}" == api ]] || echo "change kind: ${NA_NOTE}: judged as an image release, and only a release-* branch promotes (fail closed)"
-        skip=""
+        skip=""; skip_confirmed=""
         if [[ "${NA_SOURCE}" == api ]]; then
-          [[ "${NA_KIND}" == image-release || "${NA_KIND}" == rollback ]] || skip="#${pr_number} is a ${NA_RAW_KIND} change (judged ${NA_KIND}): it promotes nothing, so there is nothing to wait for or ask"
+          [[ "${NA_KIND}" == image-release || "${NA_KIND}" == rollback ]] || { skip="#${pr_number} is a ${NA_RAW_KIND} change (judged ${NA_KIND}): it promotes nothing, so there is nothing to wait for or ask"; skip_confirmed=yes; }
         else
           [[ "$(jq -r .head.ref <<<"${pr}")" == release-* ]] || skip="#${pr_number} is not a release PR"
         fi
@@ -712,14 +712,30 @@ spec:
             && echo "image-promotion n/a posted on ${head_sha:0:7}" \
             || echo "warn: could not post the image-promotion n/a check on ${head_sha:0:7} (\`/retest ${GATE_NAME}-\` asks again)" >&2
         }
-        [[ -z "${skip}" ]] || { echo "${skip}"; na_image_promotion "${skip}"; exit 0; }
+        # n/a only on a CONFIRMED non-release result (glidepath-api answered with a non-release kind). The release-* branch rule
+        # may decide whether to ask for a promotion, but with no answer from glidepath-api it never proves that none is needed: a
+        # hand-edit-branch image release would then pass unpromoted. No answer: nothing is posted, the check stays unsatisfied.
+        [[ -z "${skip}" ]] || { echo "${skip}"; [[ -z "${skip_confirmed}" ]] || na_image_promotion "${skip}"; exit 0; }
         # Only a Flight environment's release file is promoted (a cloud pin PR keeps its own copy at deploy).
         # The file list is fetched on its own. This step runs without -e and never fails the gate, so a failed read is handled here: no
         # promotion is asked and the log says the read failed (it must not read as "no release file"); `/retest <gate>-` asks again.
-        pr_files="$(gh_ "https://api.github.com/repos/${owner}/${repo}/pulls/${pr_number}/files?per_page=100")" \
-          || { echo "warn: could not read #${pr_number}'s files from GitHub: no promotion asked (\`/retest ${GATE_NAME}-\` asks again)" >&2; exit 0; }
-        jq -e '[.[].filename | select(test("^[^/]+/[^/]+/release\\.yaml$"))] | length > 0' >/dev/null <<<"${pr_files}" \
-          || { echo "#${pr_number} changes no <cluster>/<env>/release.yaml: nothing to promote"; na_image_promotion "#${pr_number} changes no <cluster>/<env>/release.yaml, so it is not a release PR"; exit 0; }
+        # Every page of the file list is read (100 per page, up to 30 pages = GitHub's 3000-file cap): "no release file" is
+        # concluded only from a complete list. A page that fails, or a list that may be cut short, is not "no release file".
+        pr_files="[]"; files_complete=""
+        for page in $(seq 1 30); do
+          chunk="$(gh_ "https://api.github.com/repos/${owner}/${repo}/pulls/${pr_number}/files?per_page=100&page=${page}")" \
+            || { echo "warn: could not read #${pr_number}'s files from GitHub: no promotion asked (\`/retest ${GATE_NAME}-\` asks again)" >&2; exit 0; }
+          pr_files="$(jq -c --argjson more "${chunk}" '. + $more' <<<"${pr_files}")" \
+            || { echo "warn: could not parse #${pr_number}'s files page ${page}: no promotion asked" >&2; exit 0; }
+          [[ "$(jq -r 'length' <<<"${chunk}")" -ge 100 ]] || { files_complete=yes; break; }
+        done
+        if jq -e '[.[].filename | select(test("^[^/]+/[^/]+/release\\.yaml$"))] | length > 0' >/dev/null <<<"${pr_files}"; then :
+        elif [[ -n "${files_complete}" ]]; then
+          echo "#${pr_number} changes no <cluster>/<env>/release.yaml: nothing to promote"
+          na_image_promotion "#${pr_number} changes no <cluster>/<env>/release.yaml, so it is not a release PR"; exit 0
+        else
+          echo "warn: #${pr_number}'s file list may be incomplete (3000 files): no promotion asked, no n/a posted" >&2; exit 0
+        fi
         # A gate advisory for this app (releaseGuardrailOverridesByApp) keeps its red check, but finishing last it must
         # still ask, or a release whose advisory gate happened to finish after the required ones would never promote.
         advisory="$(advisory_gates_for_app "${app}")"
@@ -758,7 +774,11 @@ spec:
           [[ "${c}" == success || "${c}" == n/a ]] || waiting="${waiting}${waiting:+, }${gate} (${c})"
         done
         [[ -z "${waiting}" ]] || { echo "not every required gate is green on ${head_sha:0:7} yet: ${waiting}"; exit 0; }
-        case "$(newest image-promotion)" in
+        # An image-promotion n/a (this fan-in's own neutral, for a PR that is not a release) is never a promotion: newest() reads it as
+        # success for the other readers, so this one leaves it out.
+        newest_real() { jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g "$1" \
+          '[.check_runs[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | select((.output.title // "") | startswith("n/a") | not) | {{ include "glidepath-catalog.neutralOkJq" . }}] | sort_by(.started_at) | last | if . == null then "missing" elif .status != "completed" then .status else .conclusion end' <<<"${checks}"; }
+        case "$(newest_real image-promotion)" in
           success) echo "already promoted on ${head_sha:0:7}"; exit 0 ;;
           queued|in_progress) echo "a promotion is already running on ${head_sha:0:7}"; exit 0 ;;
         esac
@@ -779,7 +799,7 @@ spec:
           all_runs="$(jq -c --argjson more "$(jq -c '.check_runs' <<<"${chunk}")" '. + $more' <<<"${all_runs}")"
           [[ "$(jq -r '.check_runs | length' <<<"${chunk}")" -ge 100 ]] || break
         done
-        attempts="$(jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g image-promotion '[.[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | {{ include "glidepath-catalog.neutralOkJq" . }}] | length' <<<"${all_runs}")"
+        attempts="$(jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g image-promotion '[.[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | select((.output.title // "") | startswith("n/a") | not) | {{ include "glidepath-catalog.neutralOkJq" . }}] | length' <<<"${all_runs}")"
         prior=""
         for _ in $(seq 1 10); do
           id="$(printf '%s' "${owner}/${repo}#${pr_number}@${head_sha}#${attempts}" | sha256sum | cut -c1-20)"
