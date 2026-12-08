@@ -15,7 +15,7 @@ cd "$(dirname "$0")/../../.."
 fail=0
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-SHA=1111111111111111111111111111111111111111
+export SHA=1111111111111111111111111111111111111111
 URL=https://github.com/jfillman/gitops-gate-api/pull/53
 
 render_step() { # <out> [extra helm args...]
@@ -82,22 +82,31 @@ case "$method $url" in
     exit 0 ;;
   "POST http://el-cdevents-broker"*) printf '%s\n' "$data" >> "$FX/events"; exit 0 ;;
   "GET "*/compare/*)
-    # the merge base of the PR's base and head (the base tree is basetree)
+    # the merge base of the PR's base (main) and the head under test: any other pair is a request the scenario did not expect
     [[ ! -f "$FX/compare-fail" ]] || exit 22
+    [[ "${url##*/compare/}" == "main...${SHA}" ]] || { echo "unexpected compare $url" >> "$FX/unexpected"; exit 22; }
     echo '{"merge_base_commit":{"sha":"basecommit","commit":{"tree":{"sha":"basetree"}}}}' ;;
-  "GET "*/git/commits/*) echo '{"tree":{"sha":"tree-of-'"${url##*/}"'"}}' ;;
+  "GET "*/git/commits/*)
+    # only the head under test (A) has a commit the scenario knows; B (the moved head) is known only to the PR route
+    [[ "${url##*/}" == "$SHA" ]] || { echo "unexpected commit $url" >> "$FX/unexpected"; exit 22; }
+    echo '{"tree":{"sha":"tree-of-'"${url##*/}"'"}}' ;;
   "GET "*/git/trees/*)
-    # trees are built from the fixtures: the head's tree holds every path in files.json as a new blob (or the blob in head-blobs.json);
-    # the base tree holds base-blobs.json (default: nothing). tree-truncated, tree-fail and tree-fail-base switch a read off.
+    # A's tree holds every path in files.json as a new blob; B's tree (files-b.json) is served only if a scenario defines it; the
+    # base tree holds base-blobs.json (default: nothing). tree-truncated, tree-fail and tree-fail-base switch a read off.
     t="${url##*/trees/}"; t="${t%%\?*}"
     case "$t" in
       basetree) [[ ! -f "$FX/tree-fail-base" ]] || exit 22
         jq -c '{truncated: false, tree: [to_entries[] | {path: .key, type: "blob", sha: .value}]}' "$FX/base-blobs.json" 2>/dev/null || echo '{"truncated":false,"tree":[]}' ;;
-      tree-of-*) [[ ! -f "$FX/tree-fail" ]] || exit 22
+      "tree-of-$SHA") [[ ! -f "$FX/tree-fail" ]] || exit 22
         jq -c --arg tr "$([[ -f "$FX/tree-truncated" ]] && echo true || echo false)" '{truncated: ($tr == "true"), tree: [.[] | {path: .filename, type: "blob", sha: "new"}]}' "$FX/files.json" ;;
-      *) exit 22 ;;
+      tree-of-*) echo "unexpected tree $url" >> "$FX/unexpected"
+        [[ -f "$FX/files-b.json" ]] || exit 22
+        jq -c '{truncated: false, tree: [.[] | {path: .filename, type: "blob", sha: "new"}]}' "$FX/files-b.json" ;;
+      *) echo "unexpected tree $url" >> "$FX/unexpected"; exit 22 ;;
     esac ;;
-  "GET "*/pulls/53) cat "$FX/pr.json" ;;
+  "GET "*/pulls/53)
+    # pr-b.json: the PR's head has moved (A -> B): every read after the first one sees B
+    if [[ -f "$FX/pr-b.json" && -f "$FX/pr-read" ]]; then cat "$FX/pr-b.json"; else touch "$FX/pr-read"; cat "$FX/pr.json"; fi ;;
   "POST "*/check-runs) printf '%s\n' "$data" >> "$FX/check-posts"; [[ ! -f "$FX/post-fail" ]] || exit 22; echo '{"id":99}' ;;
   "GET "*/check-runs*)
     # a check that lands later: the first read is checks.json, every read after it later.json
@@ -430,11 +439,13 @@ scenario ip-files-p2-none; files_pages 'docs/last.md'; run
 expect "ip-files-p2-none: complete list, no release file: n/a" "$(na_posts)/$(events)" 1/0
 scenario ip-files-p2-fails; files_pages 'hangar-prod/prod/release.yaml'; touch "$FX/tree-fail-base"; run
 expect "ip-files-p2-fails: no n/a, no event, exit 0" "$(na_posts)/$(events)/$(cat "$FX/rc")" 0/0/0
-# the evidence is the commit's own trees: A -> B -> A while the PR is read cannot change it (B, without a release file, is never read).
-scenario ip-head-aba; echo '[{"filename":"hangar-prod/prod/release.yaml"}]' > "$FX/files.json"
-# B's tree (no release file) exists but is never asked for: the commit's trees are keyed by A's SHA.
+# the evidence is the commit's own trees: the PR moves A -> B (B has no release file) while it is read; the fan-in must read A's tree
+# (the fake serves only A's commit and refuses anything else), find A's release change, and post no n/a.
+scenario ip-head-aba; echo '[{"filename":"hangar-prod/prod/release.yaml"}]' > "$FX/files.json"; echo '[{"filename":"docs/b.md"}]' > "$FX/files-b.json"
 jq '.head.sha = "3333333333333333333333333333333333333333"' "$FX/pr.json" > "$FX/pr-b.json"; run
-expect "ip-head-aba: release file at A: event, no n/a" "$(events)/$(na_posts)" 1/0
+expect "ip-head-aba: release change at A: event, no n/a" "$(events)/$(na_posts)" 1/0
+expect "ip-head-aba: no request for a commit, tree or compare the scenario did not expect" "$([[ -f "$FX/unexpected" ]] && cat "$FX/unexpected" || echo none)" none
+expect "ip-head-aba: the event is for A" "$(jq -r .subject.content.headSha "$FX/events")" "$SHA"
 # a release.yaml whose blob differs from the merge base's is a change; the same blob is not; a removed one is.
 scenario ip-blob-changed; echo '[{"filename":"hangar-prod/prod/release.yaml"}]' > "$FX/files.json"; echo '{"hangar-prod/prod/release.yaml":"old"}' > "$FX/base-blobs.json"; run
 expect "ip-blob-changed: different blob: event, no n/a" "$(events)/$(na_posts)" 1/0
