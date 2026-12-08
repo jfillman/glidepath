@@ -5,7 +5,11 @@
 Nothing is blocked without it. (Until 2026-10-09 an `image-promotion` check also waited on its sibling gates; it was
 retired as a stub, ADR-0025, and the audited export below predates that and still lists it. With catalog
 `promotion.enabled` a real `image-promotion` check is back, ADR-0029, and `hack/apply-guardrail-ruleset.sh` requires
-it whenever the values it is given (`-f`) turn promotion on, as the chart's effective registry does.)
+it whenever the values it is given (`-f`) turn promotion on, as the chart's effective registry does. It has no `.tekton`
+file: only the promotion fan-in starts it, on a release PR once every required gate is green. On a PR that is not a
+release PR (onboarding resync, Release Record, docs, a hand edit that changes no image) the fan-in, run by whichever gate
+finishes, posts `<applicationName> / image-promotion-` once as a completed `neutral` check titled `n/a: not a release PR`,
+which the ruleset counts as passed, so the check never blocks such a PR. A release PR never gets the n/a.)
 
 Reference: [`reference/glidepath-guardrail-checks.ruleset.json`](reference/glidepath-guardrail-checks.ruleset.json), an export of
 the ruleset from `gitops-flight-api` (audited 2026-09-27, so its checks carry PaC's default application name,

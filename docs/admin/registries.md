@@ -27,7 +27,9 @@ promoter writes. A release file pins the image by digest and records where it wa
 - **Promotion starts itself** (phase 3): the moment the last required gate turns green on the release PR's head
   commit, with no polling pod, exactly once per commit and attempt. The PR gets the `image-promotion-` check and a
   comment like every other gate's, and with promotion on `image-promotion` is a required gate: a merge before it is
-  green is reported as a bypass.
+  green is reported as a bypass. A PR that is not a release PR gets the check once, `neutral` and titled
+  `n/a: not a release PR`, posted by the fan-in (a required check nothing else reports would block it forever);
+  [github-ruleset.md](github-ruleset.md).
 
 ## Configuration (catalog values, admin-owned)
 

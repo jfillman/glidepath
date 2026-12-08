@@ -15,7 +15,7 @@ cd "$(dirname "$0")/../../.."
 fail=0
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-SHA=1111111111111111111111111111111111111111
+export SHA=1111111111111111111111111111111111111111
 URL=https://github.com/jfillman/gitops-gate-api/pull/53
 
 render_step() { # <out> [extra helm args...]
@@ -81,8 +81,33 @@ case "$method $url" in
     else echo '{}' > "${out:-/dev/stdout}"; [[ -z "$fmt" ]] || printf '404'; fi
     exit 0 ;;
   "POST http://el-cdevents-broker"*) printf '%s\n' "$data" >> "$FX/events"; exit 0 ;;
-  "GET "*/pulls/53/files*) [[ ! -f "$FX/files-fail" ]] || exit 22; cat "$FX/files.json" ;;
-  "GET "*/pulls/53) cat "$FX/pr.json" ;;
+  "GET "*/compare/*)
+    # the merge base of the PR's base (main) and the head under test: any other pair is a request the scenario did not expect
+    [[ ! -f "$FX/compare-fail" ]] || exit 22
+    [[ "${url##*/compare/}" == "main...${SHA}" ]] || { echo "unexpected compare $url" >> "$FX/unexpected"; exit 22; }
+    echo '{"merge_base_commit":{"sha":"basecommit","commit":{"tree":{"sha":"basetree"}}}}' ;;
+  "GET "*/git/commits/*)
+    # only the head under test (A) has a commit the scenario knows; B (the moved head) is known only to the PR route
+    [[ "${url##*/}" == "$SHA" ]] || { echo "unexpected commit $url" >> "$FX/unexpected"; exit 22; }
+    echo '{"tree":{"sha":"tree-of-'"${url##*/}"'"}}' ;;
+  "GET "*/git/trees/*)
+    # A's tree holds every path in files.json as a new blob; B's tree (files-b.json) is served only if a scenario defines it; the
+    # base tree holds base-blobs.json (default: nothing). tree-truncated, tree-fail and tree-fail-base switch a read off.
+    t="${url##*/trees/}"; t="${t%%\?*}"
+    case "$t" in
+      basetree) [[ ! -f "$FX/tree-fail-base" ]] || exit 22
+        jq -c '{truncated: false, tree: [to_entries[] | {path: .key, type: "blob", sha: .value}]}' "$FX/base-blobs.json" 2>/dev/null || echo '{"truncated":false,"tree":[]}' ;;
+      "tree-of-$SHA") [[ ! -f "$FX/tree-fail" ]] || exit 22
+        jq -c --arg tr "$([[ -f "$FX/tree-truncated" ]] && echo true || echo false)" '{truncated: ($tr == "true"), tree: [.[] | {path: .filename, type: "blob", sha: "new"}]}' "$FX/files.json" ;;
+      tree-of-*) echo "unexpected tree $url" >> "$FX/unexpected"
+        [[ -f "$FX/files-b.json" ]] || exit 22
+        jq -c '{truncated: false, tree: [.[] | {path: .filename, type: "blob", sha: "new"}]}' "$FX/files-b.json" ;;
+      *) echo "unexpected tree $url" >> "$FX/unexpected"; exit 22 ;;
+    esac ;;
+  "GET "*/pulls/53)
+    # pr-b.json: the PR's head has moved (A -> B): every read after the first one sees B
+    if [[ -f "$FX/pr-b.json" && -f "$FX/pr-read" ]]; then cat "$FX/pr-b.json"; else touch "$FX/pr-read"; cat "$FX/pr.json"; fi ;;
+  "POST "*/check-runs) printf '%s\n' "$data" >> "$FX/check-posts"; [[ ! -f "$FX/post-fail" ]] || exit 22; echo '{"id":99}' ;;
   "GET "*/check-runs*)
     # a check that lands later: the first read is checks.json, every read after it later.json
     src="$FX/checks.json"
@@ -125,7 +150,7 @@ scenario() { # <name> [gate]: a promotable release PR whose required gates are g
   FX="$work/fx-$1"; mkdir -p "$FX/gate"; export FX
   GATE="${2:-sbom}"
   echo success > "$FX/gate/verdict"; echo 53 > "$FX/gate/pr"
-  jq -n --arg sha "$SHA" --arg u "$URL" '{state: "open", merged: false, html_url: $u, head: {sha: $sha, ref: "release-prod-f54c3652"}}' > "$FX/pr.json"
+  jq -n --arg sha "$SHA" --arg u "$URL" '{state: "open", merged: false, html_url: $u, base: {ref: "main"}, head: {sha: $sha, ref: "release-prod-f54c3652"}}' > "$FX/pr.json"
   echo '[{"filename":"hangar-prod/prod/release.yaml"}]' > "$FX/files.json"
   jq -n --arg g "$GATE" '{check_runs: [ "sast","image-scan","provenance","sbom","values","itsm","policy-validation","agent-gates","qa"
           | {name: ("Pipelines as Code CI / " + . + "-"), status: (if . == $g then "in_progress" else "completed" end),
@@ -158,7 +183,7 @@ id_first="$(jq -r .context.id "$FX/events")"
 
 # the PR's file list cannot be read (API failure): never "nothing to promote" (that says the PR has no release file), no event, and a
 # visible warning with the way to ask again. The step does not fail the gate (its contract), so it is not an exit 1.
-scenario files-api-down; touch "$FX/files-fail"; run
+scenario files-api-down; touch "$FX/tree-fail"; run
 expect "files-api-down: exit 0 (never fails the gate)" "$(cat "$FX/rc")" 0
 expect "files-api-down: no event" "$(events)" 0
 expect "files-api-down: not reported as nothing to promote" "$(grep -c 'nothing to promote' "$FX/out")" 0
@@ -348,6 +373,102 @@ expect "kind-rollback: one event" "$(events)" 1
 scenario kind-unanswered; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; touch "$FX/cls-down"; run
 expect "kind-unanswered: a non-release branch promotes nothing" "$(events)" 0
 expect "kind-unanswered: says it judged an image release (fail closed)" "$(grep -c 'judged as an image release' "$FX/out")" 1
+
+# ---- image-promotion n/a: a required check that only the promotion fan-in ever starts, so a PR that is not a release PR would stay
+# BLOCKED on it. The fan-in posts it completed and neutral, titled n/a, once per commit; a release PR never gets it. "Not a release PR"
+# is decided by the fan-in's own two exits (the change kind / release-* rule, and no <cluster>/<env>/release.yaml in the files).
+na_posts() { [[ -f "$FX/check-posts" ]] && wc -l < "$FX/check-posts" | tr -d ' ' || echo 0; }
+# the release PR of the first scenario: asks for promotion and posts no n/a, whichever gate finishes last.
+scenario ip-release; run
+expect "ip-release: asks for promotion" "$(events)" 1
+expect "ip-release: no n/a posted" "$(na_posts)" 0
+scenario ip-release-waiting; jq '.check_runs |= map(if .name == "Pipelines as Code CI / values-" then .status = "in_progress" | .conclusion = null else . end)' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; run
+expect "ip-release-waiting: no event, no n/a (a gate still running)" "$(events)/$(na_posts)" 0/0
+scenario ip-release-red; echo failure > "$FX/gate/verdict"; run
+expect "ip-release-red: no n/a" "$(na_posts)" 0
+# a release PR with no answer from glidepath-api (release-* branch, the old rule) is still a release PR.
+scenario ip-release-unanswered; touch "$FX/cls-down"; run
+expect "ip-release-unanswered: event, no n/a" "$(events)/$(na_posts)" 1/0
+# a PR that is not a release (glidepath-api confirms a no-op change on a branch that is not release-*): one completed neutral n/a check, the real name.
+scenario ip-na-branch; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified no-op '[]'; claims 'api|no-op|n/a'; run
+expect "ip-na-branch: no event" "$(events)" 0
+expect "ip-na-branch: one check posted" "$(na_posts)" 1
+expect "ip-na-branch: name is <applicationName> / image-promotion-" "$(jq -r .name "$FX/check-posts")" "Glidepath / image-promotion-"
+expect "ip-na-branch: completed neutral on the head" "$(jq -r '[.status, .conclusion, .head_sha] | join(" ")' "$FX/check-posts")" "completed neutral $SHA"
+expect "ip-na-branch: titled n/a" "$(jq -r .output.title "$FX/check-posts")" "n/a: not a release PR"
+expect "ip-na-branch: summary starts n/a" "$(jq -r '.output.summary | startswith("n/a: ")' "$FX/check-posts")" true
+expect "ip-na-branch: exit 0" "$(cat "$FX/rc")" 0
+# the same by change kind: a docs/config change on a release-* branch, with glidepath-api answering.
+scenario ip-na-kind; classified config '["manifest"]'; claims 'api|config|n/a'; run
+expect "ip-na-kind: one n/a check, no event" "$(na_posts)/$(events)" 1/0
+# a hand image edit on a branch that is not release-* IS a release (the kind decides): no n/a.
+scenario ip-kind-image; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified image-release '["values"]'; claims 'api|image-release|run'; run
+expect "ip-kind-image: event, no n/a" "$(events)/$(na_posts)" 1/0
+# no release file in the PR: nothing to promote, so n/a too.
+scenario ip-na-no-file; echo '[{"filename":"hangar-prod/prod/values.yaml"}]' > "$FX/files.json"; run
+expect "ip-na-no-file: one n/a check, no event" "$(na_posts)/$(events)" 1/0
+# a failed gate on a non-release PR still gets it (the PR is blocked by the red gate, not by a missing check).
+scenario ip-na-red; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified no-op '[]'; claims 'api|no-op|n/a'; echo failure > "$FX/gate/verdict"; run
+expect "ip-na-red: one n/a check" "$(na_posts)" 1
+# once: when image-promotion is already reported on the commit (another gate got there first), nothing more is posted.
+scenario ip-na-once; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified no-op '[]'; claims 'api|no-op|n/a'
+jq '.check_runs += [{name: "Glidepath / image-promotion-", status: "completed", conclusion: "neutral", started_at: "2026-10-28T10:05:00Z", output: {title: "n/a: not a release PR"}}]' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; run
+expect "ip-na-once: nothing posted again" "$(na_posts)" 0
+# the check cannot be posted, or the listing cannot be read: a warning, the gate's own exit stays 0.
+scenario ip-na-post-fails; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified no-op '[]'; claims 'api|no-op|n/a'; touch "$FX/post-fail"; run
+expect "ip-na-post-fails: exit 0, says so" "$(cat "$FX/rc")/$(grep -c 'could not post the image-promotion n/a' "$FX/out")" 0/1
+# review findings (glidepath#318): n/a only on a CONFIRMED non-release result.
+# classification unavailable (unreachable, and 404) on a branch that is not release-*: the branch rule stops the promotion, but proves nothing: no n/a.
+scenario ip-cls-down; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; touch "$FX/cls-down"; run
+expect "ip-cls-down: no n/a, no event" "$(na_posts)/$(events)" 0/0
+scenario ip-cls-404; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; run
+expect "ip-cls-404: no n/a, no event" "$(na_posts)/$(events)" 0/0
+# an n/a left on the commit is not "already promoted": the next run, classified an image release, still promotes (and attempt ids ignore it).
+scenario ip-na-then-release; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified image-release '["values"]'; claims 'api|image-release|run'
+jq '.check_runs += [{name: "Pipelines as Code CI / image-promotion-", status: "completed", conclusion: "neutral", started_at: "2026-10-28T10:05:00Z", output: {title: "n/a: not a release PR"}}]' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; run
+expect "ip-na-then-release: promotes (one event, not already promoted)" "$(events)/$(grep -c 'already promoted' "$FX/out")" 1/0
+expect "ip-na-then-release: same attempt id as with no n/a" "$(jq -r .context.id "$FX/events")" "$id_first"
+# a real success is still "already promoted".
+scenario ip-real-promoted; jq '.check_runs += [{name: "Pipelines as Code CI / image-promotion-", status: "completed", conclusion: "success", started_at: "2026-10-28T10:05:00Z", output: {title: "Promoted"}}]' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; run
+expect "ip-real-promoted: no event" "$(events)" 0
+# the PR's files: release.yaml on page 2 is found (no n/a, asks); a failing page 2, or a list at the cap, posts nothing.
+files_pages() { jq -nc --arg last "$1" '[range(100) | {filename: ("docs/f" + tostring + ".md")}] + [{filename: $last}]' > "$FX/files.json"; }
+scenario ip-files-p2; files_pages 'hangar-prod/prod/release.yaml'; run
+expect "ip-files-p2: release.yaml on page 2: event, no n/a" "$(events)/$(na_posts)" 1/0
+scenario ip-files-p2-none; files_pages 'docs/last.md'; run
+expect "ip-files-p2-none: complete list, no release file: n/a" "$(na_posts)/$(events)" 1/0
+scenario ip-files-p2-fails; files_pages 'hangar-prod/prod/release.yaml'; touch "$FX/tree-fail-base"; run
+expect "ip-files-p2-fails: no n/a, no event, exit 0" "$(na_posts)/$(events)/$(cat "$FX/rc")" 0/0/0
+# the evidence is the commit's own trees: the PR moves A -> B (B has no release file) while it is read; the fan-in must read A's tree
+# (the fake serves only A's commit and refuses anything else), find A's release change, and post no n/a.
+scenario ip-head-aba; echo '[{"filename":"hangar-prod/prod/release.yaml"}]' > "$FX/files.json"; echo '[{"filename":"docs/b.md"}]' > "$FX/files-b.json"
+jq '.head.sha = "3333333333333333333333333333333333333333"' "$FX/pr.json" > "$FX/pr-b.json"; run
+expect "ip-head-aba: release change at A: event, no n/a" "$(events)/$(na_posts)" 1/0
+expect "ip-head-aba: no request for a commit, tree or compare the scenario did not expect" "$([[ -f "$FX/unexpected" ]] && cat "$FX/unexpected" || echo none)" none
+expect "ip-head-aba: the event is for A" "$(jq -r .subject.content.headSha "$FX/events")" "$SHA"
+# a release.yaml whose blob differs from the merge base's is a change; the same blob is not; a removed one is.
+scenario ip-blob-changed; echo '[{"filename":"hangar-prod/prod/release.yaml"}]' > "$FX/files.json"; echo '{"hangar-prod/prod/release.yaml":"old"}' > "$FX/base-blobs.json"; run
+expect "ip-blob-changed: different blob: event, no n/a" "$(events)/$(na_posts)" 1/0
+scenario ip-blob-same; echo '[{"filename":"hangar-prod/prod/release.yaml"}]' > "$FX/files.json"; echo '{"hangar-prod/prod/release.yaml":"new"}' > "$FX/base-blobs.json"; run
+expect "ip-blob-same: same blob: n/a, no event" "$(na_posts)/$(events)" 1/0
+scenario ip-blob-removed; echo '[{"filename":"docs/a.md"}]' > "$FX/files.json"; echo '{"hangar-prod/prod/release.yaml":"old"}' > "$FX/base-blobs.json"; run
+expect "ip-blob-removed: a removed release file is a change: no n/a" "$(na_posts)" 0
+scenario ip-tree-truncated; echo '[{"filename":"docs/a.md"}]' > "$FX/files.json"; touch "$FX/tree-truncated"; run
+expect "ip-tree-truncated: nothing posted, no event, exit 0" "$(na_posts)/$(events)/$(cat "$FX/rc")" 0/0/0
+scenario ip-compare-fails; echo '[{"filename":"docs/a.md"}]' > "$FX/files.json"; touch "$FX/compare-fail"; run
+expect "ip-compare-fails: nothing posted" "$(na_posts)/$(events)" 0/0
+scenario ip-no-release-change; echo '[{"filename":"docs/a.md"}]' > "$FX/files.json"; run
+expect "ip-no-release-change: n/a" "$(na_posts)/$(events)" 1/0
+# the neutral n/a is satisfied wherever the catalog reads image-promotion (glidepath-catalog.neutralOkJq): success, only for n/a.
+ok_jq="$(grep -F '(if .conclusion == "neutral" and' charts/glidepath-catalog/templates/_helpers.tpl | head -1)"
+[[ -n "${ok_jq}" ]] || { echo "FAIL neutralOkJq not found in the rendered detect-bypass-merge"; fail=1; }
+neutral_of() { # <gate> <title>: the conclusion neutralOkJq reads a neutral check as
+  jq -rn --arg g "$1" --arg t "$2" --argjson ext '{"agent-scope":"Clearance / agent-scope"}' \
+    "{conclusion: \"neutral\", output: {title: \$t}} | (${ok_jq}) | .conclusion"
+}
+expect "neutralOk: image-promotion n/a reads as success" "$(neutral_of image-promotion 'n/a: not a release PR')" success
+expect "neutralOk: another title stays neutral" "$(neutral_of image-promotion 'something else')" neutral
+expect "neutralOk: a Glidepath gate's neutral n/a stays neutral" "$(neutral_of sbom 'n/a: not a release PR')" neutral
 
 # releaseGuardrailOverridesByApp: image-scan is red (the trixie base CVEs) on every scenario below.
 scan_red() { jq '.check_runs |= map(if .name == "Pipelines as Code CI / image-scan-" then .conclusion = "failure" else . end)' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; }
