@@ -28,11 +28,11 @@ render_step() { # <out> [extra helm args...]
   [[ -s "$work/$out" ]] || { echo "FAIL: no promotion-ready step rendered ($out)"; exit 1; }
 }
 # Every scenario runs against the per-app render (backstage: image-scan advisory); the gate-api ones are untouched by it.
-render_step step.sh --set-json 'releaseGuardrailOverridesByApp={"backstage":{"image-scan":{"required":false}}}'
+render_step step.sh --set promotion.gateLedger.writer=direct --set-json 'releaseGuardrailOverridesByApp={"backstage":{"image-scan":{"required":false}}}'
 cp "$work/task.yaml" "$work/task-direct.yaml"
-render_step step-noapp.sh
+render_step step-noapp.sh --set promotion.gateLedger.writer=direct
 # C-7: Clearance's App reports the agent checks; nothing of Glidepath runs for them.
-render_step step-clearance.sh --set agentGates.clearanceUrl=http://clearance.example --set agentGates.clearanceChecks=true
+render_step step-clearance.sh --set promotion.gateLedger.writer=direct --set agentGates.clearanceUrl=http://clearance.example --set agentGates.clearanceChecks=true
 # W-8: glidepath-api writes the gate ledger (promotion.gateLedger.writer api).
 render_step step-api.sh --set promotion.gateLedger.writer=api
 cp "$work/task.yaml" "$work/task-api.yaml"

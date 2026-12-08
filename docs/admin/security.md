@@ -271,7 +271,7 @@ What each part does.
   | `open-release-pr` (Pipeline `release`) | `release-record-writer` | Trigger templates (flow `release` stage, promote, rollback); generated flow file for a release-rooted flow |
   | `mark-release-merged`, `itsm-implement` (`bypass-merge-check`) | `release-record-writer` | `pull-request-merged.yaml` |
   | `verify-change` or `verify-change-advisory` (`itsm-check`) | `release-record-writer` | `pull-request-itsm.yaml` (also the pin-PR gate files) |
-  | `itsm-close` (`release-outcome-notify`), `itsm-close-rolled-back` (`release-rollback-notify`) | `release-record-writer` | `release-outcome-trigger.yaml`, `release-rollback-trigger.yaml` (chart value `itsm.enabled`) |
+  | `itsm-close` (`release-outcome-notify`), `itsm-close-rolled-back` (`release-rollback-notify`) | `release-record-writer` | `release-outcome-trigger.yaml`, `release-rollback-trigger.yaml` (chart value `itsm.enabled`; the tasks are always in the Pipelines, Skipped without a provider) |
   | `join-release` (`clearance-gate-check`, a finally task) | `release-record-writer` | `pull-request-clearance-gate.yaml` |
   | `fetch`, `register` or `register-advisory`, `render-check` (`clearance-gate-check`) | `clearance-gate` | `pull-request-clearance-gate.yaml` |
   | `agent-gates` (`agent-gates-check`), `review` (`agent-definitions-check`), `release` (`agent-release`) | `clearance-gate` | `pull-request-agent-gates.yaml` (app and gitops repo), `pull-request-agent-definitions.yaml`, `push-agent-release.yaml` |
@@ -280,8 +280,9 @@ What each part does.
   Which tasks a Pipeline has depends on the catalog, and Tekton refuses a run whose `taskRunSpecs` names a task its Pipeline lacks.
   Three things vary: the Clearance gate's `register` task is `register` where the gate is `required` and `register-advisory` plus
   `render-check` where it is not; the change-management gate's task is `verify-change` or `verify-change-advisory`, and the
-  `itsm-implement`, `itsm-close` and `itsm-close-rolled-back` tasks exist only where the catalog has a change-management provider
-  (`itsm.provider`). The onboarding task (`deliver-onboarding-files`) fills in the right names from what the catalog renders
+  `itsm-implement` task exists only where the catalog has a change-management provider (`itsm.provider`). `itsm-close` and
+  `itsm-close-rolled-back` are always in `release-outcome-notify` and `release-rollback-notify` (SEC-5a): a `when` on the provider
+  Skips them while it is `none`, so a mapping for them is never refused. The onboarding task (`deliver-onboarding-files`) fills in the right names from what the catalog renders
   (`task_names`, from the same helpers the Pipelines use); the glidepath-app chart cannot see the catalog, so the two Triggers that
   start the itsm close tasks need the chart value `itsm.enabled: true` where the catalog has a provider (default `false`, which leaves
   those two tasks on `pipeline-runner`; set it wrongly to `true` and every release-outcome and rollback notification run is refused).

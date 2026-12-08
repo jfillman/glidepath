@@ -8,7 +8,7 @@ set -u
 cd "$(dirname "$0")/../../.."
 fail=0
 tmp="$(mktemp -d)"
-helm template t charts/glidepath-catalog -f charts/glidepath-catalog/tests/values.example.yaml --show-only templates/tasks/comment-pr-check-result.yaml \
+helm template t charts/glidepath-catalog -f charts/glidepath-catalog/tests/values.example.yaml --set gateReports.transport=configmap --show-only templates/tasks/comment-pr-check-result.yaml \
   | python3 -c "import sys,yaml; print(yaml.safe_load(sys.stdin.read())['spec']['steps'][0]['script'])" > "${tmp}/script.sh"
 
 mkdir -p "${tmp}/lib" "${tmp}/bin"

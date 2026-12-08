@@ -10,7 +10,7 @@ fail=0
 d="$(mktemp -d)"
 trap '[[ -n "${KEEP:-}" ]] || rm -rf "$d"' EXIT
 helm template t charts/glidepath-catalog -f charts/glidepath-catalog/tests/values.example.yaml \
-  --set apiCompat.usage.prod-cluster.url=http://prom.example \
+  --set apiCompat.usage.prod-cluster.url=http://prom.example --set gateReports.transport=configmap \
   --show-only templates/tasks/api-compat-gate.yaml > "$d/task.yaml" || { echo "FAIL: render"; exit 1; }
 yq '.spec.steps[0].script' "$d/task.yaml" > "$d/script.raw"
 yq -o=json '.spec.steps[0].env' "$d/task.yaml" > "$d/env.json"
