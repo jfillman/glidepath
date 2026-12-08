@@ -301,6 +301,7 @@ jobs:
       - uses: azure/setup-helm@v4
       - run: pip install pyyaml
       - run: charts/glidepath-catalog/tests/itsm_test.sh
+      - run: python3 charts/glidepath-catalog/tests/sec5a_catalog_defaults_test.py
       - run: charts/glidepath-catalog/tests/attest_api_spec_test.sh
       # The api-compat check against the real oasdiff, the toolbox's version and checksum.
       - run: |

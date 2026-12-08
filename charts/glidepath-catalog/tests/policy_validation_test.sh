@@ -14,7 +14,7 @@ fx="$(pwd)/charts/glidepath-catalog/tests/fixtures/policy-validation"
 fail=0
 d="$(mktemp -d)"
 trap '[[ -n "${KEEP:-}" ]] || rm -rf "$d"' EXIT
-helm template t charts/glidepath-catalog -f charts/glidepath-catalog/tests/values.example.yaml \
+helm template t charts/glidepath-catalog -f charts/glidepath-catalog/tests/values.example.yaml --set gateReports.transport=configmap \
   --show-only templates/tasks/policy-validation-gate.yaml > "$d/task.yaml" || { echo "FAIL: render"; exit 1; }
 helm template t charts/glidepath-catalog -f charts/glidepath-catalog/tests/values.example.yaml \
   --show-only templates/tasks/render-manifests.yaml > "$d/rtask.yaml" || { echo "FAIL: render (render-manifests)"; exit 1; }
