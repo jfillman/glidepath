@@ -732,6 +732,11 @@ spec:
         if jq -e '[.[].filename | select(test("^[^/]+/[^/]+/release\\.yaml$"))] | length > 0' >/dev/null <<<"${pr_files}"; then :
         elif [[ -n "${files_complete}" ]]; then
           echo "#${pr_number} changes no <cluster>/<env>/release.yaml: nothing to promote"
+          # The files were read by PR number, the n/a goes to head_sha: read the head again, and post only if it did not move while the
+          # pages were read (then the list describes head_sha). A newer commit's gates decide for that commit.
+          now_head="$(gh_ "https://api.github.com/repos/${owner}/${repo}/pulls/${pr_number}" | jq -r .head.sha)" || now_head=""
+          [[ "${now_head}" == "${head_sha}" ]] \
+            || { echo "#${pr_number}'s head moved while its files were read (${head_sha:0:7} to ${now_head:0:7}): no n/a posted on ${head_sha:0:7}" >&2; exit 0; }
           na_image_promotion "#${pr_number} changes no <cluster>/<env>/release.yaml, so it is not a release PR"; exit 0
         else
           echo "warn: #${pr_number}'s file list may be incomplete (3000 files): no promotion asked, no n/a posted" >&2; exit 0

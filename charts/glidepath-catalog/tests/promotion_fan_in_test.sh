@@ -85,7 +85,9 @@ case "$method $url" in
     page="${url##*page=}"; [[ "$url" == *page=* ]] || page=1
     [[ "$page" != 2 || ! -f "$FX/files-fail-p2" ]] || exit 22
     jq -c --argjson p "$page" '.[(($p - 1) * 100):($p * 100)]' "$FX/files.json" ;;
-  "GET "*/pulls/53) cat "$FX/pr.json" ;;
+  "GET "*/pulls/53)
+    # pr-moved.json: from the second read of the PR on, the head has moved (a push while the file pages were read)
+    if [[ -f "$FX/pr-moved.json" && -f "$FX/pr-read" ]]; then cat "$FX/pr-moved.json"; else touch "$FX/pr-read"; cat "$FX/pr.json"; fi ;;
   "POST "*/check-runs) printf '%s\n' "$data" >> "$FX/check-posts"; [[ ! -f "$FX/post-fail" ]] || exit 22; echo '{"id":99}' ;;
   "GET "*/check-runs*)
     # a check that lands later: the first read is checks.json, every read after it later.json
@@ -418,6 +420,13 @@ scenario ip-files-p2-none; files_pages 'docs/last.md'; run
 expect "ip-files-p2-none: complete list, no release file: n/a" "$(na_posts)/$(events)" 1/0
 scenario ip-files-p2-fails; files_pages 'hangar-prod/prod/release.yaml'; touch "$FX/files-fail-p2"; run
 expect "ip-files-p2-fails: no n/a, no event, exit 0" "$(na_posts)/$(events)/$(cat "$FX/rc")" 0/0/0
+# the head moves while the files are read: the list may not describe head_sha, so no n/a on it (and the head unchanged still posts).
+scenario ip-head-moved; echo '[{"filename":"docs/a.md"}]' > "$FX/files.json"
+jq '.head.sha = "3333333333333333333333333333333333333333"' "$FX/pr.json" > "$FX/pr-moved.json"; run
+expect "ip-head-moved: no n/a, no event, exit 0" "$(na_posts)/$(events)/$(cat "$FX/rc")" 0/0/0
+expect "ip-head-moved: says so" "$(grep -c 'head moved while its files were read' "$FX/out")" 1
+scenario ip-head-same; echo '[{"filename":"docs/a.md"}]' > "$FX/files.json"; run
+expect "ip-head-same: n/a posted" "$(na_posts)" 1
 # the neutral n/a is satisfied wherever the catalog reads image-promotion (glidepath-catalog.neutralOkJq): success, only for n/a.
 ok_jq="$(grep -F '(if .conclusion == "neutral" and' charts/glidepath-catalog/templates/_helpers.tpl | head -1)"
 [[ -n "${ok_jq}" ]] || { echo "FAIL neutralOkJq not found in the rendered detect-bypass-merge"; fail=1; }
