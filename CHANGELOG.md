@@ -10,6 +10,12 @@ Notable changes to Glidepath. Newest first.
 - `glidepath-catalog.neutralOkJq` reads that n/a (and only that: `image-promotion`, title starting `n/a`) as success for `detect-bypass-merge`, `release-log-emit`, the fan-in and `wait-for-release-guardrails`, so a merge past it is no bypass.
 - Tests: `promotion_fan_in_test.sh` (release PR gets none and still asks for promotion; each not-a-release path gets one neutral n/a; once; a failed post never fails the gate; neutralOkJq). Docs: `github-ruleset.md`, `registries.md`.
 
+### SEC-5b: pipeline-runner reads ConfigMaps only (glidepath#315)
+
+- **Breaking for an app still on the old catalog settings.** The glidepath-app chart cuts the `pipeline-runner` Role to `get` and `list` on ConfigMaps (was `get, list, create, patch, delete`). An app whose catalog is still on `promotion.gateLedger.writer=direct` or `gateReports.transport=configmap` breaks after this: its gate-ledger patch and its gate-report ConfigMap create get a 403 (set them to `api` and `log`, the SEC-5a defaults, and run glidepath-api 0.14.0 or later, before the app chart rolls out). Merge and roll this after SEC-5a is live on every cluster's catalog: a new app chart on a catalog without SEC-5a has its outcome and rollback runs refused.
+- `release-outcome-trigger.yaml` and `release-rollback-trigger.yaml` always map `itsm-close` and `itsm-close-rolled-back` to `release-record-writer` (they were mapped only with `itsm.enabled`, leaving them on `pipeline-runner` otherwise). `itsm.enabled` is still accepted and now changes nothing; the control plane's `itsm.enabled` that forwards it is likewise ignored.
+- Tests: `pipeline_least_privilege_test.py` asserts `pipeline-runner` has no ConfigMap write verb and that neither close task maps to it, whatever the values. Docs: `security.md`.
+
 ### SEC-5a: the catalog defaults to the gate API and to logs; the ITSM close tasks are always present (glidepath#315)
 
 - **Needs glidepath-api 0.14.0 or later.** `promotion.gateLedger.writer` is now `api` (was `direct`) and `gateReports.transport` is `log` (was `configmap`): with them the catalog's tasks write no ConfigMap as `pipeline-runner` for gate verdicts or gate reports. An app on an older glidepath-api fails its gate-verdict step with a 404. **To keep the old behaviour**, set `promotion.gateLedger.writer=direct` and `gateReports.transport=configmap`.

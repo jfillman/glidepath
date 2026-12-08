@@ -260,12 +260,10 @@ clusterTaxonomy: {}
 cloudIdentity:
   awsAccountId: ""
 
-# Pipeline trust T4 (specs/plans/pipeline-trust-t4-split-runner.md, step 3). Set true where the catalog has a change-management
-# provider (the catalog's itsm.provider: servicenow or webhook). Then its outcome and rollback Pipelines have the itsm-close and
-# itsm-close-rolled-back tasks, which update the release's change record, and the runs this chart starts for those Pipelines map
-# them to release-record-writer. Tekton refuses a run whose taskRunSpecs names a task its Pipeline lacks, so this must say what
-# the catalog renders: unset where the catalog has a provider leaves those two tasks on pipeline-runner (they still work until
-# plan step 6 takes the record write from it); set where it has none fails every outcome and rollback notification run.
+# Accepted and ignored (SEC-5b). It used to say whether the catalog has a change-management provider, so that the outcome and
+# rollback runs mapped itsm-close and itsm-close-rolled-back to release-record-writer. The catalog now always has those two tasks
+# (Skipped without a provider, SEC-5a), so this chart always maps them and the value changes nothing. Kept so existing values
+# files that set it still render; it will be removed in a later release.
 itsm:
   enabled: false
 
