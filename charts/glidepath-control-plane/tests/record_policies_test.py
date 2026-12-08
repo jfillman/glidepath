@@ -287,6 +287,9 @@ class GateLedgerWrites(unittest.TestCase):
         after = copy.deepcopy(keep); after["data"]["gate.%s.sast" % SHA12] = "success"
         self.assertEqual(self.ev(after, keep), [])
         self.assertEqual(self.ev(record(**{"gate.%s.sast" % SHA12: "success"}), record(), namespace="infra-queue-cicd"), [])
+        # SEC-5a: glidepath-api (gateverdict.go: a.Verdict is NA when the run's claim matches the stored classification) writes n/a
+        # as a NEW gate.* key, e.g. a content gate on a config-only head of an existing release PR
+        self.assertEqual(self.ev(record(**{"gate.%s.sast" % SHA12: "n/a"}), record()), [])
 
     def test_anything_else_is_refused(self):
         old = record()

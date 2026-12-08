@@ -59,8 +59,10 @@ class Defaults(unittest.TestCase):
     def test_the_helpers_fall_back_to_the_same_defaults(self):
         # Keys removed from the values: the helpers' own fallback decides, and it must agree with values.yaml.
         # The two renders (keys set to the defaults, keys unset) must be byte for byte the same.
-        with_keys = render("--set", "promotion.gateLedger.writer=api", "--set", "gateReports.transport=log")
-        no_keys = render("--set", "promotion.gateLedger=null", "--set", "gateReports=null")
+        # Promotion on, so the gate ledger step renders; only the writer key is unset (gateLedger and its apiUrl stay), so the
+        # writer fallback is exercised independently of values.yaml.
+        with_keys = render(*PROMOTION, "--set", "promotion.gateLedger.writer=api", "--set", "gateReports.transport=log")
+        no_keys = render(*PROMOTION, "--set", "promotion.gateLedger.writer=null", "--set", "gateReports=null")
         self.assertEqual(with_keys.returncode, 0, with_keys.stderr)
         self.assertEqual(no_keys.returncode, 0, no_keys.stderr)
         self.assertEqual(with_keys.stdout, no_keys.stdout)

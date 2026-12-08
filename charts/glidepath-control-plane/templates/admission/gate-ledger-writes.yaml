@@ -5,7 +5,7 @@
 # with configmaps patch in each app's -cicd namespace (glidepath-app identity/glidepath-api-gate-ledger.yaml). RBAC cannot narrow
 # a patch to a name or to keys, so this policy does: a ConfigMap write by that account in a -cicd namespace must be an UPDATE of an
 # existing release record (named release-tracking-* and labelled hangar.io/subcomponent=release-tracking, before and after) that
-# leaves its labels as they were and changes, adds or removes no key but gate.<sha12>.<gate> (success or failure) and
+# leaves its labels as they were and changes, adds or removes no key but gate.<sha12>.<gate> (success, failure or n/a) and
 # gateRun.<sha12>.<gate>, and adds changeKind.<sha12> once (CG-1: the pull request head's change classification, copied onto its
 # release record by POST /v1/apps/{app}/pulls/{n}/classification; never changed or removed after). No create, no delete (this
 # refuses them). glidepath-api's own change classification store, change-kind-pr-<n>, is not a release record: this policy does
@@ -101,8 +101,8 @@ spec:
       message: "glidepath-api may change only the gate ledger keys (gate.<sha12>.<gate>, gateRun.<sha12>.<gate>) of a release record, and add a changeKind.<sha12> once."
     - expression: >-
         variables.newData.all(k, !k.startsWith('gate.') ||
-          (k in variables.oldData && variables.oldData[k] == variables.newData[k]) || variables.newData[k] in ['success', 'failure'])
-      message: "A gate ledger verdict is success or failure."
+          (k in variables.oldData && variables.oldData[k] == variables.newData[k]) || variables.newData[k] in ['success', 'failure', 'n/a'])
+      message: "A gate ledger verdict is success, failure or n/a."
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
