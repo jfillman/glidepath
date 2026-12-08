@@ -474,10 +474,11 @@ Needs $apps (pacAppNames), $ext (externalChecks) and $g (the gate) bound by the 
 {{- /*
 glidepath-catalog.neutralOkJq: a neutral conclusion of another App's check (Clearance labels an AI-co-authored person's PR
 `unattested`: a warning, never a failure) reads as success, as GitHub's own required-check evaluation treats neutral.
-Applies only to the gates in $ext; a Glidepath gate's neutral is unchanged.
+Applies only to the gates in $ext; a Glidepath gate's neutral is unchanged, except image-promotion's "n/a: ..." one: the promotion
+fan-in posts that on a PR that is not a release (comment-pr-check-result.yaml), and it is as satisfied as a green check.
 */ -}}
 {{- define "glidepath-catalog.neutralOkJq" -}}
-(if .conclusion == "neutral" and ($ext[$g] // null) != null and ((.output.title // "") | startswith("needs a person") | not) then .conclusion = "success" else . end)
+(if .conclusion == "neutral" and ((($ext[$g] // null) != null and ((.output.title // "") | startswith("needs a person") | not)) or ($g == "image-promotion" and ((.output.title // "") | startswith("n/a")))) then .conclusion = "success" else . end)
 {{- end -}}
 
 {{- /*

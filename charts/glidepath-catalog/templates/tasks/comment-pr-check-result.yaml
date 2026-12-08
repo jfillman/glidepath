@@ -693,14 +693,33 @@ spec:
 {{- end }}
         # Nothing below applies to a PR that promotes nothing: the verdict is recorded above (an n/a gate of a config change says
         # n/a in the ledger), and the fan-in stops here.
-        [[ -z "${skip}" ]] || { echo "${skip}"; exit 0; }
+        # image-promotion is a required check, and nothing but this fan-in ever starts it (it has no .tekton file), so a PR that is
+        # not a release would stay BLOCKED on it forever: report it n/a here (neutral, which GitHub's required-check evaluation
+        # reads as passed), once per commit. Only the two exits that decide "not a release PR" call this; a release PR never
+        # reaches it, and the real check is the promote pipeline's (the same name, posted when it starts).
+        ip_name={{ printf "%s / image-promotion-" .Values.pipelinesAsCode.applicationName | squote }}
+        na_image_promotion() { # <why>
+          local runs
+          runs="$(gh_ "https://api.github.com/repos/${owner}/${repo}/commits/${head_sha}/check-runs?per_page=100&check_name=$(jq -rn --arg n "${ip_name}" '$n | @uri')")" \
+            || { echo "warn: could not read the check runs on ${head_sha:0:7}: image-promotion n/a not posted (\`/retest ${GATE_NAME}-\` asks again)" >&2; return 0; }
+          if jq -e --arg n "${ip_name}" '[.check_runs[] | select(.name == $n)] | length > 0' >/dev/null <<<"${runs}"; then
+            echo "image-promotion is already reported on ${head_sha:0:7}"; return 0
+          fi
+          gh_ -X POST "https://api.github.com/repos/${owner}/${repo}/check-runs" \
+            -d "$(jq -nc --arg sha "${head_sha}" --arg n "${ip_name}" --arg id "${PIPELINE_RUN_NAME}" --arg why "$1" \
+              '{name: $n, head_sha: $sha, external_id: $id, status: "completed", conclusion: "neutral",
+                output: {title: "n/a: not a release PR", summary: ("n/a: " + $why + ". There is no image to promote, so there is nothing for image-promotion to judge.")}}')" >/dev/null \
+            && echo "image-promotion n/a posted on ${head_sha:0:7}" \
+            || echo "warn: could not post the image-promotion n/a check on ${head_sha:0:7} (\`/retest ${GATE_NAME}-\` asks again)" >&2
+        }
+        [[ -z "${skip}" ]] || { echo "${skip}"; na_image_promotion "${skip}"; exit 0; }
         # Only a Flight environment's release file is promoted (a cloud pin PR keeps its own copy at deploy).
         # The file list is fetched on its own. This step runs without -e and never fails the gate, so a failed read is handled here: no
         # promotion is asked and the log says the read failed (it must not read as "no release file"); `/retest <gate>-` asks again.
         pr_files="$(gh_ "https://api.github.com/repos/${owner}/${repo}/pulls/${pr_number}/files?per_page=100")" \
           || { echo "warn: could not read #${pr_number}'s files from GitHub: no promotion asked (\`/retest ${GATE_NAME}-\` asks again)" >&2; exit 0; }
         jq -e '[.[].filename | select(test("^[^/]+/[^/]+/release\\.yaml$"))] | length > 0' >/dev/null <<<"${pr_files}" \
-          || { echo "#${pr_number} changes no <cluster>/<env>/release.yaml: nothing to promote"; exit 0; }
+          || { echo "#${pr_number} changes no <cluster>/<env>/release.yaml: nothing to promote"; na_image_promotion "#${pr_number} changes no <cluster>/<env>/release.yaml, so it is not a release PR"; exit 0; }
         # A gate advisory for this app (releaseGuardrailOverridesByApp) keeps its red check, but finishing last it must
         # still ask, or a release whose advisory gate happened to finish after the required ones would never promote.
         advisory="$(advisory_gates_for_app "${app}")"

@@ -83,6 +83,7 @@ case "$method $url" in
   "POST http://el-cdevents-broker"*) printf '%s\n' "$data" >> "$FX/events"; exit 0 ;;
   "GET "*/pulls/53/files*) [[ ! -f "$FX/files-fail" ]] || exit 22; cat "$FX/files.json" ;;
   "GET "*/pulls/53) cat "$FX/pr.json" ;;
+  "POST "*/check-runs) printf '%s\n' "$data" >> "$FX/check-posts"; [[ ! -f "$FX/post-fail" ]] || exit 22; echo '{"id":99}' ;;
   "GET "*/check-runs*)
     # a check that lands later: the first read is checks.json, every read after it later.json
     src="$FX/checks.json"
@@ -348,6 +349,60 @@ expect "kind-rollback: one event" "$(events)" 1
 scenario kind-unanswered; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; touch "$FX/cls-down"; run
 expect "kind-unanswered: a non-release branch promotes nothing" "$(events)" 0
 expect "kind-unanswered: says it judged an image release (fail closed)" "$(grep -c 'judged as an image release' "$FX/out")" 1
+
+# ---- image-promotion n/a: a required check that only the promotion fan-in ever starts, so a PR that is not a release PR would stay
+# BLOCKED on it. The fan-in posts it completed and neutral, titled n/a, once per commit; a release PR never gets it. "Not a release PR"
+# is decided by the fan-in's own two exits (the change kind / release-* rule, and no <cluster>/<env>/release.yaml in the files).
+na_posts() { [[ -f "$FX/check-posts" ]] && wc -l < "$FX/check-posts" | tr -d ' ' || echo 0; }
+# the release PR of the first scenario: asks for promotion and posts no n/a, whichever gate finishes last.
+scenario ip-release; run
+expect "ip-release: asks for promotion" "$(events)" 1
+expect "ip-release: no n/a posted" "$(na_posts)" 0
+scenario ip-release-waiting; jq '.check_runs |= map(if .name == "Pipelines as Code CI / values-" then .status = "in_progress" | .conclusion = null else . end)' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; run
+expect "ip-release-waiting: no event, no n/a (a gate still running)" "$(events)/$(na_posts)" 0/0
+scenario ip-release-red; echo failure > "$FX/gate/verdict"; run
+expect "ip-release-red: no n/a" "$(na_posts)" 0
+# a release PR with no answer from glidepath-api (release-* branch, the old rule) is still a release PR.
+scenario ip-release-unanswered; touch "$FX/cls-down"; run
+expect "ip-release-unanswered: event, no n/a" "$(events)/$(na_posts)" 1/0
+# a PR that is not a release (branch not release-*, no answer from glidepath-api): one completed neutral n/a check, the real name.
+scenario ip-na-branch; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; run
+expect "ip-na-branch: no event" "$(events)" 0
+expect "ip-na-branch: one check posted" "$(na_posts)" 1
+expect "ip-na-branch: name is <applicationName> / image-promotion-" "$(jq -r .name "$FX/check-posts")" "Glidepath / image-promotion-"
+expect "ip-na-branch: completed neutral on the head" "$(jq -r '[.status, .conclusion, .head_sha] | join(" ")' "$FX/check-posts")" "completed neutral $SHA"
+expect "ip-na-branch: titled n/a" "$(jq -r .output.title "$FX/check-posts")" "n/a: not a release PR"
+expect "ip-na-branch: summary starts n/a" "$(jq -r '.output.summary | startswith("n/a: ")' "$FX/check-posts")" true
+expect "ip-na-branch: exit 0" "$(cat "$FX/rc")" 0
+# the same by change kind: a docs/config change on a release-* branch, with glidepath-api answering.
+scenario ip-na-kind; classified config '["manifest"]'; claims 'api|config|n/a'; run
+expect "ip-na-kind: one n/a check, no event" "$(na_posts)/$(events)" 1/0
+# a hand image edit on a branch that is not release-* IS a release (the kind decides): no n/a.
+scenario ip-kind-image; jq '.head.ref = "hand-edit"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; classified image-release '["values"]'; claims 'api|image-release|run'; run
+expect "ip-kind-image: event, no n/a" "$(events)/$(na_posts)" 1/0
+# no release file in the PR: nothing to promote, so n/a too.
+scenario ip-na-no-file; echo '[{"filename":"hangar-prod/prod/values.yaml"}]' > "$FX/files.json"; run
+expect "ip-na-no-file: one n/a check, no event" "$(na_posts)/$(events)" 1/0
+# a failed gate on a non-release PR still gets it (the PR is blocked by the red gate, not by a missing check).
+scenario ip-na-red; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; echo failure > "$FX/gate/verdict"; run
+expect "ip-na-red: one n/a check" "$(na_posts)" 1
+# once: when image-promotion is already reported on the commit (another gate got there first), nothing more is posted.
+scenario ip-na-once; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"
+jq '.check_runs += [{name: "Glidepath / image-promotion-", status: "completed", conclusion: "neutral", started_at: "2026-10-28T10:05:00Z", output: {title: "n/a: not a release PR"}}]' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; run
+expect "ip-na-once: nothing posted again" "$(na_posts)" 0
+# the check cannot be posted, or the listing cannot be read: a warning, the gate's own exit stays 0.
+scenario ip-na-post-fails; jq '.head.ref = "fix-values"' "$FX/pr.json" > "$FX/x" && mv "$FX/x" "$FX/pr.json"; touch "$FX/post-fail"; run
+expect "ip-na-post-fails: exit 0, says so" "$(cat "$FX/rc")/$(grep -c 'could not post the image-promotion n/a' "$FX/out")" 0/1
+# the neutral n/a is satisfied wherever the catalog reads image-promotion (glidepath-catalog.neutralOkJq): success, only for n/a.
+ok_jq="$(grep -F '(if .conclusion == "neutral" and' charts/glidepath-catalog/templates/_helpers.tpl | head -1)"
+[[ -n "${ok_jq}" ]] || { echo "FAIL neutralOkJq not found in the rendered detect-bypass-merge"; fail=1; }
+neutral_of() { # <gate> <title>: the conclusion neutralOkJq reads a neutral check as
+  jq -rn --arg g "$1" --arg t "$2" --argjson ext '{"agent-scope":"Clearance / agent-scope"}' \
+    "{conclusion: \"neutral\", output: {title: \$t}} | (${ok_jq}) | .conclusion"
+}
+expect "neutralOk: image-promotion n/a reads as success" "$(neutral_of image-promotion 'n/a: not a release PR')" success
+expect "neutralOk: another title stays neutral" "$(neutral_of image-promotion 'something else')" neutral
+expect "neutralOk: a Glidepath gate's neutral n/a stays neutral" "$(neutral_of sbom 'n/a: not a release PR')" neutral
 
 # releaseGuardrailOverridesByApp: image-scan is red (the trixie base CVEs) on every scenario below.
 scan_red() { jq '.check_runs |= map(if .name == "Pipelines as Code CI / image-scan-" then .conclusion = "failure" else . end)' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; }
