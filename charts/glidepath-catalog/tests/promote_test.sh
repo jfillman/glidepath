@@ -79,6 +79,11 @@ route() {
   esac
 }
 r="$(route)"
+if [[ "$r" == broker && -f "$FX/broker-seq" ]]; then   # scripted broker: one line per call (conn | <status>), the last repeats
+  echo x >> "$FX/broker-n"; n="$(wc -l < "$FX/broker-n")"; step="$(sed -n "${n}p" "$FX/broker-seq")"; [[ -n "$step" ]] || step="$(tail -1 "$FX/broker-seq")"
+  [[ "$step" == conn ]] && { echo "curl: (7) connection refused" >&2; exit 7; }
+  printf '{"token":"t"}\n%s' "$step"; exit 0
+fi
 if [[ -n "$out" ]]; then   # -o <file> -w '%{http_code}': the body goes to the file, the code to stdout (a missing fixture is a 404)
   if [[ -f "$FX/$r" ]]; then cat "$FX/$r" > "$out"; printf '200'; else echo '{}' > "$out"; printf '404'; fi
   exit 0
@@ -295,6 +300,23 @@ run_copy() {
     source "$work/copy.env"; bash "$work/copy-run.sh" ) > "$FX/out" 2>&1
   rc=$?
 }
+# --- the broker call retries a transient failure (I-54): 3 attempts, 5xx or connection error only ---------------------
+broker_case() { # name expected-rc expected-calls "seq lines..."
+  copy_fixture "$1" success; printf '%s\n' "${@:4}" > "$FX/broker-seq"
+  PROMOTER_BACKOFF_SECONDS=0 run_copy
+  n="$(wc -l < "$FX/broker-n" 2>/dev/null || echo 0)"
+  want_ok=0; [[ "$2" == 0 ]] && want_ok=1
+  if (( want_ok && rc != 0 )) || (( ! want_ok && rc == 0 )) || (( n != $3 )); then
+    echo "FAIL: $1: rc=$rc broker calls=$n (want promote-ok=$want_ok, calls $3) reason=$(cat "$FX/w/reason" 2>/dev/null)"; fail=1
+  fi
+}
+broker_case broker-flaky 0 3 conn 503 200
+broker_case broker-down 1 3 conn
+grep -q 'after 3 attempts' "$FX/w/reason" || { echo "FAIL: broker-down: reason is '$(cat "$FX/w/reason")'"; fail=1; }
+broker_case broker-5xx 1 3 502
+broker_case broker-4xx 1 1 403
+grep -q 'refused a dispatch token' "$FX/w/reason" || { echo "FAIL: broker-4xx: reason is '$(cat "$FX/w/reason")'"; fail=1; }
+
 copy_fixture copy-ok success; run_copy
 if (( rc != 0 )) || [[ "$(cat "$FX/w/flight-ref" 2>/dev/null)" != "ghcr.io/riley-roooo/boarding-api@$D" ]]; then
   echo "FAIL: copy happy path: rc=$rc reason=$(cat "$FX/w/reason" 2>/dev/null)"; tail -5 "$FX/out"; fail=1
