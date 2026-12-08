@@ -75,9 +75,21 @@ spec:
     # shellcheck disable=SC1091
     source "${W}/release.env"
 
-    raw="$(curl --silent --show-error --max-time 20 --retry 3 --retry-connrefused -w '\n%{http_code}' -X POST "${PROMOTER_TOKEN_URL}" \
-      -H "Authorization: Bearer $(cat "${PROMOTER_TOKEN_FILE:-/var/run/secrets/promoter/token}")" -H "Content-Type: application/json" -d '{"purpose":"dispatch"}')"
-    [[ "${raw##*$'\n'}" == "200" ]] || refuse "the broker refused a dispatch token: ${raw%$'\n'*}"
+    # The broker call retries a transient failure (I-54): three attempts, backoff 2s then 4s (PROMOTER_BACKOFF_SECONDS
+    # sets the first wait), only on a connection error or a 5xx. Any other answer, a 4xx included, stops at once.
+    wait="${PROMOTER_BACKOFF_SECONDS:-2}"; attempt=1
+    while :; do
+      raw="$(curl --silent --show-error --max-time 20 -w '\n%{http_code}' -X POST "${PROMOTER_TOKEN_URL}" \
+        -H "Authorization: Bearer $(cat "${PROMOTER_TOKEN_FILE:-/var/run/secrets/promoter/token}")" -H "Content-Type: application/json" -d '{"purpose":"dispatch"}')"
+      rc=$?; code="${raw##*$'\n'}"
+      if (( rc == 0 )) && [[ "${code}" == 200 ]]; then break; fi
+      if (( rc != 0 )) || [[ "${code}" =~ ^5[0-9][0-9]$ ]]; then
+        (( attempt < 3 )) || refuse "the broker did not answer a dispatch token after 3 attempts (curl exit ${rc}, status ${code}): ${raw%$'\n'*}"
+        echo "broker attempt ${attempt} failed (curl exit ${rc}, status ${code}); retrying in ${wait}s" >&2
+        sleep "${wait}"; wait=$((wait * 2)); attempt=$((attempt + 1)); continue
+      fi
+      refuse "the broker refused a dispatch token: ${raw%$'\n'*}"
+    done
     token="$(jq -r .token <<<"${raw%$'\n'*}")"
     gh_() { curl --fail-with-body --silent --show-error --max-time 20 --retry 3 --retry-connrefused \
               -H "Authorization: Bearer ${token}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
