@@ -10,8 +10,8 @@ Renders glidepath-app and glidepath-catalog and asserts, from the manifests alon
   - the three split task accounts of pipeline trust T4 (release-record-writer, clearance-gate, test-runner; plan
     specs/plans/pipeline-trust-t4-split-runner.md in the hangar repository, section 2) hold EXACTLY the rights of the
     plan's Target table, in every namespace they are bound in, and nothing else: no run or pod creation, no token request,
-    no impersonation, no delete, no Secret beyond test-runner's two named ones. pipeline-runner keeps all its rights until
-    the plan's step 6 (a test asserts that too, so a removal is a deliberate edit of this file).
+    no impersonation, no delete, no Secret beyond test-runner's two named ones. pipeline-runner reads ConfigMaps and writes
+    none (SEC-5b, plan step 6): a test asserts that, and that neither itsm close task maps to it.
   - glidepath-api's only grants here are configmaps patch (the W-8 gate ledger) and create (CG-1's change-kind store) in the
     app's -cicd namespace.
   - every Trigger creates runs as pipeline-trigger, every run executes as pipeline-runner, and the broker may
@@ -246,12 +246,21 @@ class Identities(unittest.TestCase):
                     if r.get("kind") == "PipelineRun":
                         self.assertNotIn(r["spec"]["taskRunTemplate"]["serviceAccountName"], self.TARGET, d["metadata"]["name"])
 
-    def test_pipeline_runner_keeps_its_rights_until_step_6(self):
-        # R1 (whole-namespace configmaps incl. delete), R4 and R9 are still on pipeline-runner: the split is additive, and a
-        # task not yet mapped must keep working. Step 6 removes them and edits this test with it.
+    def test_pipeline_runner_reads_configmaps_and_writes_none(self):
+        # SEC-5b (plan step 6): the release record is written by release-record-writer, the gate ledger by glidepath-api and the
+        # gate reports are logs, so pipeline-runner holds get and list on ConfigMaps and no write verb. R4 and R9 still stay.
         rules = rules_for(self.docs, "pipeline-runner")
-        for verb in ("get", "list", "create", "patch", "delete"):
+        for verb in ("get", "list"):
             self.assertTrue(allows(rules, "", "configmaps", verb), verb)
+        for verb in ("create", "patch", "update", "delete", "deletecollection", "*"):
+            self.assertFalse(allows(rules, "", "configmaps", verb), verb)
+        # no rule bound to the account grants a ConfigMap verb beyond get and list, whatever else the rule's resources name
+        n = 0
+        for r in rules:
+            if "configmaps" in r.get("resources", []) or "*" in r.get("resources", []):
+                n += 1
+                self.assertLessEqual(set(r["verbs"]), {"get", "list"}, r)
+        self.assertGreaterEqual(n, 1, "no ConfigMap rule found: the check would be vacuous")
         self.assertTrue(allows(rules, "", "secrets", "get", "app-secrets"))
         self.assertTrue(allows(rules, "", "secrets", "get", "dex-check-ride-credentials"))
         testkube = self.per_namespace(self.docs, "pipeline-runner").get("testkube", set())
@@ -527,10 +536,6 @@ class TaskMapping(unittest.TestCase):
         seen = {}
         for variant in self.apps:
             want = catalog_split_tasks(self.catalog[variant])
-            if variant == "no itsm":
-                # SEC-5a: the catalog always has the two close tasks now (Skipped without a provider), but this chart still maps them
-                # only with itsm.enabled (SEC-5b makes the mapping unconditional): an unmapped Skipped task never runs.
-                want = {p: {t: a for t, a in m.items() if t not in ITSM_CLOSE_TASKS} for p, m in want.items()}
             have = catalog_task_names(self.catalog[variant])
             n = 0
             for name, pipeline, spec in self.runs(variant):
@@ -549,16 +554,23 @@ class TaskMapping(unittest.TestCase):
                                 "test": {"run-testworkflow": "test-runner"},
                                 "release-outcome-notify": {"itsm-close": "release-record-writer"},
                                 "release-rollback-notify": {"itsm-close-rolled-back": "release-record-writer"}})
-        # SEC-5a: the close tasks are in the Pipelines whatever the provider (Skipped by a `when` without one), so a chart that maps them
-        # (itsm.enabled true) against a catalog with no provider is not refused, and this chart, leaving them unmapped, is fine too
+        # SEC-5a/5b: the close tasks are in the Pipelines whatever the provider (Skipped by a `when` without one), and this chart maps them
+        # to release-record-writer whatever itsm.enabled says, so neither close task ever runs as pipeline-runner
         for p, t in (("release-outcome-notify", "itsm-close"), ("release-rollback-notify", "itsm-close-rolled-back")):
             self.assertIn(t, catalog_task_names(self.catalog["no itsm"])[p])
-        self.assertNotIn("itsm-close", str([spec for _, _, spec in self.runs("no itsm")]))
+        for variant in self.apps:
+            mapped = {}
+            for _, pipeline, spec in self.runs(variant):
+                for e in spec.get("taskRunSpecs") or []:
+                    if e["pipelineTaskName"] in ITSM_CLOSE_TASKS:
+                        mapped[(pipeline, e["pipelineTaskName"])] = e["serviceAccountName"]
+            self.assertEqual(mapped, {("release-outcome-notify", "itsm-close"): "release-record-writer",
+                                      ("release-rollback-notify", "itsm-close-rolled-back"): "release-record-writer"}, variant)
 
-    def test_a_chart_mapping_the_close_tasks_is_not_refused_by_a_catalog_without_a_provider(self):
+    def test_the_close_tasks_are_mapped_and_not_refused_by_a_catalog_without_a_provider(self):
         have = catalog_task_names(self.catalog["no itsm"])
         mapped = 0
-        for name, pipeline, spec in self.runs("itsm"):
+        for name, pipeline, spec in self.runs("no itsm"):
             for e in spec.get("taskRunSpecs") or []:
                 mapped += e["pipelineTaskName"] in ITSM_CLOSE_TASKS
                 self.assertIn(e["pipelineTaskName"], have[pipeline], "%s: a catalog without a provider lacks %s" % (name, e["pipelineTaskName"]))
