@@ -287,6 +287,10 @@ What each part does.
   is still accepted but changes nothing (it used to be the switch, and set wrongly every notification run was refused). **Order of
   rollout:** the catalog (SEC-5a, which always has the two tasks) goes before this app chart; a new app chart on an older catalog
   that lacks the tasks has its outcome and rollback runs refused by Tekton.
+  Before the restricted `pipeline-runner` Role is deployed (SEC-5b), also wait until every run that resolved the catalog under the old
+  `gateReports.transport: configmap` has finished and published its report: `api-compat-gate` and `policy-validation-gate` write
+  `gate-report-<run>` as `pipeline-runner` only under that setting, and such a run still in flight would get a 403 on the write. The
+  full order is: glidepath-api 0.14.0 or later, then the catalog with the SEC-5a defaults, then those in-flight runs drained, then this app chart.
   The chart tests (`pipeline_least_privilege_test.py`, `cicd_run_admission_test.py`) render every Trigger template and every onboarding
   template for each catalog variant and compare the mapping with the tasks the catalog Pipeline has. A `glidepath-api` rerun copies the
   run's `taskRunSpecs` (item 6 of "What is not closed"), so the mapping survives a rerun; the cluster policy that holds `glidepath-api`
