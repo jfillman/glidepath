@@ -27,7 +27,7 @@ script() { # <rendered task> <step name>: that step's script on stdout
 
 # ---- renders
 for mode in configmap log; do
-  args=(); [[ "$mode" == log ]] && args=(--set gateReports.transport=log)
+  args=(--set "gateReports.transport=$mode")
   render api-compat-gate.yaml "ac-$mode.yaml" ${args[@]+"${args[@]}"}
   render policy-validation-gate.yaml "pv-$mode.yaml" ${args[@]+"${args[@]}"}
   render comment-pr-check-result.yaml "cp-$mode.yaml" ${args[@]+"${args[@]}"}
@@ -36,7 +36,7 @@ for mode in configmap log; do
   script "cp-$mode.yaml" comment > "$work/cp-$mode.sh"
 done
 render api-compat-gate.yaml ac-default.yaml
-expect "default is configmap: byte-identical to an explicit configmap" "$(cmp -s "$work/ac-default.yaml" "$work/ac-configmap.yaml" && echo same)" same
+expect "default is log (SEC-5a): byte-identical to an explicit log" "$(cmp -s "$work/ac-default.yaml" "$work/ac-log.yaml" && echo same)" same
 for g in ac pv; do
   expect "configmap $g: writes gate-report-<run>" "$(grep -c 'kubectl create configmap "gate-report-' "$work/$g-configmap.sh")" 1
   expect "configmap $g: no log transport" "$(grep -c 'gate_report_emit' "$work/$g-configmap.sh")" 0

@@ -57,12 +57,14 @@ spec:
         - { name: image-ref, value: $(params.image-ref) }
         - { name: env, value: $(params.env) }
         - { name: chain-id, value: $(params.chain-id) }
-    {{- if eq (include "glidepath-catalog.itsmEnabled" .) "true" }}
 
     # Change management (docs/admin/change-management.md): the change of the release this rollback replaced is
     # closed unsuccessful, with the rollback's emergency change as the related change.
+    # Always in the Pipeline, Skipped by the `when` below while itsm.provider is none (see release-outcome-notify.yaml).
     - name: itsm-close-rolled-back
       onError: continue
+      when:
+        - { input: {{ include "glidepath-catalog.itsmEnabled" . | quote }}, operator: in, values: ["true"] }
       taskRef:
         resolver: cluster
         params:
@@ -72,4 +74,3 @@ spec:
       params:
         - { name: action, value: close-rolled-back }
         - { name: chain-id, value: $(params.chain-id) }
-    {{- end }}

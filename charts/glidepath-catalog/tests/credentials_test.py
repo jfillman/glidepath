@@ -147,9 +147,9 @@ class Redaction(unittest.TestCase):
             name = t["metadata"]["name"]
             for s in t["spec"].get("steps", []) + [t["spec"]]:
                 text = s.get("script", "")
-                # The whole pipeline statement (backslash continuations joined): redaction must come first, and nothing
+                # The whole pipeline statement (every backslash-continued line joined, up to the last line without one): redaction must come first, and nothing
                 # before it may cut bytes (a cut could split a secret so redact_secrets no longer matches it).
-                for m in re.finditer(r"kubectl logs[^\n]*(?:\\\n[^\n]*)*", text):
+                for m in re.finditer(r"kubectl logs(?:[^\n]*\\\n)*[^\n]*", text):
                     n += 1
                     stmt = m.group(0).replace("\\\n", " ")
                     self.assertIn("redact_secrets", stmt, (name, stmt[:100]))

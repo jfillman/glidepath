@@ -1044,7 +1044,7 @@ Who writes the gate ledger (comment-pr-check-result's promotion-ready step; pipe
 release record as its own account) or api (glidepath-api's gate-verdict route writes it as glidepath-api).
 */}}
 {{- define "glidepath-catalog.gateLedgerWriter" -}}
-{{- $w := ((.Values.promotion.gateLedger | default dict).writer | default "direct") -}}
+{{- $w := ((.Values.promotion.gateLedger | default dict).writer | default "api") -}}
 {{- if not (has $w (list "direct" "api")) -}}{{- fail (printf "promotion.gateLedger.writer must be direct or api, not %q" $w) -}}{{- end -}}
 {{- $w -}}
 {{- end -}}
@@ -1056,7 +1056,7 @@ as its own account, pipeline-runner) or log (the gate prints the report into its
 nothing writes a ConfigMap).
 */}}
 {{- define "glidepath-catalog.gateReportTransport" -}}
-{{- $t := ((.Values.gateReports | default dict).transport | default "configmap") -}}
+{{- $t := ((.Values.gateReports | default dict).transport | default "log") -}}
 {{- if not (has $t (list "configmap" "log")) -}}{{- fail (printf "gateReports.transport must be configmap or log, not %q" $t) -}}{{- end -}}
 {{- $t -}}
 {{- end -}}
@@ -1105,6 +1105,7 @@ gate_report_from_log() { # <gate> <task> <step>: the report, or nothing
   while read -r pod sum; do
     [[ -n "${pod}" ]] || continue
     b64="$(kubectl logs "${pod}" -n "${NAMESPACE}" -c "step-$3" 2>/dev/null \
+      | redact_secrets \
       | grep -E "^glidepath:gate-report $1 ${sum} [0-9]+ [0-9]+ [A-Za-z0-9+/=]+\$" \
       | awk '!($4 in c) { c[$4] = $6; n = $5 + 0 }
         END { if (n < 1) exit 1; for (i = 1; i <= n; i++) { if (!(i in c)) exit 1; printf "%s", c[i] } }')" || continue

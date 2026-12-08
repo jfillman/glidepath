@@ -195,12 +195,15 @@ spec:
         - { name: flow-start-time, value: $(params.flow-start-time) }
         - { name: pr-created-at, value: $(tasks.resolve-release-tracking.results.pr-created-at) }
         - { name: finished-at, value: $(params.finished-at) }
-    {{- if eq (include "glidepath-catalog.itsmEnabled" .) "true" }}
 
     # Change management (docs/admin/change-management.md): Succeeded closes the release's change request
     # successful; Failed adds a work note and leaves it open (the release may recover, or be rolled back).
+    # Always in the Pipeline, Skipped by the `when` below while itsm.provider is none: Tekton refuses a run whose
+    # taskRunSpecs names a task the Pipeline lacks, and the app chart maps this task for every app (glidepath#315).
     - name: itsm-close
       onError: continue
+      when:
+        - { input: {{ include "glidepath-catalog.itsmEnabled" . | quote }}, operator: in, values: ["true"] }
       taskRef:
         resolver: cluster
         params:
@@ -211,4 +214,3 @@ spec:
         - { name: action, value: close-outcome }
         - { name: chain-id, value: $(params.chain-id) }
         - { name: status, value: $(params.status) }
-    {{- end }}

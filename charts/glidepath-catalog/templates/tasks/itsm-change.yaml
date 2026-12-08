@@ -14,8 +14,8 @@
 #
 # Each writes what it did to the record (changeRequestState), so Tower's Release Record can show it. Called
 # with onError: continue by every Pipeline: a change tool that is down must not break the bypass check or the
-# outcome notifications, and the failed TaskRun still shows. Rendered only when a provider is configured.
-{{- if eq (include "glidepath-catalog.itsmEnabled" .) "true" }}
+# outcome notifications, and the failed TaskRun still shows. Always rendered: the outcome and rollback Pipelines name it in a task
+# that is Skipped while itsm.provider is none, and Tekton resolves every taskRef of a run, Skipped or not.
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -137,4 +137,3 @@ spec:
             ;;
           *) echo "error: action must be implement, close-outcome or close-rolled-back, got '${ACTION}'" >&2; exit 1 ;;
         esac
-{{- end }}

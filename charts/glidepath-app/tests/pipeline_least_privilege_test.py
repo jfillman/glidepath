@@ -498,6 +498,9 @@ def split_mapping(run_spec):
     return {e["pipelineTaskName"]: e["serviceAccountName"] for e in run_spec.get("taskRunSpecs") or [] if e["serviceAccountName"] in SPLIT_ACCOUNTS}
 
 
+ITSM_CLOSE_TASKS = ("itsm-close", "itsm-close-rolled-back")
+
+
 class TaskMapping(unittest.TestCase):
     """Every PipelineRun a Trigger template starts maps the catalog's record-writer, Clearance-token and test tasks to their accounts, and only
     those, and names only tasks its Pipeline has (Tekton refuses a taskRunSpecs entry for a task the Pipeline lacks)."""
@@ -524,6 +527,10 @@ class TaskMapping(unittest.TestCase):
         seen = {}
         for variant in self.apps:
             want = catalog_split_tasks(self.catalog[variant])
+            if variant == "no itsm":
+                # SEC-5a: the catalog always has the two close tasks now (Skipped without a provider), but this chart still maps them
+                # only with itsm.enabled (SEC-5b makes the mapping unconditional): an unmapped Skipped task never runs.
+                want = {p: {t: a for t, a in m.items() if t not in ITSM_CLOSE_TASKS} for p, m in want.items()}
             have = catalog_task_names(self.catalog[variant])
             n = 0
             for name, pipeline, spec in self.runs(variant):
@@ -542,8 +549,20 @@ class TaskMapping(unittest.TestCase):
                                 "test": {"run-testworkflow": "test-runner"},
                                 "release-outcome-notify": {"itsm-close": "release-record-writer"},
                                 "release-rollback-notify": {"itsm-close-rolled-back": "release-record-writer"}})
-        # without a provider the itsm close tasks do not exist, so no entry may name them
+        # SEC-5a: the close tasks are in the Pipelines whatever the provider (Skipped by a `when` without one), so a chart that maps them
+        # (itsm.enabled true) against a catalog with no provider is not refused, and this chart, leaving them unmapped, is fine too
+        for p, t in (("release-outcome-notify", "itsm-close"), ("release-rollback-notify", "itsm-close-rolled-back")):
+            self.assertIn(t, catalog_task_names(self.catalog["no itsm"])[p])
         self.assertNotIn("itsm-close", str([spec for _, _, spec in self.runs("no itsm")]))
+
+    def test_a_chart_mapping_the_close_tasks_is_not_refused_by_a_catalog_without_a_provider(self):
+        have = catalog_task_names(self.catalog["no itsm"])
+        mapped = 0
+        for name, pipeline, spec in self.runs("itsm"):
+            for e in spec.get("taskRunSpecs") or []:
+                mapped += e["pipelineTaskName"] in ITSM_CLOSE_TASKS
+                self.assertIn(e["pipelineTaskName"], have[pipeline], "%s: a catalog without a provider lacks %s" % (name, e["pipelineTaskName"]))
+        self.assertEqual(mapped, 2)
 
     def test_the_mapping_is_in_the_run_itself(self):
         # The T5 rule: a glidepath-api rerun copies the original run's taskRunSpecs (security.md, "What is not closed", item 6), so the per-task

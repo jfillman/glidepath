@@ -248,7 +248,7 @@ for d in yaml.safe_load_all(sys.stdin.read()):
 render > "${tmp}/none.yaml"
 expect "none: itsm-check is the stub" "$(tasks itsm-check < "${tmp}/none.yaml")" "check"
 expect "none: no itsm-implement" "$(tasks bypass-merge-check < "${tmp}/none.yaml")" "resolve-merged-pr detect-bypass-merge verify-gitops-merge+continue mark-release-merged"
-expect "none: no itsm-close" "$(tasks release-rollback-notify < "${tmp}/none.yaml")" "notify-backstage"
+expect "none: itsm-close-rolled-back present (Skipped by its when)" "$(tasks release-rollback-notify < "${tmp}/none.yaml")" "notify-backstage itsm-close-rolled-back+continue"
 grep -q 'name: itsm-gate' "${tmp}/none.yaml" && { echo "FAIL: itsm-gate rendered without a provider"; fail=1; }
 grep -q '| `itsm` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | not yet real' <(script_of open-release-pr < "${tmp}/none.yaml") || { echo "FAIL: none: PR body must call itsm a stub"; fail=1; }
 expect "servicenow: itsm-check verifies" "$(tasks itsm-check < "${tmp}/sn.yaml")" "verify-change not-applicable"
