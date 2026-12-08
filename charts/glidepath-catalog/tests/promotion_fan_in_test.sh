@@ -81,13 +81,23 @@ case "$method $url" in
     else echo '{}' > "${out:-/dev/stdout}"; [[ -z "$fmt" ]] || printf '404'; fi
     exit 0 ;;
   "POST http://el-cdevents-broker"*) printf '%s\n' "$data" >> "$FX/events"; exit 0 ;;
-  "GET "*/pulls/53/files*) [[ ! -f "$FX/files-fail" ]] || exit 22
-    page="${url##*page=}"; [[ "$url" == *page=* ]] || page=1
-    [[ "$page" != 2 || ! -f "$FX/files-fail-p2" ]] || exit 22
-    jq -c --argjson p "$page" '.[(($p - 1) * 100):($p * 100)]' "$FX/files.json" ;;
-  "GET "*/pulls/53)
-    # pr-moved.json: from the second read of the PR on, the head has moved (a push while the file pages were read)
-    if [[ -f "$FX/pr-moved.json" && -f "$FX/pr-read" ]]; then cat "$FX/pr-moved.json"; else touch "$FX/pr-read"; cat "$FX/pr.json"; fi ;;
+  "GET "*/compare/*)
+    # the merge base of the PR's base and head (the base tree is basetree)
+    [[ ! -f "$FX/compare-fail" ]] || exit 22
+    echo '{"merge_base_commit":{"sha":"basecommit","commit":{"tree":{"sha":"basetree"}}}}' ;;
+  "GET "*/git/commits/*) echo '{"tree":{"sha":"tree-of-'"${url##*/}"'"}}' ;;
+  "GET "*/git/trees/*)
+    # trees are built from the fixtures: the head's tree holds every path in files.json as a new blob (or the blob in head-blobs.json);
+    # the base tree holds base-blobs.json (default: nothing). tree-truncated, tree-fail and tree-fail-base switch a read off.
+    t="${url##*/trees/}"; t="${t%%\?*}"
+    case "$t" in
+      basetree) [[ ! -f "$FX/tree-fail-base" ]] || exit 22
+        jq -c '{truncated: false, tree: [to_entries[] | {path: .key, type: "blob", sha: .value}]}' "$FX/base-blobs.json" 2>/dev/null || echo '{"truncated":false,"tree":[]}' ;;
+      tree-of-*) [[ ! -f "$FX/tree-fail" ]] || exit 22
+        jq -c --arg tr "$([[ -f "$FX/tree-truncated" ]] && echo true || echo false)" '{truncated: ($tr == "true"), tree: [.[] | {path: .filename, type: "blob", sha: "new"}]}' "$FX/files.json" ;;
+      *) exit 22 ;;
+    esac ;;
+  "GET "*/pulls/53) cat "$FX/pr.json" ;;
   "POST "*/check-runs) printf '%s\n' "$data" >> "$FX/check-posts"; [[ ! -f "$FX/post-fail" ]] || exit 22; echo '{"id":99}' ;;
   "GET "*/check-runs*)
     # a check that lands later: the first read is checks.json, every read after it later.json
@@ -131,7 +141,7 @@ scenario() { # <name> [gate]: a promotable release PR whose required gates are g
   FX="$work/fx-$1"; mkdir -p "$FX/gate"; export FX
   GATE="${2:-sbom}"
   echo success > "$FX/gate/verdict"; echo 53 > "$FX/gate/pr"
-  jq -n --arg sha "$SHA" --arg u "$URL" '{state: "open", merged: false, html_url: $u, head: {sha: $sha, ref: "release-prod-f54c3652"}}' > "$FX/pr.json"
+  jq -n --arg sha "$SHA" --arg u "$URL" '{state: "open", merged: false, html_url: $u, base: {ref: "main"}, head: {sha: $sha, ref: "release-prod-f54c3652"}}' > "$FX/pr.json"
   echo '[{"filename":"hangar-prod/prod/release.yaml"}]' > "$FX/files.json"
   jq -n --arg g "$GATE" '{check_runs: [ "sast","image-scan","provenance","sbom","values","itsm","policy-validation","agent-gates","qa"
           | {name: ("Pipelines as Code CI / " + . + "-"), status: (if . == $g then "in_progress" else "completed" end),
@@ -164,7 +174,7 @@ id_first="$(jq -r .context.id "$FX/events")"
 
 # the PR's file list cannot be read (API failure): never "nothing to promote" (that says the PR has no release file), no event, and a
 # visible warning with the way to ask again. The step does not fail the gate (its contract), so it is not an exit 1.
-scenario files-api-down; touch "$FX/files-fail"; run
+scenario files-api-down; touch "$FX/tree-fail"; run
 expect "files-api-down: exit 0 (never fails the gate)" "$(cat "$FX/rc")" 0
 expect "files-api-down: no event" "$(events)" 0
 expect "files-api-down: not reported as nothing to promote" "$(grep -c 'nothing to promote' "$FX/out")" 0
@@ -418,15 +428,26 @@ scenario ip-files-p2; files_pages 'hangar-prod/prod/release.yaml'; run
 expect "ip-files-p2: release.yaml on page 2: event, no n/a" "$(events)/$(na_posts)" 1/0
 scenario ip-files-p2-none; files_pages 'docs/last.md'; run
 expect "ip-files-p2-none: complete list, no release file: n/a" "$(na_posts)/$(events)" 1/0
-scenario ip-files-p2-fails; files_pages 'hangar-prod/prod/release.yaml'; touch "$FX/files-fail-p2"; run
+scenario ip-files-p2-fails; files_pages 'hangar-prod/prod/release.yaml'; touch "$FX/tree-fail-base"; run
 expect "ip-files-p2-fails: no n/a, no event, exit 0" "$(na_posts)/$(events)/$(cat "$FX/rc")" 0/0/0
-# the head moves while the files are read: the list may not describe head_sha, so no n/a on it (and the head unchanged still posts).
-scenario ip-head-moved; echo '[{"filename":"docs/a.md"}]' > "$FX/files.json"
-jq '.head.sha = "3333333333333333333333333333333333333333"' "$FX/pr.json" > "$FX/pr-moved.json"; run
-expect "ip-head-moved: no n/a, no event, exit 0" "$(na_posts)/$(events)/$(cat "$FX/rc")" 0/0/0
-expect "ip-head-moved: says so" "$(grep -c 'head moved while its files were read' "$FX/out")" 1
-scenario ip-head-same; echo '[{"filename":"docs/a.md"}]' > "$FX/files.json"; run
-expect "ip-head-same: n/a posted" "$(na_posts)" 1
+# the evidence is the commit's own trees: A -> B -> A while the PR is read cannot change it (B, without a release file, is never read).
+scenario ip-head-aba; echo '[{"filename":"hangar-prod/prod/release.yaml"}]' > "$FX/files.json"
+# B's tree (no release file) exists but is never asked for: the commit's trees are keyed by A's SHA.
+jq '.head.sha = "3333333333333333333333333333333333333333"' "$FX/pr.json" > "$FX/pr-b.json"; run
+expect "ip-head-aba: release file at A: event, no n/a" "$(events)/$(na_posts)" 1/0
+# a release.yaml whose blob differs from the merge base's is a change; the same blob is not; a removed one is.
+scenario ip-blob-changed; echo '[{"filename":"hangar-prod/prod/release.yaml"}]' > "$FX/files.json"; echo '{"hangar-prod/prod/release.yaml":"old"}' > "$FX/base-blobs.json"; run
+expect "ip-blob-changed: different blob: event, no n/a" "$(events)/$(na_posts)" 1/0
+scenario ip-blob-same; echo '[{"filename":"hangar-prod/prod/release.yaml"}]' > "$FX/files.json"; echo '{"hangar-prod/prod/release.yaml":"new"}' > "$FX/base-blobs.json"; run
+expect "ip-blob-same: same blob: n/a, no event" "$(na_posts)/$(events)" 1/0
+scenario ip-blob-removed; echo '[{"filename":"docs/a.md"}]' > "$FX/files.json"; echo '{"hangar-prod/prod/release.yaml":"old"}' > "$FX/base-blobs.json"; run
+expect "ip-blob-removed: a removed release file is a change: no n/a" "$(na_posts)" 0
+scenario ip-tree-truncated; echo '[{"filename":"docs/a.md"}]' > "$FX/files.json"; touch "$FX/tree-truncated"; run
+expect "ip-tree-truncated: nothing posted, no event, exit 0" "$(na_posts)/$(events)/$(cat "$FX/rc")" 0/0/0
+scenario ip-compare-fails; echo '[{"filename":"docs/a.md"}]' > "$FX/files.json"; touch "$FX/compare-fail"; run
+expect "ip-compare-fails: nothing posted" "$(na_posts)/$(events)" 0/0
+scenario ip-no-release-change; echo '[{"filename":"docs/a.md"}]' > "$FX/files.json"; run
+expect "ip-no-release-change: n/a" "$(na_posts)/$(events)" 1/0
 # the neutral n/a is satisfied wherever the catalog reads image-promotion (glidepath-catalog.neutralOkJq): success, only for n/a.
 ok_jq="$(grep -F '(if .conclusion == "neutral" and' charts/glidepath-catalog/templates/_helpers.tpl | head -1)"
 [[ -n "${ok_jq}" ]] || { echo "FAIL neutralOkJq not found in the rendered detect-bypass-merge"; fail=1; }

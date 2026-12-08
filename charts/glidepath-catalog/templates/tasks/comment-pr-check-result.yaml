@@ -717,29 +717,30 @@ spec:
         # hand-edit-branch image release would then pass unpromoted. No answer: nothing is posted, the check stays unsatisfied.
         [[ -z "${skip}" ]] || { echo "${skip}"; [[ -z "${skip_confirmed}" ]] || na_image_promotion "${skip}"; exit 0; }
         # Only a Flight environment's release file is promoted (a cloud pin PR keeps its own copy at deploy).
-        # The file list is fetched on its own. This step runs without -e and never fails the gate, so a failed read is handled here: no
-        # promotion is asked and the log says the read failed (it must not read as "no release file"); `/retest <gate>-` asks again.
-        # Every page of the file list is read (100 per page, up to 30 pages = GitHub's 3000-file cap): "no release file" is
-        # concluded only from a complete list. A page that fails, or a list that may be cut short, is not "no release file".
-        pr_files="[]"; files_complete=""
-        for page in $(seq 1 30); do
-          chunk="$(gh_ "https://api.github.com/repos/${owner}/${repo}/pulls/${pr_number}/files?per_page=100&page=${page}")" \
-            || { echo "warn: could not read #${pr_number}'s files from GitHub: no promotion asked (\`/retest ${GATE_NAME}-\` asks again)" >&2; exit 0; }
-          pr_files="$(jq -c --argjson more "${chunk}" '. + $more' <<<"${pr_files}")" \
-            || { echo "warn: could not parse #${pr_number}'s files page ${page}: no promotion asked" >&2; exit 0; }
-          [[ "$(jq -r 'length' <<<"${chunk}")" -ge 100 ]] || { files_complete=yes; break; }
-        done
-        if jq -e '[.[].filename | select(test("^[^/]+/[^/]+/release\\.yaml$"))] | length > 0' >/dev/null <<<"${pr_files}"; then :
-        elif [[ -n "${files_complete}" ]]; then
+        # Whether this commit changes one is read from the commit itself, not from the PR's file list (which is capped, paged and
+        # follows the PR's head, not this run's head_sha): the blob SHA of every <cluster>/<env>/release.yaml in head_sha's tree
+        # against the same paths in the merge base's tree (added, removed or a different blob = changed). A truncated tree or a
+        # failed read proves nothing: no promotion is asked, no n/a is posted, and `/retest <gate>-` asks again.
+        base_ref="$(jq -r '.base.ref // empty' <<<"${pr}")"
+        release_blobs() { # <tree sha>: {"<path>": "<blob sha>"} of the release files, failing on a truncated tree
+          gh_ "https://api.github.com/repos/${owner}/${repo}/git/trees/$1?recursive=1" \
+            | jq -ce 'if .truncated then error("truncated") else [.tree[] | select(.type == "blob" and (.path | test("^[^/]+/[^/]+/release\\.yaml$"))) | {key: .path, value: .sha}] | from_entries end'
+        }
+        release_changed=""
+        {
+          [[ -n "${base_ref}" ]] \
+            && merge_base="$(gh_ "https://api.github.com/repos/${owner}/${repo}/compare/${base_ref}...${head_sha}" | jq -er '.merge_base_commit | .commit.tree.sha')" \
+            && head_tree="$(gh_ "https://api.github.com/repos/${owner}/${repo}/git/commits/${head_sha}" | jq -er '.tree.sha')" \
+            && base_blobs="$(release_blobs "${merge_base}")" \
+            && head_blobs="$(release_blobs "${head_tree}")" \
+            && release_changed="$(jq -nr --argjson h "${head_blobs}" --argjson b "${base_blobs}" \
+              '([$h | keys[] as $k | select($h[$k] != $b[$k])] + [$b | keys[] as $k | select($h[$k] == null)]) | length > 0')"
+        } 2>/dev/null
+        [[ "${release_changed}" == true || "${release_changed}" == false ]] \
+          || { echo "warn: could not read #${pr_number}'s release files (git trees of ${head_sha:0:7} and its merge base, or a tree too large) from GitHub: no promotion asked, no n/a posted (\`/retest ${GATE_NAME}-\` asks again)" >&2; exit 0; }
+        if [[ "${release_changed}" == false ]]; then
           echo "#${pr_number} changes no <cluster>/<env>/release.yaml: nothing to promote"
-          # The files were read by PR number, the n/a goes to head_sha: read the head again, and post only if it did not move while the
-          # pages were read (then the list describes head_sha). A newer commit's gates decide for that commit.
-          now_head="$(gh_ "https://api.github.com/repos/${owner}/${repo}/pulls/${pr_number}" | jq -r .head.sha)" || now_head=""
-          [[ "${now_head}" == "${head_sha}" ]] \
-            || { echo "#${pr_number}'s head moved while its files were read (${head_sha:0:7} to ${now_head:0:7}): no n/a posted on ${head_sha:0:7}" >&2; exit 0; }
-          na_image_promotion "#${pr_number} changes no <cluster>/<env>/release.yaml, so it is not a release PR"; exit 0
-        else
-          echo "warn: #${pr_number}'s file list may be incomplete (3000 files): no promotion asked, no n/a posted" >&2; exit 0
+          na_image_promotion "#${pr_number} changes no <cluster>/<env>/release.yaml in ${head_sha:0:7}, so it is not a release PR"; exit 0
         fi
         # A gate advisory for this app (releaseGuardrailOverridesByApp) keeps its red check, but finishing last it must
         # still ask, or a release whose advisory gate happened to finish after the required ones would never promote.
