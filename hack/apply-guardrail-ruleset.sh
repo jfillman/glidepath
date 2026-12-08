@@ -87,7 +87,7 @@ body_for() { # OWNER/REPO -> the ruleset JSON, without that app's per-app adviso
   bypass_actors: $bypass,
   rules: [
     {type: "deletion"}, {type: "non_fast_forward"},
-    {type: "pull_request", parameters: {required_approving_review_count: $approvals, dismiss_stale_reviews_on_push: false,
+    {type: "pull_request", parameters: {required_approving_review_count: $approvals, dismiss_stale_reviews_on_push: false, require_code_owner_review: false,
       required_reviewers: [], require_last_push_approval: ($approvals > 0), required_review_thread_resolution: false,
       allowed_merge_methods: ["merge","squash","rebase"]}},
     {type: "required_status_checks", parameters: {strict_required_status_checks_policy: false,
