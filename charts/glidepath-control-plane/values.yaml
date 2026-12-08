@@ -630,9 +630,9 @@ policyValidation:
 # cluster-external-secret.yaml). The values live in the platform's Infisical project under itsm-<key>; this chart
 # never holds one. Off until a change tool is configured in the catalog.
 itsm:
-  # Pipeline trust T4 step 3: true where the catalog has a change-management provider (catalog itsm.provider servicenow or webhook).
-  # Forwarded to every app's glidepath-app itsm.enabled, which maps the release-outcome and rollback itsm close tasks to
-  # release-record-writer. It must say what the catalog renders: true with no provider refuses those notification runs.
+  # Forwarded to every app's glidepath-app itsm.enabled, which since SEC-5b is accepted and ignored: the app chart always maps the
+  # release-outcome and rollback itsm close tasks to release-record-writer (the catalog always has them, Skipped without a provider).
+  # Setting it right or wrong changes nothing; it is kept so existing values files render, and will be removed.
   enabled: false
   credentials:
     enabled: false

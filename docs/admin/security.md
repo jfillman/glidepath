@@ -243,13 +243,12 @@ What each part does.
   reads `app-secrets` and writes the Testkube namespace). It has an `imagePullSecrets` reference so its pod can pull the toolbox image;
   nothing else.
 - **`pipeline-runner`** lost `create` on `pipelineruns` and `taskruns` (it keeps get/list/watch: `stage-debrief` and
-  `comment-pr-check-result` read their own run). Its other grants are unchanged in this release: `app-secrets` `get` by name, and
-  ConfigMaps get/list/create/patch/delete in its own namespace (see "Known, accepted gaps" below).
-- **Split task accounts (pipeline trust T4, in progress).** `pipeline-runner` still holds the release-record write, the
-  `app-secrets` read and the Testkube grants, so one flawed catalog task reaches all of them until step 6 removes them. The
+  `comment-pr-check-result` read their own run). Since SEC-5b its ConfigMap grant is `get` and `list` in its own namespace only: no create, patch,
+  update or delete (see "Split task accounts" below). Its other grants are unchanged: `app-secrets` `get` by name.
+- **Split task accounts (pipeline trust T4, in progress).** `pipeline-runner` no longer writes a ConfigMap (SEC-5b, step 6). It still holds the
+  `app-secrets` read and the Testkube grants, so one flawed catalog task reaches those. The
   glidepath-app chart renders three accounts that take those powers apart (`templates/identity/task-accounts.yaml`, step 2), and
-  since step 3 the writer, Clearance-token and test tasks run as them (the next paragraph). `pipeline-runner` has lost nothing yet:
-  a task a run does not map still works, and the policy that would refuse the old mapping is a later step. Each holds exactly the rights below and the
+  since step 3 the writer, Clearance-token and test tasks run as them (the next paragraph). Each holds exactly the rights below and the
   chart test (`charts/glidepath-app/tests/pipeline_least_privilege_test.py`) fails if a chart change binds one more to any of them.
   None of the three can create a PipelineRun, TaskRun or pod, request a ServiceAccount token, impersonate, delete, or read a Secret
   beyond what is listed.
@@ -271,7 +270,7 @@ What each part does.
   | `open-release-pr` (Pipeline `release`) | `release-record-writer` | Trigger templates (flow `release` stage, promote, rollback); generated flow file for a release-rooted flow |
   | `mark-release-merged`, `itsm-implement` (`bypass-merge-check`) | `release-record-writer` | `pull-request-merged.yaml` |
   | `verify-change` or `verify-change-advisory` (`itsm-check`) | `release-record-writer` | `pull-request-itsm.yaml` (also the pin-PR gate files) |
-  | `itsm-close` (`release-outcome-notify`), `itsm-close-rolled-back` (`release-rollback-notify`) | `release-record-writer` | `release-outcome-trigger.yaml`, `release-rollback-trigger.yaml` (chart value `itsm.enabled`; the tasks are always in the Pipelines, Skipped without a provider) |
+  | `itsm-close` (`release-outcome-notify`), `itsm-close-rolled-back` (`release-rollback-notify`) | `release-record-writer` | `release-outcome-trigger.yaml`, `release-rollback-trigger.yaml` (mapped unconditionally; the tasks are always in the Pipelines, Skipped without a provider) |
   | `join-release` (`clearance-gate-check`, a finally task) | `release-record-writer` | `pull-request-clearance-gate.yaml` |
   | `fetch`, `register` or `register-advisory`, `render-check` (`clearance-gate-check`) | `clearance-gate` | `pull-request-clearance-gate.yaml` |
   | `agent-gates` (`agent-gates-check`), `review` (`agent-definitions-check`), `release` (`agent-release`) | `clearance-gate` | `pull-request-agent-gates.yaml` (app and gitops repo), `pull-request-agent-definitions.yaml`, `push-agent-release.yaml` |
@@ -283,9 +282,11 @@ What each part does.
   `itsm-implement` task exists only where the catalog has a change-management provider (`itsm.provider`). `itsm-close` and
   `itsm-close-rolled-back` are always in `release-outcome-notify` and `release-rollback-notify` (SEC-5a): a `when` on the provider
   Skips them while it is `none`, so a mapping for them is never refused. The onboarding task (`deliver-onboarding-files`) fills in the right names from what the catalog renders
-  (`task_names`, from the same helpers the Pipelines use); the glidepath-app chart cannot see the catalog, so the two Triggers that
-  start the itsm close tasks need the chart value `itsm.enabled: true` where the catalog has a provider (default `false`, which leaves
-  those two tasks on `pipeline-runner`; set it wrongly to `true` and every release-outcome and rollback notification run is refused).
+  (`task_names`, from the same helpers the Pipelines use); the glidepath-app chart cannot see the catalog, so since SEC-5b the two Triggers that
+  start the itsm close tasks always map them to `release-record-writer`, whatever the catalog's provider. The chart value `itsm.enabled`
+  is still accepted but changes nothing (it used to be the switch, and set wrongly every notification run was refused). **Order of
+  rollout:** the catalog (SEC-5a, which always has the two tasks) goes before this app chart; a new app chart on an older catalog
+  that lacks the tasks has its outcome and rollback runs refused by Tekton.
   The chart tests (`pipeline_least_privilege_test.py`, `cicd_run_admission_test.py`) render every Trigger template and every onboarding
   template for each catalog variant and compare the mapping with the tasks the catalog Pipeline has. A `glidepath-api` rerun copies the
   run's `taskRunSpecs` (item 6 of "What is not closed"), so the mapping survives a rerun; the cluster policy that holds `glidepath-api`
@@ -299,8 +300,8 @@ What each part does.
   finally tasks nor pass a result from one finally task to another, and `comment-pr-check-result` is a finally task whose
   verdict and resolved pull request number a following `record-gate-verdict` would need, and whose promotion decision must read the
   ledger after the write (two gates finishing together depend on it). So `record-gate-verdict` is not in a Pipeline and
-  `comment-pr-check-result` still writes the ledger as `pipeline-runner`; step 6 (removing the record write from `pipeline-runner`)
-  cannot go ahead until that write has a home. Ways to give it one, not built: (a) a finally `record-gate-verdict` that computes the
+  `comment-pr-check-result` wrote the ledger as `pipeline-runner` until the gate-verdict API took it (below); step 6 (removing the record write
+  from `pipeline-runner`) waited for that. Ways to give it one, not built: (a) a finally `record-gate-verdict` that computes the
   verdict itself from the tasks' `$(tasks.<name>.status)` values, finds the pull request from the run's `pipelinesascode.tekton.dev/pull-request`
   label (the writer can `get` PipelineRuns) and the commit from `revision`, with the promotion decision waiting a bounded time for its own
   gate's ledger entry before it reads the others (this restores the write-then-read order a Pipeline cannot express); (b) the
@@ -311,8 +312,8 @@ What each part does.
   pod claims), derives the verdict, PR, commit and gate from the run and its TaskRuns, and patches the ledger as its own account, once per
   run. Its only ConfigMap right is `patch` in each app's `-cicd` namespace (glidepath-app `identity/glidepath-api-gate-ledger.yaml`), and
   the control plane's `gate-ledger-writes` policy (Deny from the start) admits only the `gate.<sha12>.<gate>` and `gateRun.<sha12>.<gate>`
-  keys of an existing release record. The default is still `direct` (the step patches as `pipeline-runner`) until glidepath-api serves the
-  route everywhere; after the switch, step 6 can remove `pipeline-runner`'s ConfigMap writes once the two gate reports below have moved too.
+  keys of an existing release record. The catalog default is now `api` (SEC-5a); `direct` (the step patches as `pipeline-runner`) is the old behaviour. Since SEC-5b
+  `pipeline-runner` has no ConfigMap write, so an app still on `direct` fails the ledger patch with a 403.
   CG-1 (change-aware release gates) gives glidepath-api one more ConfigMap right, `create` (glidepath-app
   `identity/glidepath-api-change-kind.yaml`), for its change classification store `change-kind-pr-<n>` (api.md,
   [Change classification](api.md#change-classification)). The control plane's `change-kind-writes` policy (Deny from the start)
@@ -332,7 +333,7 @@ What each part does.
   result, no report: the comment falls back to the summary), checks that its chunks add up to that digest, and reads no ConfigMap for
   those two gates. So no account gains a right, no token audience or endpoint is added, and a report can no longer be supplied by another pod of the
   namespace (any `pipeline-runner` pod could write any run's `gate-report-<run>` before). A report is still a display artifact: a gate's
-  own pod can say anything in it, as before. The default is `configmap` (renders as before); `clearance-gate` keeps its ConfigMap under
+  own pod can say anything in it, as before. The catalog default is now `log` (SEC-5a); `configmap` is the old behaviour and, since SEC-5b, fails with a 403 for these two gates because `pipeline-runner` can no longer create the ConfigMap. `clearance-gate` keeps its ConfigMap under
   its own account (`gate-report-writes`). Hangar `specs/plans/pipeline-trust-t4-split-runner.md`, "Addendum: the last runner gate
   reports", compares this with moving the tasks to `clearance-gate` and with a glidepath-api route.
 
@@ -770,10 +771,9 @@ What is not closed, in the order to do it:
    OCI layout from a read-only mount; no other catalog task runs git there (`deliver-onboarding-files` clones into its own directory). `build-artifact` still
    builds and publishes in one pod (different containers; only `publish` mounts the credential and it now validates the path);
    splitting it into two tasks is not done.
-3. **`pipeline-runner` still writes every `release-tracking-*` ConfigMap, namespace-wide, and still reads `app-secrets`**, for every
-   catalog task. Only the release tasks (`open-release-pr`, `mark-release-merged`, `itsm-change`, `itsm-gate`, `clearance-gate`,
-   `comment-pr-check-result`, `resolve-release-tracking`) should write them. Splitting `pipeline-runner` into a release-record
-   writer, a gate account and a read-mostly account is the change that makes (b) need a catalog-task compromise, not a token.
+3. **`pipeline-runner` still reads `app-secrets`** (and every ConfigMap of its namespace, read only), for every catalog task. Since
+   SEC-5b it writes no ConfigMap: the release record is written by `release-record-writer`, the gate ledger by glidepath-api and
+   the gate reports are logs. Splitting off a read-mostly account for the `app-secrets` read is what remains.
 4. **The Clearance audience is still minted for `pipeline-runner`.** Clearance trusts `app-*-cicd/pipeline-runner` as registrar
    (`CLEARANCE_VERIFIERS`). A dedicated `clearance-gate` ServiceAccount, plus a policy that only that account may hold a token
    of the `clearance` audience (the shape of the catalog-token policy Autopilot already has), needs Clearance to trust it first.
