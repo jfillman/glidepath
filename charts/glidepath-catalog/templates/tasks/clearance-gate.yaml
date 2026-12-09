@@ -485,6 +485,16 @@ spec:
         : > /work/joins.jsonl
         : > /work/protection.jsonl
         for f in /work/eval/*/change.json; do
+          # What this registration was rendered from, so a tree that differs from the deploy-time one can be diagnosed from this log
+          # alone: the render inputs (runtime and where it came from, the observability block, the chart the gate rendered and the one
+          # the Application pins) and every object's digest (the tree is the digest of the sorted "<object>:<digest>" lines).
+          rin="/work/observability/$(jq -r '.cluster + "__" + .env' "${f}").inputs.json"
+          echo "register $(jq -r '"\(.cluster)/\(.env)"' "${f}"): tree $(jq -r .treeDigest "${f}")"
+          if [[ -s "${rin}" ]]; then echo "  render inputs: $(jq -c . "${rin}")"; else echo "  render inputs: none recorded (no observability block was injected)"; fi
+          if [[ "$(jq -r '.chartParity // ""' "${rin}" 2>/dev/null)" == differs ]]; then
+            echo "  WARNING: the Application pins a chart other than the one rendered here ($(jq -c '.applicationChart' "${rin}") vs $(jq -r .gateChart "${rin}")): the tree may differ from the one Argo CD renders"
+          fi
+          jq -r '.objects[] | "  \(.digest) \(.op) \(.apiVersion)/\(.kind)/\(.namespace)/\(.name)"' "${f}"
           out="$(curl --silent --show-error --max-time 30 --retry 2 --retry-connrefused -w '\n%{http_code}' \
                    -H "Authorization: Bearer $(cat /var/run/secrets/clearance/clearance-token)" \
                    -H "Content-Type: application/json" --data @"${f}" "${CLEARANCE_URL%/}/v1/clearances" || true)"

@@ -619,6 +619,9 @@ outcomeRelay:
 #   clusters:
 #     hangar-prod: { repoURL: https://github.com/acme/platform-prod.git, path: policies, revision: main }
 # The GitHub App must be installed on that repo (it is on every repo Apron creates).
+# tenantsRepoURL (optional, same placeholders, also per cluster): the cluster's tenants repository, where its
+# tenant-onboarding ApplicationSet reads tenants/<app>/<env>/identity.yaml. The broker reads the app's runtime and chart pin
+# there for the clearance gate, which fails closed for a cluster other than the control plane's without it.
 policyValidation:
   repoURL: "https://github.com/{owner}/gitops-{cluster}.git"
   path: 30-policy
