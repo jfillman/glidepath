@@ -66,6 +66,9 @@ type policySource struct {
 	// tenants/<app>/<env>/identity.yaml; {owner} and {cluster} are substituted), read for the app's per-environment runtime
 	// and chart pin. Optional: without it the answer carries no identity and the clearance gate refuses to render for the cluster.
 	TenantsRepoURL string `json:"tenantsRepoURL,omitempty"`
+	// TenantsRevision is the tenants repository's branch or commit (default main, the revision its ApplicationSet generator reads):
+	// never the policy repository's revision, which need not exist there.
+	TenantsRevision string `json:"tenantsRevision,omitempty"`
 }
 
 // policySources is the control plane's policyValidation value (POLICY_SOURCES): a default with {owner} and {cluster}
@@ -151,9 +154,15 @@ func (s *policySources) resolve(cluster, owner string) (policySource, error) {
 		if o.TenantsRepoURL != "" {
 			src.TenantsRepoURL = o.TenantsRepoURL
 		}
+		if o.TenantsRevision != "" {
+			src.TenantsRevision = o.TenantsRevision
+		}
 	}
 	src.RepoURL = strings.NewReplacer("{cluster}", cluster, "{owner}", owner).Replace(src.RepoURL)
 	src.TenantsRepoURL = strings.NewReplacer("{cluster}", cluster, "{owner}", owner).Replace(src.TenantsRepoURL)
+	if src.TenantsRevision == "" {
+		src.TenantsRevision = "main"
+	}
 	if src.TenantsRepoURL != "" && !githubRepoRE.MatchString(src.TenantsRepoURL) {
 		return src, fmt.Errorf("tenants repository %q for cluster %s is not a https://github.com/<owner>/<repo> URL", src.TenantsRepoURL, cluster)
 	}
@@ -508,7 +517,7 @@ func tenantIdentityFor(appCreds *githubapp.Creds, src policySource, app string) 
 	if err != nil {
 		return nil, err
 	}
-	commit, err := resolveCommit(readToken, owner, repo, src.Revision)
+	commit, err := resolveCommit(readToken, owner, repo, src.TenantsRevision)
 	if err != nil {
 		return nil, err
 	}

@@ -71,8 +71,8 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
      The register step logs the render inputs (runtime and its source, the observability block, the chart rendered and the
      chart the Application pins, with a warning when they differ) and every object's digest. The gate renders the chart
      baked into the validator image (or the app's own `deploy.chart`), not the Application's identity.yaml pin: the chart
-     is fetched before the destination's facts are known, so a pin that differs is reported, not rendered. The trees are then equal, so
-     the clearance a PR earned is found by tree when Argo CD syncs it. Then the object diff: **every rendered object**
+     is fetched before the destination's facts are known, so a pin that differs is reported, not rendered. When the render inputs match (the chart source the Application pins included, which the register log checks and warns about), the trees are equal, so
+     the clearance a PR earned is found by tree when Argo CD syncs it; a pin mismatch warning does not establish equality. Then the object diff: **every rendered object**
      is listed, the ones the PR does not touch with `op: unchanged` (never tiered; a grant needs the whole tree, and
      Clearance's token carries them with `changed: false`), each added, removed or changed object with the JSON
      pointers of the fields that changed and its new images, every object's digest and the **tree digest** (what a

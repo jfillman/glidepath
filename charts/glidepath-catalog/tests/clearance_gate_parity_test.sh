@@ -158,7 +158,7 @@ CURL
 }
 obs() { yq -o=json -I0 .observability "$1" 2>/dev/null; }   # the block a file appends to the injected values
 w="$d/clusters"; mkdir -p "$w/broker" "$w/observability"
-printf 'hangar-dev|prod|default|true\nhangar-prod|prod|default|true\nhangar-qa|prod|default|true\nhangar-lab|prod|default|true\nhangar-old|prod|default|true\nhangar-bad|prod|default|true\nhangar-noid|prod|default|true\nhangar-stage|prod|default|false\n' > "$w/plan.txt"
+printf 'hangar-dev|prod|default|true\nhangar-prod|prod|default|true\nhangar-qa|prod|default|true\nhangar-lab|prod|default|true\nhangar-old|prod|default|true\nhangar-bad|prod|default|true\nhangar-absent|prod|default|true\nhangar-other|prod|default|true\nhangar-noid|prod|default|true\nhangar-stage|prod|default|false\n' > "$w/plan.txt"
 printf 'observability:\n  namespace: "dev-obs"\n  instrumentation: "dev-obs/auto"\n  runtime: "python"\n' > "$w/observability/dev-values.yaml"
 # prod: its own facts, the environment's runtime from identity.yaml (java), and an Application pin (v0.3.173) that is the gate's chart
 echo '{"clusterDefaults":true,"observability":{"namespace":"obs-prod","instrumentation":"obs-prod/hangar"},"defaultChart":{"repoURL":"https://example.test/o/airframe.git","path":"charts/airframe-application","targetRevision":"v0.3.173"},"identity":{"runtimes":{"prod":"java"},"charts":{}}}' > "$w/broker/hangar-prod.json"
@@ -170,6 +170,10 @@ echo '{"observability":{"namespace":"obs-old","instrumentation":"obs-old/hangar"
 echo '{"clusterDefaults":false,"clusterDefaultsError":"cluster-defaults.yaml does not parse"}' > "$w/broker/hangar-bad.json"
 # noid: the facts are there but the broker has no tenants repository for the cluster, so no identity.yaml
 echo '{"clusterDefaults":true,"observability":{"namespace":"obs","instrumentation":"obs/hangar"}}' > "$w/broker/hangar-noid.json"
+# absent: the broker found no cluster-defaults.yaml (an explicit clusterDefaults:false): unreadable, never the older-broker fallback or "sets none"
+echo '{"clusterDefaults":false,"identity":{"runtimes":{"prod":"java"},"charts":{}}}' > "$w/broker/hangar-absent.json"
+# other: identity.yaml files exist for other environments only, not for prod: the gate does not substitute an empty runtime
+echo '{"clusterDefaults":true,"observability":{"namespace":"obs","instrumentation":"obs/hangar"},"identity":{"runtimes":{"staging":"java"},"charts":{}}}' > "$w/broker/hangar-other.json"
 # (hangar-lab has no answer: the broker fails)
 dev_cluster=hangar-dev runtime=python fetch_facts "$w"
 expect "two clusters: the control-plane cluster without an identity answer uses the ConfigMap's block and runtime" \
@@ -181,7 +185,7 @@ expect "two clusters: another cluster's block can be appended to the injected va
   "$({ printf 'appName: a\nnamespace:\n  labels:\n    x: "y"\n'; cat "$w/observability/hangar-prod__prod.yaml"; } | yq -o=json -I0 .observability.namespace)" '"obs-prod"'
 expect "two clusters: a cluster that sets none, with no runtime, injects nothing" "$(wc -c < "$w/observability/hangar-qa__prod.yaml" | tr -d ' ')" 0
 [[ ! -e "$w/observability/hangar-qa__prod.yaml.unreadable" ]] && echo "ok   two clusters: a cluster that sets none is not unreadable" || { echo "FAIL qa unreadable"; fail=1; }
-for c in lab bad noid; do
+for c in lab bad noid absent other; do
   [[ -s "$w/observability/hangar-${c}__prod.yaml.unreadable" ]] && echo "ok   two clusters: hangar-${c} fails closed ($(head -c 90 "$w/observability/hangar-${c}__prod.yaml.unreadable")...)" || { echo "FAIL hangar-${c} is not marked unreadable"; fail=1; }
 done
 expect "old broker: today's behaviour (its block, the ConfigMap's runtime), not a failure" \
@@ -192,6 +196,22 @@ expect "old broker: the inputs record the fallback" "$(jq -r .legacyFallback "$w
 [[ ! -e "$w/observability/hangar-stage__prod.yaml" ]] && echo "ok   two clusters: an unregistered environment has no inputs" || { echo "FAIL unregistered environment"; fail=1; }
 expect "render inputs are recorded: runtime, its source, parity with the pinned chart" \
   "$(jq -r '[.runtime, .runtimeSource, .chartParity, .observability.namespace] | join(",")' "$w/observability/hangar-prod__prod.inputs.json")" "java,identity.yaml,match,obs-prod"
+expect "clusterDefaults:false is not the older-broker fallback" "$(grep -c 'legacy observability fallback' "$w/pick.log")" 1   # only hangar-old
+# the Application's pin is compared on every coordinate: the same repository and revision at another path differs
+echo '{"clusterDefaults":true,"observability":{"namespace":"o","instrumentation":"o/h"},"identity":{"runtimes":{"prod":"java"},"charts":{"prod":{"path":"charts/other"}}}}' > "$w/broker/hangar-prod.json"
+dev_cluster=hangar-dev runtime=python fetch_facts "$w"
+expect "a pin with another path is a mismatch" "$(jq -r .chartParity "$w/observability/hangar-prod__prod.inputs.json")" differs
+# an own chart (deploy.chart) is compared with the pin too
+mkdir -p "$w/chart-resolved"; echo '{"repoURL":"https://example.test/o/airframe.git","path":"charts/airframe-application","targetRevision":"v0.3.1"}' > "$w/chart-resolved/hangar-prod__prod.json"
+printf 'hangar-dev|prod|default|true\nhangar-prod|prod|/work/charts/1/charts/airframe-application|true\n' > "$w/plan2.txt"; cp "$w/plan.txt" "$w/plan.bak"; cp "$w/plan2.txt" "$w/plan.txt"
+echo '{"clusterDefaults":true,"observability":{"namespace":"o","instrumentation":"o/h"},"defaultChart":{"repoURL":"https://example.test/o/airframe.git","path":"charts/airframe-application","targetRevision":"v0.3.173"},"identity":{"runtimes":{"prod":"java"},"charts":{}}}' > "$w/broker/hangar-prod.json"
+dev_cluster=hangar-dev runtime=python fetch_facts "$w"
+expect "an own chart at another revision than the Application's pin is a mismatch" "$(jq -r .chartParity "$w/observability/hangar-prod__prod.inputs.json")" differs
+echo '{"repoURL":"https://example.test/o/airframe","path":"charts/airframe-application","targetRevision":"v0.3.173"}' > "$w/chart-resolved/hangar-prod__prod.json"
+dev_cluster=hangar-dev runtime=python fetch_facts "$w"
+expect "an own chart equal to the pin (a trailing .git aside) matches" "$(jq -r .chartParity "$w/observability/hangar-prod__prod.inputs.json")" match
+cp "$w/plan.bak" "$w/plan.txt"
+echo '{"clusterDefaults":true,"observability":{"namespace":"o","instrumentation":"o/h"},"identity":{"runtimes":{"prod":"java"},"charts":{"prod":{"targetRevision":"v0.3.179"}}}}' > "$w/broker/hangar-prod.json"
 # an Application pinned to another chart than the gate's default is recorded as differing (the register step warns)
 echo '{"clusterDefaults":true,"observability":{"namespace":"o","instrumentation":"o/h"},"identity":{"runtimes":{"prod":"java"},"charts":{"prod":{"targetRevision":"v0.3.179"}}}}' > "$w/broker/hangar-prod.json"
 dev_cluster=hangar-dev runtime=python fetch_facts "$w"
@@ -208,6 +228,14 @@ expect "unreadable observability: the render task did not render it" "$(ls "$w2"
 expect "unreadable observability: the environment is render-failed" "$(cat "$w2/w/eval/hangar-prod__prod/status")" render-failed
 expect "unreadable observability: the step fails" "$(cat "$w2/ingest.rc")" 1
 grep -q "the broker could not say" "$w2/render.log" && echo "ok   unreadable observability: the log says why" || { echo "FAIL unreadable observability: no reason in the log"; fail=1; }
+
+# The trusted ingest refuses an environment whose observability inputs were unreadable, whatever the (untrusted) render task says.
+run ingest-marker
+w3="$d/ingest-marker"; touch "$d/vol-ingest-marker/trusted/observability/hangar-prod__prod.yaml.unreadable" 2>/dev/null || { mkdir -p "$d/vol-ingest-marker/trusted/observability"; touch "$d/vol-ingest-marker/trusted/observability/hangar-prod__prod.yaml.unreadable"; }
+rm -rf "$w3/w"; mkdir -p "$w3/w"
+sstep "$d/task.yaml" ingest | loc "$w3/w" x "$d/vol-ingest-marker/rendered" "$d/vol-ingest-marker/trusted" x > "$w3/ingest2.sh"
+( cd "$w3/w" && env PATH="$d/bin:$PATH" PHASE=decide PIPELINE_RUN=run-1 GATE=clearance-gate APP_NAME=gate-api NAMESPACE=app-gate-api-cicd RENDER_ONLY=false bash "$w3/ingest2.sh" ) > "$w3/ingest2.log" 2>&1
+expect "ingest: a render the task calls ok is refused when the environment's observability marker exists" "$(cat "$w3/w/eval/hangar-prod__prod/status" 2>/dev/null) $(ls "$w3/w/eval/hangar-prod__prod/change.json" 2>/dev/null | wc -l | tr -d ' ')" "render-failed 0"
 
 # --- The real chart: the gate's tree against a CMP-style render (what Argo CD's Clearance plugin renders: the chart at its pinned tag
 # with the Application's own inputs, including observability.runtime), and the gate failing closed when it cannot know them. ---------
@@ -278,6 +306,10 @@ PY
   grep -q 'broker has no clusterDefaults; using legacy observability fallback (glidepath#319)' "$d/real-legacy/pick.log" && echo "ok   old broker, real chart: the fetch log carries the warning" || { echo "FAIL: no legacy warning in the fetch log"; fail=1; }
   runreal real-legacy-none "${old}" ""
   expect "old broker with no ConfigMap runtime: today's tree (no runtime), not failed" "$(cat "$d/real-legacy-none/ingest.rc") $(jq -r .treeDigest "$(change real-legacy-none)" 2>/dev/null)" "0 $(cmp_tree "")"
+  runreal real-otherenv '{"clusterDefaults":true,"observability":{"namespace":"obs-prod","instrumentation":"obs-prod/hangar"},"identity":{"runtimes":{"staging":"java"},"charts":{}}}' "java"
+  expect "identity.yaml only for another environment: the gate fails closed" "$(cat "$d/real-otherenv/ingest.rc")$(ls "$(change real-otherenv)" 2>/dev/null | wc -l | tr -d ' ')" 10
+  runreal real-nodefaults '{"clusterDefaults":false,"identity":{"runtimes":{"prod":"java"},"charts":{}}}' "java"
+  expect "clusterDefaults:false: the gate fails closed, not the older-broker fallback" "$(cat "$d/real-nodefaults/ingest.rc")$(ls "$(change real-nodefaults)" 2>/dev/null | wc -l | tr -d ' ')" 10
   runreal real-noid '{"clusterDefaults":true,"observability":{"namespace":"obs-prod","instrumentation":"obs-prod/hangar"}}' "java"
   expect "no identity.yaml facts for a cluster: the gate fails closed" "$(cat "$d/real-noid/ingest.rc")$(ls "$(change real-noid)" 2>/dev/null | wc -l | tr -d ' ')" 10
 

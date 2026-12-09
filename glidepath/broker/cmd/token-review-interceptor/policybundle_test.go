@@ -172,6 +172,13 @@ func TestResolveTenantsRepo(t *testing.T) {
 	if src, err := s.resolve("edge", "jfillman"); err != nil || src.TenantsRepoURL != "https://github.com/acme/t-edge" {
 		t.Errorf("override: %+v %v", src, err)
 	}
+	if src, _ := s.resolve("hangar-prod", "jfillman"); src.TenantsRevision != "main" || src.Revision != "main" {
+		t.Errorf("the tenants revision defaults to main on its own: %+v", src)
+	}
+	pinned := &policySources{policySource: policySource{RepoURL: "https://github.com/o/r", Revision: "abc1234", TenantsRepoURL: "https://github.com/o/t"}}
+	if src, _ := pinned.resolve("x", "y"); src.Revision != "abc1234" || src.TenantsRevision != "main" {
+		t.Errorf("a policy revision pin must not become the tenants revision: %+v", src)
+	}
 	bad := &policySources{policySource: policySource{RepoURL: "https://github.com/o/r", TenantsRepoURL: "file:///x"}}
 	if _, err := bad.resolve("x", "y"); err == nil {
 		t.Error("a non-GitHub tenants repository must be refused")

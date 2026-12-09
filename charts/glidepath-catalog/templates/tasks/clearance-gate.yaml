@@ -495,7 +495,7 @@ spec:
             echo "  WARNING: clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319): the runtime is the control-plane ConfigMap's, not identity.yaml's"
           fi
           if [[ "$(jq -r '.chartParity // ""' "${rin}" 2>/dev/null)" == differs ]]; then
-            echo "  WARNING: the Application pins a chart other than the one rendered here ($(jq -c '.applicationChart' "${rin}") vs $(jq -r .gateChart "${rin}")): the tree may differ from the one Argo CD renders"
+            echo "  WARNING: the Application pins a chart other than the one rendered here ($(jq -c '.applicationChart' "${rin}") vs $(jq -c .gateChart "${rin}")): the tree may differ from the one Argo CD renders"
           fi
           jq -r '.objects[] | "  \(.digest) \(.op) \(.apiVersion)/\(.kind)/\(.namespace)/\(.name)"' "${f}"
           out="$(curl --silent --show-error --max-time 30 --retry 2 --retry-connrefused -w '\n%{http_code}' \

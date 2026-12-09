@@ -346,6 +346,7 @@ spec:
           if [[ "$(echo "${resolved}" | jq -r --arg r "${DEFAULT_CHART_REPO_URL}" --arg p "${DEFAULT_CHART_PATH}" --arg v "${DEFAULT_CHART_REVISION}" \
                '.repoURL != $r or (.chart // "") != "" or .path != $p or (.targetRevision // "") != $v')" == "true" ]]; then
             n=$((n + 1))
+            mkdir -p /work/chart-resolved; echo "${resolved}" > "/work/chart-resolved/${cluster}__${env}.json"   # the chart coordinates this environment is rendered with
             repo_url="$(echo "${resolved}" | jq -r .repoURL)"; rev="$(echo "${resolved}" | jq -r '.targetRevision // "main"')"
             # the fetch below carries credentials: only from the hosts the platform names, with plain revision, path and chart names
             valid_chart_source "${repo_url}" "${rev}" "$(echo "${resolved}" | jq -r '.path // "."')" "$(echo "${resolved}" | jq -r '.chart // ""')" \
@@ -425,14 +426,20 @@ spec:
             echo "clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319): ${cluster}/${env} takes the control-plane ConfigMap's runtime and cannot be checked against identity.yaml"
             block="$(jq -c '(.observability // {}) | if ((.namespace // "") != "" or (.instrumentation // "") != "") then . else {} end' "${f}")"
             if [[ "${block}" == "{}" ]]; then rt=""; else rt="${runtime}"; fi
-          elif ! jq -e '(.clusterDefaults != null) and (.clusterDefaultsError // "") == ""' "${f}" >/dev/null 2>&1; then
-            why="the broker's answer for ${cluster} does not account for its observability facts ($(jq -r '.clusterDefaultsError // "unreadable cluster-defaults.yaml"' "${f}" 2>/dev/null | cut -c1-200))"
+          elif ! jq -e '(.clusterDefaults == true) and (.clusterDefaultsError // "") == ""' "${f}" >/dev/null 2>&1; then
+            # The field is there but false (no cluster-defaults.yaml found) or with an error: Argo CD's ApplicationSet reads that file, so this is unreadable, never "sets none".
+            why="the broker's answer for ${cluster} does not account for its observability facts ($(jq -r 'if (.clusterDefaultsError // "") != "" then .clusterDefaultsError else "no cluster-defaults.yaml found" end' "${f}" 2>/dev/null | cut -c1-200))"
           else
             block="$(jq -c '.observability // {}' "${f}")"
           fi
           if [[ -z "${why}" && "${legacy}" == false ]]; then
             if [[ -s "${f}" ]] && jq -e '.identity != null' "${f}" >/dev/null 2>&1; then
-              rt="$(jq -r --arg e "${env}" '.identity.runtimes[$e] // ""' "${f}")"; rt_src="identity.yaml"
+              # The environment's own identity.yaml must be there (an empty runtime in it is fine): another environment's does not stand in for it.
+              if jq -e --arg e "${env}" '.identity.runtimes | has($e)' "${f}" >/dev/null 2>&1; then
+                rt="$(jq -r --arg e "${env}" '.identity.runtimes[$e] // ""' "${f}")"; rt_src="identity.yaml"
+              else
+                why="${env} has no identity.yaml in ${cluster}'s tenants repository (the broker read tenants/${APP_NAME}/<env>/identity.yaml for other environments only)"
+              fi
             elif [[ "${rt_src}" != "configmap" ]]; then
               why="${env}'s identity.yaml (the runtime Argo CD injects) could not be read for ${cluster}: the broker has no tenants repository for it (policyValidation tenantsRepoURL)"
             fi
@@ -445,20 +452,25 @@ spec:
           # One `observability:` line, not a bare JSON object: render appends this to a block mapping, where {...} is invalid.
           jq -r --arg rt "${rt}" '{namespace: (.namespace // ""), instrumentation: (.instrumentation // ""), runtime: $rt}
               | select(.namespace != "" or .instrumentation != "" or .runtime != "") | "observability: " + tojson' <<<"${block}" > "${o}"
-          # The chart the Application pins (identity.yaml over the cluster's defaultChart) against the chart the gate renders.
+          # The chart the Application pins (identity.yaml over the cluster's defaultChart) against the chart coordinates the gate renders
+          # (repository, path, chart, revision: the default chart, or what the planning loop resolved for an own chart).
+          if [[ "${plan_chart}" == default ]]; then
+            res="$(jq -nc --arg r "${DEFAULT_CHART_REPO_URL}" --arg p "${DEFAULT_CHART_PATH}" --arg v "${DEFAULT_CHART_REVISION}" '{repoURL: $r, path: $p, targetRevision: $v}')"
+          else
+            res="$(cat "/work/chart-resolved/${cluster}__${env}.json" 2>/dev/null || echo null)"; [[ -n "${res}" ]] || res=null
+          fi
           jq -nc --arg c "${cluster}" --arg e "${env}" --arg rt "${rt}" --arg src "${rt_src}" --argjson legacy "${legacy}" --arg pc "${plan_chart}" \
-            --arg dr "${DEFAULT_CHART_REPO_URL}" --arg dv "${DEFAULT_CHART_REVISION}" --slurpfile fs <(cat "${f}" 2>/dev/null || echo '{}') \
+            --argjson res "${res}" --slurpfile fs <(cat "${f}" 2>/dev/null || echo '{}') \
             --argjson block "${block}" '
+              def norm: sub("/$"; "") | sub("\\.git$"; "");
               ($fs[0] // {}) as $f
-              | (($f.defaultChart // {}) + (($f.identity.charts // {})[$e] // {})) as $pin
+              | (($f.defaultChart // {}) + ((($f.identity.charts // {})[$e] // {}) | with_entries(select(.value != "")))) as $pin
               | {cluster: $c, env: $e, runtime: $rt, runtimeSource: $src, legacyFallback: $legacy,
                  observability: {namespace: ($block.namespace // ""), instrumentation: ($block.instrumentation // "")},
-                 gateChart: (if $pc == "default" then "default@" + $dv else $pc end),
-                 applicationChart: (if $pin == {} then null else $pin end),
-                 chartParity: (if $pin == {} then "unknown"
-                               elif $pc != "default" then "own-chart"
-                               elif (($pin.targetRevision // $dv) == $dv) and (($pin.repoURL // $dr) == $dr) then "match"
-                               else "differs" end)}' > "/work/observability/${cluster}__${env}.inputs.json"
+                 gateChart: $res, applicationChart: (if $pin == {} then null else $pin end),
+                 chartParity: (if $pin == {} or $res == null then "unknown"
+                               elif ([("repoURL","path","chart","targetRevision") as $k | select(($pin[$k] // "") != "" and (($pin[$k] | norm) != (($res[$k] // "") | norm)))] | length) > 0 then "differs"
+                               else "match" end)}' > "/work/observability/${cluster}__${env}.inputs.json"
           echo "${cluster}/${env}: observability inputs: $(jq -c '[.runtime, .runtimeSource, .chartParity] | join(" ")' "/work/observability/${cluster}__${env}.inputs.json")"
         done < /work/plan.txt
         # end of the observability inputs

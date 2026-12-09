@@ -36,7 +36,7 @@ policy_bundle_fetch() {
   jq -c '{repoURL, path, revision, commit, files}' <<<"${body}" > "/work/policies/${cluster}.source.json"
   # The cluster's own facts for clearance-gate's render (its cluster-defaults.yaml and, with an app, the app's identity.yaml files).
   # clusterDefaults is null when the answer does not say (an older broker): the gate reads that as unknown, never as "sets none".
-  jq -c '{clusterDefaults: (.clusterDefaults // null), clusterDefaultsError: (.clusterDefaultsError // ""), observability: (.observability // null),
+  jq -c '{clusterDefaults: (if has("clusterDefaults") then .clusterDefaults else null end), clusterDefaultsError: (.clusterDefaultsError // ""), observability: (.observability // null),
           defaultChart: (.defaultChart // null), identity: (.identity // null)}' <<<"${body}" > "/work/policies/${cluster}.facts.json"
   # One JSON document per YAML document (JSON is YAML), so the render step reads it like any policy file.
   jq -r '.documents[] | tojson, "---"' <<<"${body}" > "/work/policies/${cluster}/bundle.yaml"
