@@ -411,19 +411,26 @@ spec:
           [[ "${prot}" == "true" ]] || continue
           o="/work/observability/${cluster}__${env}.yaml"; : > "${o}"
           f="/work/policies/${cluster}.facts.json"
-          why=""; rt=""; rt_src=""; block='{}'
+          why=""; rt=""; rt_src=""; block='{}'; legacy=false
           if [[ "${cluster}" == "${dev_cluster}" ]]; then
             block="$(yq -o=json -I0 '.observability // {}' /work/observability/dev-values.yaml 2>/dev/null)" || block='{}'
             [[ -n "${block}" ]] || block='{}'
             rt="${runtime}"; rt_src="configmap"
           elif grep -qx "${cluster}" /work/policies/unreadable || [[ ! -s "${f}" ]]; then
             why="${cluster}'s facts could not be read from the broker"
-          elif ! jq -e '.clusterDefaults != null and (.clusterDefaultsError // "") == ""' "${f}" >/dev/null 2>&1; then
-            why="the broker's answer for ${cluster} does not account for its observability facts ($(jq -r 'if .clusterDefaultsError != "" and .clusterDefaultsError != null then .clusterDefaultsError else "no clusterDefaults: an older broker, or an unreadable cluster-defaults.yaml" end' "${f}" 2>/dev/null | cut -c1-200))"
+          elif jq -e '.clusterDefaults == null and (.clusterDefaultsError // "") == ""' "${f}" >/dev/null 2>&1; then
+            # An older broker (no clusterDefaults in its answer, no identity): the behaviour before glidepath#319, loudly. The block is the
+            # cluster's namespace and instrumentation when it sets any, and the runtime the control-plane ConfigMap's. Removed once every broker answers.
+            legacy=true; rt_src="configmap-legacy"
+            echo "clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319): ${cluster}/${env} takes the control-plane ConfigMap's runtime and cannot be checked against identity.yaml"
+            block="$(jq -c '(.observability // {}) | if ((.namespace // "") != "" or (.instrumentation // "") != "") then . else {} end' "${f}")"
+            if [[ "${block}" == "{}" ]]; then rt=""; else rt="${runtime}"; fi
+          elif ! jq -e '(.clusterDefaults != null) and (.clusterDefaultsError // "") == ""' "${f}" >/dev/null 2>&1; then
+            why="the broker's answer for ${cluster} does not account for its observability facts ($(jq -r '.clusterDefaultsError // "unreadable cluster-defaults.yaml"' "${f}" 2>/dev/null | cut -c1-200))"
           else
             block="$(jq -c '.observability // {}' "${f}")"
           fi
-          if [[ -z "${why}" ]]; then
+          if [[ -z "${why}" && "${legacy}" == false ]]; then
             if [[ -s "${f}" ]] && jq -e '.identity != null' "${f}" >/dev/null 2>&1; then
               rt="$(jq -r --arg e "${env}" '.identity.runtimes[$e] // ""' "${f}")"; rt_src="identity.yaml"
             elif [[ "${rt_src}" != "configmap" ]]; then
@@ -439,12 +446,12 @@ spec:
           jq -r --arg rt "${rt}" '{namespace: (.namespace // ""), instrumentation: (.instrumentation // ""), runtime: $rt}
               | select(.namespace != "" or .instrumentation != "" or .runtime != "") | "observability: " + tojson' <<<"${block}" > "${o}"
           # The chart the Application pins (identity.yaml over the cluster's defaultChart) against the chart the gate renders.
-          jq -nc --arg c "${cluster}" --arg e "${env}" --arg rt "${rt}" --arg src "${rt_src}" --arg pc "${plan_chart}" \
+          jq -nc --arg c "${cluster}" --arg e "${env}" --arg rt "${rt}" --arg src "${rt_src}" --argjson legacy "${legacy}" --arg pc "${plan_chart}" \
             --arg dr "${DEFAULT_CHART_REPO_URL}" --arg dv "${DEFAULT_CHART_REVISION}" --slurpfile fs <(cat "${f}" 2>/dev/null || echo '{}') \
             --argjson block "${block}" '
               ($fs[0] // {}) as $f
               | (($f.defaultChart // {}) + (($f.identity.charts // {})[$e] // {})) as $pin
-              | {cluster: $c, env: $e, runtime: $rt, runtimeSource: $src,
+              | {cluster: $c, env: $e, runtime: $rt, runtimeSource: $src, legacyFallback: $legacy,
                  observability: {namespace: ($block.namespace // ""), instrumentation: ($block.instrumentation // "")},
                  gateChart: (if $pc == "default" then "default@" + $dv else $pc end),
                  applicationChart: (if $pin == {} then null else $pin end),

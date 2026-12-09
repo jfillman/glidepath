@@ -65,9 +65,9 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
      `observability.namespace` and `instrumentation`) and the **environment's runtime from its `identity.yaml`**
      (`tenants/<app>/<env>/identity.yaml` in the cluster's tenants repository, read by the broker: the ApplicationSet's
      source, never the control-plane ConfigMap's runtime; the ConfigMap stands in only for the control-plane cluster when
-     the broker returns no identity). An environment whose inputs cannot be read, or that the broker's answer does not
-     account for (no `clusterDefaults` field: an older broker or an unreadable `cluster-defaults.yaml`; no identity for a
-     non-control-plane cluster), fails that environment's render rather than register a tree Argo CD would not produce.
+     the broker returns no identity). A broker that does not advertise `clusterDefaults` (older than glidepath#319) keeps the previous behaviour (the cluster's block, the ConfigMap's runtime) and the gate logs
+     `clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319)` each time; a follow-up removes the fallback. Against a broker that does advertise it, an environment whose inputs cannot be read (an unreadable `cluster-defaults.yaml`, no identity for a
+     non-control-plane cluster, so set `tenantsRepoURL` with the broker release) fails that environment's render rather than register a tree Argo CD would not produce.
      The register step logs the render inputs (runtime and its source, the observability block, the chart rendered and the
      chart the Application pins, with a warning when they differ) and every object's digest. The gate renders the chart
      baked into the validator image (or the app's own `deploy.chart`), not the Application's identity.yaml pin: the chart

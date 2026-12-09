@@ -158,14 +158,16 @@ CURL
 }
 obs() { yq -o=json -I0 .observability "$1" 2>/dev/null; }   # the block a file appends to the injected values
 w="$d/clusters"; mkdir -p "$w/broker" "$w/observability"
-printf 'hangar-dev|prod|default|true\nhangar-prod|prod|default|true\nhangar-qa|prod|default|true\nhangar-lab|prod|default|true\nhangar-old|prod|default|true\nhangar-noid|prod|default|true\nhangar-stage|prod|default|false\n' > "$w/plan.txt"
+printf 'hangar-dev|prod|default|true\nhangar-prod|prod|default|true\nhangar-qa|prod|default|true\nhangar-lab|prod|default|true\nhangar-old|prod|default|true\nhangar-bad|prod|default|true\nhangar-noid|prod|default|true\nhangar-stage|prod|default|false\n' > "$w/plan.txt"
 printf 'observability:\n  namespace: "dev-obs"\n  instrumentation: "dev-obs/auto"\n  runtime: "python"\n' > "$w/observability/dev-values.yaml"
 # prod: its own facts, the environment's runtime from identity.yaml (java), and an Application pin (v0.3.173) that is the gate's chart
 echo '{"clusterDefaults":true,"observability":{"namespace":"obs-prod","instrumentation":"obs-prod/hangar"},"defaultChart":{"repoURL":"https://example.test/o/airframe.git","path":"charts/airframe-application","targetRevision":"v0.3.173"},"identity":{"runtimes":{"prod":"java"},"charts":{}}}' > "$w/broker/hangar-prod.json"
 # qa: sets no observability and the environment has no runtime: nothing is injected, as Argo CD's empty block is
 echo '{"clusterDefaults":true,"identity":{"runtimes":{"prod":""},"charts":{}}}' > "$w/broker/hangar-qa.json"
-# old: an answer that says nothing about cluster-defaults.yaml (an older broker, or the empty answer of the incident): unknown, not "sets none"
-echo '{"identity":{"runtimes":{"prod":"java"},"charts":{}}}' > "$w/broker/hangar-old.json"
+# old: an older broker's answer (no clusterDefaults, no identity): today's behaviour (its block, the ConfigMap's runtime) with a WARNING, not a failure
+echo '{"observability":{"namespace":"obs-old","instrumentation":"obs-old/hangar"}}' > "$w/broker/hangar-old.json"
+# bad: cluster-defaults.yaml exists but cannot be read: the broker says so, and the gate fails closed
+echo '{"clusterDefaults":false,"clusterDefaultsError":"cluster-defaults.yaml does not parse"}' > "$w/broker/hangar-bad.json"
 # noid: the facts are there but the broker has no tenants repository for the cluster, so no identity.yaml
 echo '{"clusterDefaults":true,"observability":{"namespace":"obs","instrumentation":"obs/hangar"}}' > "$w/broker/hangar-noid.json"
 # (hangar-lab has no answer: the broker fails)
@@ -179,9 +181,14 @@ expect "two clusters: another cluster's block can be appended to the injected va
   "$({ printf 'appName: a\nnamespace:\n  labels:\n    x: "y"\n'; cat "$w/observability/hangar-prod__prod.yaml"; } | yq -o=json -I0 .observability.namespace)" '"obs-prod"'
 expect "two clusters: a cluster that sets none, with no runtime, injects nothing" "$(wc -c < "$w/observability/hangar-qa__prod.yaml" | tr -d ' ')" 0
 [[ ! -e "$w/observability/hangar-qa__prod.yaml.unreadable" ]] && echo "ok   two clusters: a cluster that sets none is not unreadable" || { echo "FAIL qa unreadable"; fail=1; }
-for c in lab old noid; do
+for c in lab bad noid; do
   [[ -s "$w/observability/hangar-${c}__prod.yaml.unreadable" ]] && echo "ok   two clusters: hangar-${c} fails closed ($(head -c 90 "$w/observability/hangar-${c}__prod.yaml.unreadable")...)" || { echo "FAIL hangar-${c} is not marked unreadable"; fail=1; }
 done
+expect "old broker: today's behaviour (its block, the ConfigMap's runtime), not a failure" \
+  "$(obs "$w/observability/hangar-old__prod.yaml")" '{"namespace":"obs-old","instrumentation":"obs-old/hangar","runtime":"python"}'
+[[ ! -e "$w/observability/hangar-old__prod.yaml.unreadable" ]] && echo "ok   old broker: not marked unreadable" || { echo "FAIL old broker marked unreadable"; fail=1; }
+expect "old broker: the greppable warning is logged" "$(grep -c 'clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319)' "$w/pick.log")" 1
+expect "old broker: the inputs record the fallback" "$(jq -r .legacyFallback "$w/observability/hangar-old__prod.inputs.json")" true
 [[ ! -e "$w/observability/hangar-stage__prod.yaml" ]] && echo "ok   two clusters: an unregistered environment has no inputs" || { echo "FAIL unregistered environment"; fail=1; }
 expect "render inputs are recorded: runtime, its source, parity with the pinned chart" \
   "$(jq -r '[.runtime, .runtimeSource, .chartParity, .observability.namespace] | join(",")' "$w/observability/hangar-prod__prod.inputs.json")" "java,identity.yaml,match,obs-prod"
@@ -260,10 +267,17 @@ PY
     && echo "ok   real chart, runtime from identity.yaml: the Rollout carries the injection annotation" || { echo "FAIL: no injection annotation in the gate's render"; fail=1; }
 
   # 2. the broker's answer does not account for the cluster's observability (empty, or an older broker): fail closed, never a tree without it
-  runreal real-empty '{}' "java"
+  runreal real-empty '{"clusterDefaults":false,"clusterDefaultsError":"cluster-defaults.yaml does not parse"}' "java"
   expect "empty broker answer: the gate fails closed (the step exits 1)" "$(cat "$d/real-empty/ingest.rc")" 1
   expect "empty broker answer: no change is built, so none is registered" "$(ls "$(change real-empty)" 2>/dev/null | wc -l | tr -d ' ')" 0
   grep -q 'does not account for its observability facts' "$d/real-empty/render.log" && echo "ok   empty broker answer: the log names the cause" || { echo "FAIL empty broker answer: cause not in the log"; fail=1; }
+  # an old broker (no clusterDefaults): today's behaviour, with the warning in the fetch log and the register log, and no failure
+  old='{"observability":{"namespace":"obs-prod","instrumentation":"obs-prod/hangar"}}'
+  runreal real-legacy "${old}" "java"
+  expect "old broker, real chart: not failed closed; the tree is today's (the ConfigMap's runtime)" "$(cat "$d/real-legacy/ingest.rc") $(jq -r .treeDigest "$(change real-legacy)" 2>/dev/null)" "0 ${want_java}"
+  grep -q 'broker has no clusterDefaults; using legacy observability fallback (glidepath#319)' "$d/real-legacy/pick.log" && echo "ok   old broker, real chart: the fetch log carries the warning" || { echo "FAIL: no legacy warning in the fetch log"; fail=1; }
+  runreal real-legacy-none "${old}" ""
+  expect "old broker with no ConfigMap runtime: today's tree (no runtime), not failed" "$(cat "$d/real-legacy-none/ingest.rc") $(jq -r .treeDigest "$(change real-legacy-none)" 2>/dev/null)" "0 $(cmp_tree "")"
   runreal real-noid '{"clusterDefaults":true,"observability":{"namespace":"obs-prod","instrumentation":"obs-prod/hangar"}}' "java"
   expect "no identity.yaml facts for a cluster: the gate fails closed" "$(cat "$d/real-noid/ingest.rc")$(ls "$(change real-noid)" 2>/dev/null | wc -l | tr -d ' ')" 10
 
@@ -284,6 +298,16 @@ PY
   grep -q "render inputs: .*\"runtime\":\"java\".*\"runtimeSource\":\"identity.yaml\"" "$w/${st}.log" && echo "ok   register logs the render inputs" || { echo "FAIL register: no render inputs in its log"; cat "$w/${st}.log"; fail=1; }
   expect "register logs every object's digest" "$(grep -cE '^  [0-9a-f]{64} (unchanged|added|changed) ' "$w/${st}.log")" "$(jq '.objects | length' "$(change real-runtime)")"
   grep -q "tree ${want_java}" "$w/${st}.log" && echo "ok   register logs the tree" || { echo "FAIL register: tree not logged"; fail=1; }
+  w="$d/real-legacy/w"
+  yq ".spec.steps[${i}].script" "$d/task.yaml" | sed -e "s#/work#$w#g" -e "s#\$(results.outcome.path)#$w/r.outcome#g" \
+    -e "s#\$(results.findings-summary.path)#$w/r.summary#g" -e "s#\$(results.change-ids.path)#$w/r.ids#g" -e "s#/var/run/secrets/clearance#$w#g" > "$w/register.sh"
+  echo tok > "$w/clearance-token"
+  ( cd "$w" && PATH="$d/bin:$PATH" APP_NAME=gate-api CLEARANCE_URL=http://clearance.test TOWER_URL= PIPELINE_RUN=pr1 REPO_URL=https://github.com/o/gitops-gate-api NAMESPACE=x bash "$w/register.sh" ) > "$w/register.log" 2>&1
+  grep -q "WARNING: clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319)" "$w/register.log" && echo "ok   register warns when the legacy fallback was taken" || { echo "FAIL register: no legacy warning"; fail=1; }
+  # a chart pin that differs is a WARNING in the register log
+  w="$d/real-runtime/w"; jq '.chartParity = "differs" | .applicationChart = {targetRevision: "v0.0.1"}' "$w/observability/hangar-prod__prod.inputs.json" > "$w/x.json" && mv "$w/x.json" "$w/observability/hangar-prod__prod.inputs.json"
+  ( cd "$w" && PATH="$d/bin:$PATH" APP_NAME=gate-api CLEARANCE_URL=http://clearance.test TOWER_URL= PIPELINE_RUN=pr1 REPO_URL=https://github.com/o/gitops-gate-api NAMESPACE=x bash "$w/register.sh" ) > "$w/register2.log" 2>&1
+  grep -q "WARNING: the Application pins a chart other than the one rendered" "$w/register2.log" && echo "ok   register warns on a chart-pin mismatch" || { echo "FAIL register: no chart-pin warning"; fail=1; }
   rm -f "$d/bin/curl"
 fi
 
