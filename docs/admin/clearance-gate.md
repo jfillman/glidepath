@@ -41,8 +41,14 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
   workspace's `trusted/` subPath, with the marker naming the run, as the two phases did; both run as `clearance-gate`. The steps:
   1. `fetch` (toolbox): the PR's base, head, author, changed files and line counts; the environments it changes
      (`<cluster>/<env>/values|release.yaml`, or a cluster's `base.yaml` = every environment on it); each environment's
-     chart (the validator image's copy only for the default chart at `defaultChart.targetRevision`; any other chart or revision is
-     fetched and rendered at that revision); whether it is registered (every one, on a cluster with a Clearance: [Clearance decides which are protected](#which-environments-are-protected))
+     chart, **per side** (W-25): the target clusters' policy bundles are read first, because they carry the pin. The head's chart is the
+     pin the Application gets (the environment's `identity.yaml` chart over the cluster's `defaultChart`, both read by the broker from Git),
+     else what `cicd.yaml` names; the base's chart is the same pin, else what the base's `cicd.yaml` names (a repository whose base has no
+     `cicd.yaml` and whose head adds one renders its base with the default chart). `cicd.yaml` at head is compared with the pin and a
+     disagreement is a warning (`chartParity`), not a failure. The validator image's copy is used only for the default chart at
+     `defaultChart.targetRevision`; any other chart or revision is fetched and rendered at that revision, once per distinct set of
+     coordinates (environments that share a pin share the fetch). The plan is written with `plan.version` 2 and five columns,
+     `cluster|env|head_chart|register|base_chart`, and each environment's render inputs record `pinSource` (`git`) per side; whether it is registered (every one, on a cluster with a Clearance: [Clearance decides which are protected](#which-environments-are-protected))
      and what `cicd.yaml` declares about it (`deploy.environments[].production`); the repo's
      `clearance.yaml` and the commit that last changed it; the agent gates' verdict on who proposed the PR
      (`POST /v1/provenance`; `confirmed` is an agent's change, `not-agent` and `unattested` a person's, anything else
@@ -71,10 +77,14 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
      the exception: its facts come from the `glidepath-observability` ConfigMap before the broker's answer is checked, so its environments still render
      against an old broker. A successful control-plane render therefore does **not** show that the broker meets the upgrade prerequisite. Likewise, an environment whose inputs cannot be read (an unreadable `cluster-defaults.yaml`, no identity for a
      non-control-plane cluster, so set `tenantsRepoURL` with the broker release) fails that environment's render rather than register a tree Argo CD would not produce.
-     The register step logs the render inputs (runtime and its source, the observability block, the chart rendered and the
-     chart the Application pins, with a warning when they differ) and every object's digest. The gate renders the chart
-     baked into the validator image (or the app's own `deploy.chart`), not the Application's identity.yaml pin: the chart
-     is fetched before the destination's facts are known, so a pin that differs is reported, not rendered. When the render inputs match (the chart source the Application pins included, which the register log checks and warns about), the trees are equal, so
+     The register step logs the render inputs (runtime and its source, the observability block, the chart each side was rendered with and the
+     chart the Application pins, with a warning when `cicd.yaml` names another chart than the pin) and every object's digest.
+     **Chart rendered vs chart pinned:** the head is rendered with the Application's pin (identity.yaml over `defaultChart`), the chart Argo CD
+     renders once the Application has caught up with Git; `cicd.yaml`'s chart decides only where the broker has no pin for the environment. The
+     base is rendered with its own chart (the same pin, or the base's `cicd.yaml`), so a chart change shows up in the diff instead of being in both
+     trees. `serviceNamespacePattern` and the observability block are injected into a side only when that side's chart is the cluster's current
+     default chart (repoURL, path and targetRevision), as the ApplicationSet does. This is read from Git: a live Application that still carries an
+     older pin (for example a switched Application whose stored sources lag) is not seen yet; that comparison is a later step. When the render inputs match, the trees are equal, so
      the clearance a PR earned is found by tree when Argo CD syncs it; a pin mismatch warning does not establish equality. Then the object diff: **every rendered object**
      is listed, the ones the PR does not touch with `op: unchanged` (never tiered; a grant needs the whole tree, and
      Clearance's token carries them with `changed: false`), each added, removed or changed object with the JSON

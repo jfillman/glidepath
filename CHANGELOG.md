@@ -4,6 +4,16 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### clearance-gate: plans a head pin and a base pin per environment (glidepath#322, W-25 step 1b)
+
+- **Needs a catalog that already contains step 1a** (the `render-manifests` change that reads `plan.version` and a fifth plan column). Against an older render task a five-column plan is read wrongly and the environment is not rendered. Release 1a first.
+- The fetch step now reads the target clusters' policy bundles **before** it plans charts. The head's chart is the Application's pin (the environment's `identity.yaml` chart over the cluster's `defaultChart`, read by the broker), falling back to what `cicd.yaml` names where the broker has no pin; the base's chart is the same pin, falling back to the base checkout's `cicd.yaml`. `cicd.yaml` at head is compared with the pin: a disagreement is `chartParity: differs` and a warning in the register log (Git only; the live Application is not read in this step).
+- Charts are fetched once per distinct normalised coordinates (`repoURL|path|chart|targetRevision`), so environments that share a pin share a directory; the baked default chart is reused when the coordinates equal `defaultChart.*` in the catalog values; `valid_chart_source` applies to both pins.
+- `plan.txt` is written with five columns, `cluster|env|head_chart|register|base_chart`, and `/work/plan.version` is `2`. Each environment's render inputs record `pinSource` per side (`git`), `headChartFrom`, `baseChartFrom` and `baseChart`.
+- `render-manifests` injects `serviceNamespacePattern` and the observability block per side by the `glidepath-app.isDefaultChart` rule against the cluster's current `defaultChart` (the fetch step writes `observability/<cluster>__<env>.inject`), no longer by the chart being the baked `default`. Without that file the old rule applies. The ingest step accepts a fifth plan column. `policy-validation-gate` and `validate-values` are unchanged.
+- Not in this step: the live Application read (`liveParity`) and Clearance's render-inputs answer; the base side's pin is not yet the live one.
+- Tests: new `clearance_gate_pin_test.sh` (identity pin over cicd.yaml, parity warning, head and base pins differing, two environments sharing one fetch, an object only the head's chart renders is `added`, a four-column plan renders one chart for both sides); plan-line expectations updated in `clearance_gate_protection_test.sh`, `default_chart_revision_test.sh` and `clearance_gate_parity_test.sh`.
+
 ### render-manifests: reads the plan's version and a per-side chart (glidepath#322, W-25 step 1a)
 
 - The render task can now render the base and the head of a clearance gate with different charts. It reads an optional `/work/plan.version` (absent is `1`; `1` and `2` are accepted, any other value fails the run and renders nothing) and accepts a fifth plan column, `cluster|env|head_chart|register|base_chart`, only under version 2 (a fifth column under version 1, or a sixth column, is refused; an empty `base_chart` means the head's). A four-column plan renders both sides with the one chart, exactly as before, so with today's fetch (no `plan.version`, four columns) nothing changes. The gate's publish step now copies `plan.version` to the render task's inputs when the fetch writes one.
