@@ -405,14 +405,14 @@ spec:
         # environment's identity.yaml): the facts of any cluster come from the broker, per ENVIRONMENT, as the deploy reads them.
         # The runtime is the environment's identity.yaml, never one value for every cluster (the control-plane cluster's own
         # ConfigMap only stands in for it where the broker has no tenants repository for that cluster). An environment whose facts
-        # cannot be read, or that the broker's answer does not account for (an answer with no `clusterDefaults`, e.g. an older broker),
+        # cannot be read, or that the broker's answer does not account for (an answer with no `clusterDefaults`: a broker too old for this gate),
         # is marked unreadable: the render step fails it, so a tree rendered without the block that Argo CD injects is never registered.
         # Each environment's inputs are also written as <cluster>__<env>.inputs.json for the register step's log.
         while IFS='|' read -r cluster env plan_chart prot; do
           [[ "${prot}" == "true" ]] || continue
           o="/work/observability/${cluster}__${env}.yaml"; : > "${o}"
           f="/work/policies/${cluster}.facts.json"
-          why=""; rt=""; rt_src=""; block='{}'; legacy=false
+          why=""; rt=""; rt_src=""; block='{}'
           if [[ "${cluster}" == "${dev_cluster}" ]]; then
             block="$(yq -o=json -I0 '.observability // {}' /work/observability/dev-values.yaml 2>/dev/null)" || block='{}'
             [[ -n "${block}" ]] || block='{}'
@@ -420,19 +420,16 @@ spec:
           elif grep -qx "${cluster}" /work/policies/unreadable || [[ ! -s "${f}" ]]; then
             why="${cluster}'s facts could not be read from the broker"
           elif jq -e '.clusterDefaults == null and (.clusterDefaultsError // "") == ""' "${f}" >/dev/null 2>&1; then
-            # An older broker (no clusterDefaults in its answer, no identity): the behaviour before glidepath#319, loudly. The block is the
-            # cluster's namespace and instrumentation when it sets any, and the runtime the control-plane ConfigMap's. Removed once every broker answers.
-            legacy=true; rt_src="configmap-legacy"
-            echo "clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319): ${cluster}/${env} takes the control-plane ConfigMap's runtime and cannot be checked against identity.yaml"
-            block="$(jq -c '(.observability // {}) | if ((.namespace // "") != "" or (.instrumentation // "") != "") then . else {} end' "${f}")"
-            if [[ "${block}" == "{}" ]]; then rt=""; else rt="${runtime}"; fi
+            # An answer with no clusterDefaults at all: the broker is older than glidepath#319 and cannot say what Argo CD injects.
+            # Fail closed (the legacy fallback to the cluster's block and the control-plane ConfigMap's runtime was removed).
+            why="the broker is too old: its /policy-bundle answer for ${cluster} does not advertise clusterDefaults (glidepath#319); upgrade the broker image so it reads cluster-defaults.yaml and identity.yaml"
           elif ! jq -e '(.clusterDefaults == true) and (.clusterDefaultsError // "") == ""' "${f}" >/dev/null 2>&1; then
             # The field is there but false (no cluster-defaults.yaml found) or with an error: Argo CD's ApplicationSet reads that file, so this is unreadable, never "sets none".
             why="the broker's answer for ${cluster} does not account for its observability facts ($(jq -r 'if (.clusterDefaultsError // "") != "" then .clusterDefaultsError else "no cluster-defaults.yaml found" end' "${f}" 2>/dev/null | cut -c1-200))"
           else
             block="$(jq -c '.observability // {}' "${f}")"
           fi
-          if [[ -z "${why}" && "${legacy}" == false ]]; then
+          if [[ -z "${why}" ]]; then
             if [[ -s "${f}" ]] && jq -e '.identity != null' "${f}" >/dev/null 2>&1; then
               # The environment's own identity.yaml must be there (an empty runtime in it is fine): another environment's does not stand in for it.
               if jq -e --arg e "${env}" '.identity.runtimes | has($e)' "${f}" >/dev/null 2>&1; then
@@ -459,13 +456,13 @@ spec:
           else
             res="$(cat "/work/chart-resolved/${cluster}__${env}.json" 2>/dev/null || echo null)"; [[ -n "${res}" ]] || res=null
           fi
-          jq -nc --arg c "${cluster}" --arg e "${env}" --arg rt "${rt}" --arg src "${rt_src}" --argjson legacy "${legacy}" --arg pc "${plan_chart}" \
+          jq -nc --arg c "${cluster}" --arg e "${env}" --arg rt "${rt}" --arg src "${rt_src}" --arg pc "${plan_chart}" \
             --argjson res "${res}" --slurpfile fs <(cat "${f}" 2>/dev/null || echo '{}') \
             --argjson block "${block}" '
               def norm: sub("/$"; "") | sub("\\.git$"; "");
               ($fs[0] // {}) as $f
               | (($f.defaultChart // {}) + ((($f.identity.charts // {})[$e] // {}) | with_entries(select(.value != "")))) as $pin
-              | {cluster: $c, env: $e, runtime: $rt, runtimeSource: $src, legacyFallback: $legacy,
+              | {cluster: $c, env: $e, runtime: $rt, runtimeSource: $src,
                  observability: {namespace: ($block.namespace // ""), instrumentation: ($block.instrumentation // "")},
                  gateChart: $res, applicationChart: (if $pin == {} then null else $pin end),
                  chartParity: (if $pin == {} or $res == null then "unknown"

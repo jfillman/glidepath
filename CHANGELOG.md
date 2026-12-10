@@ -4,6 +4,10 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### clearance-gate: the legacy observability fallback is removed
+
+- A broker whose `/policy-bundle` answer does not advertise `clusterDefaults` (older than #319) now fails that cluster's environments closed, with the reason `the broker is too old: ... does not advertise clusterDefaults`, instead of rendering with the cluster's block and the control-plane ConfigMap's runtime. The `clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319)` line, the register step's matching WARNING and the `legacyFallback` field of the render inputs are gone. This is step 3 of #319's rollout; upgrade the broker image before taking this catalog.
+
 ### clearance-gate renders with the observability inputs Argo CD injects, or fails closed
 
 - The gate's tree differed from the deploy-time one when its render lacked `observability.runtime` (two OpenTelemetry pod annotations), so a second approval was needed (#319). The fetch step now builds each registered environment's observability block per environment: namespace and instrumentation from the destination cluster's `cluster-defaults.yaml`, the runtime from the environment's `identity.yaml`, both read by the broker (`/policy-bundle` takes an optional `app`, answers `clusterDefaults`, `defaultChart` and `identity`; new optional `policyValidation.tenantsRepoURL`). The control-plane ConfigMap's runtime is no longer applied to other clusters. Against a broker that answers `clusterDefaults`, an unreadable file or no identity for a non-control-plane cluster fails that environment's render and nothing is registered; an older broker keeps the previous behaviour with a greppable warning (`clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319)`) until a follow-up removes it. The register step logs the render inputs and every object digest, and warns when the Application pins a different chart than the one rendered. Rollout: merge; release the broker image and set `policyValidation.clusters.<cluster>.tenantsRepoURL`; then remove the fallback.
