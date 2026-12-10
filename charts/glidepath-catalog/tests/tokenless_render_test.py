@@ -507,6 +507,22 @@ class Render(unittest.TestCase):
         self.assertEqual(rc, 1, log)
         self.assertEqual(os.listdir(self.out()), [])
 
+    def test_an_oversized_plan_version_is_refused_not_read_as_its_prefix(self):
+        c = self.two_charts()
+        rc, log, _ = self.render_plan("hangar-prod|prod|%s|true\n" % c["new"], version="2" + " " * 31 + "3\n")
+        self.assertEqual(rc, 1, log)
+        self.assertEqual(os.listdir(self.out()), [])
+
+    def test_an_empty_trailing_column_beyond_the_version_is_refused(self):
+        c = self.two_charts()
+        for version, line in ((None, "hangar-prod|prod|%s|true|\n"), ("1\n", "hangar-prod|prod|%s|true|\n"), ("2\n", "hangar-prod|prod|%s|true|%s|\n")):
+            self.tearDown(); self.setUp()
+            c = self.two_charts()
+            rc, log, _ = self.render_plan(line.replace("%s", c["new"]), version=version)
+            self.assertEqual(rc, 1, (version, log))
+            self.assertIn("more columns than version", log)
+            self.assertEqual(os.listdir(self.out()), [])
+
     def test_an_environment_name_with_a_newline_or_shell_metacharacters_is_not_rendered(self):
         rc, log, _ = self.run_render("clearance-gate", "hangar-prod|prod;touch PWNED|default|true\n")
         self.assertEqual(rc, 1, log)
