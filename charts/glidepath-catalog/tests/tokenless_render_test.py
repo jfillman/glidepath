@@ -523,6 +523,12 @@ class Render(unittest.TestCase):
             self.assertIn("more columns than version", log)
             self.assertEqual(os.listdir(self.out()), [])
 
+    def test_a_malformed_later_row_refuses_the_plan_before_any_row_renders(self):
+        c = self.two_charts()
+        rc, log, _ = self.render_plan("hangar-prod|prod|%s|true\nhangar-prod|staging|%s|true|%s\n" % (c["new"], c["new"], c["old"]), version="1\n")
+        self.assertEqual(rc, 1, log)
+        self.assertEqual(os.listdir(self.out()), [])
+
     def test_an_environment_name_with_a_newline_or_shell_metacharacters_is_not_rendered(self):
         rc, log, _ = self.run_render("clearance-gate", "hangar-prod|prod;touch PWNED|default|true\n")
         self.assertEqual(rc, 1, log)

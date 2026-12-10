@@ -154,11 +154,15 @@ spec:
             return 1
           fi
         }
+        # Every row's column count is checked before anything renders (and so before anything is written to /out). The separators
+        # are counted in the line as written: read drops an empty trailing field, so a stray trailing '|' would pass the split.
         while IFS= read -r plan_line; do
           [[ -n "${plan_line}" ]] || continue
-          # Count the separators in the line as written: read drops an empty trailing field, so a stray trailing '|' would pass.
           seps="${plan_line//[^|]/}"
           if (( ${#seps} > (plan_version == 1 ? 3 : 4) )); then echo "FAIL: a plan line has more columns than version ${plan_version} defines; refusing to render it"; exit 1; fi
+        done < /work/plan.txt
+        while IFS= read -r plan_line; do
+          [[ -n "${plan_line}" ]] || continue
           IFS='|' read -r cluster env chart protected base_chart <<< "${plan_line}"
           [[ -n "${cluster}" ]] || continue
           # Version 1 has at most four columns, and the fifth is read only from a plan that says it has one.
