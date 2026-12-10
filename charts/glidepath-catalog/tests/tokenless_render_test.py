@@ -436,6 +436,99 @@ class Render(unittest.TestCase):
         self.assertEqual(rc, 1, log)
         self.assertLess(took, 60)
 
+    def two_charts(self):
+        """Two charts that differ by one object: `old` renders a ConfigMap `core`, `new` renders it and a ConfigMap `added`."""
+        paths = {}
+        for name, extra in (("old", ""), ("new", "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: added}\ndata: {chart: new}\n")):
+            c = os.path.join(self.base, "charts-" + name)
+            os.makedirs(os.path.join(c, "templates"))
+            open(os.path.join(c, "Chart.yaml"), "w").write("apiVersion: v2\nname: %s\nversion: 0.1.0\n" % name)
+            open(os.path.join(c, "templates", "t.yaml"), "w").write(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: core}\ndata: {chart: %s, replicas: {{ .Values.replicas | quote }}}\n%s" % (name, extra))
+            paths[name] = c
+        return paths
+
+    def render_plan(self, plan, version=None, **kw):
+        w = lay_out_inputs(self.base, plan, **{k: v for k, v in kw.items() if k in ("head_values", "base_values")})
+        if version is not None:
+            open(os.path.join(w, "plan.version"), "w").write(version)
+        return run_script(script("render-manifests", "render"), self.base, render_env("clearance-gate"))
+
+    def test_a_four_column_plan_renders_base_and_head_with_the_same_chart(self):
+        for version in (None, "1\n", "2\n"):
+            self.tearDown(); self.setUp()
+            c = self.two_charts()
+            rc, log, _ = self.render_plan("hangar-prod|prod|%s|true\n" % c["new"], version=version)
+            self.assertEqual(rc, 0, log)
+            head, base = (open(self.out("hangar-prod__prod", f)).read() for f in ("head.yaml", "base.yaml"))
+            self.assertIn("chart: new", head)
+            self.assertIn("chart: new", base)
+            self.assertIn("name: added", base)
+
+    def test_a_five_column_plan_renders_the_base_with_the_base_chart_and_the_head_with_the_head_chart(self):
+        c = self.two_charts()
+        rc, log, _ = self.render_plan("hangar-prod|prod|%s|true|%s\n" % (c["new"], c["old"]), version="2\n")
+        self.assertEqual(rc, 0, log)
+        head, base = (open(self.out("hangar-prod__prod", f)).read() for f in ("head.yaml", "base.yaml"))
+        self.assertIn("chart: new", head)
+        self.assertIn("name: added", head)
+        self.assertIn("chart: old", base)
+        self.assertNotIn("name: added", base, "an object only the newer chart has is a create in the change")
+        self.assertIn("replicas: \"2\"", head)
+        self.assertIn("replicas: \"1\"", base)
+        self.assertEqual(open(self.out("hangar-prod__prod", "status")).read().strip(), "ok")
+
+    def test_a_five_column_plan_with_an_empty_base_chart_uses_the_head_chart_for_both(self):
+        c = self.two_charts()
+        rc, log, _ = self.render_plan("hangar-prod|prod|%s|true|\n" % c["new"], version="2\n")
+        self.assertEqual(rc, 0, log)
+        self.assertIn("chart: new", open(self.out("hangar-prod__prod", "base.yaml")).read())
+
+    def test_an_unknown_plan_version_is_refused_and_nothing_is_rendered(self):
+        for version in ("3\n", "0\n", "\n", "2x\n", "abc\n"):
+            self.tearDown(); self.setUp()
+            c = self.two_charts()
+            rc, log, _ = self.render_plan("hangar-prod|prod|%s|true|%s\n" % (c["new"], c["old"]), version=version)
+            self.assertEqual(rc, 1, (version, log))
+            self.assertIn("version is not one this render task knows", log)
+            self.assertEqual(os.listdir(self.out()), [], version)
+
+    def test_a_fifth_column_without_plan_version_2_is_refused(self):
+        for version in (None, "1\n"):
+            self.tearDown(); self.setUp()
+            c = self.two_charts()
+            rc, log, _ = self.render_plan("hangar-prod|prod|%s|true|%s\n" % (c["new"], c["old"]), version=version)
+            self.assertEqual(rc, 1, log)
+            self.assertEqual(os.listdir(self.out()), [])
+
+    def test_a_sixth_column_is_refused(self):
+        c = self.two_charts()
+        rc, log, _ = self.render_plan("hangar-prod|prod|%s|true|%s|extra\n" % (c["new"], c["old"]), version="2\n")
+        self.assertEqual(rc, 1, log)
+        self.assertEqual(os.listdir(self.out()), [])
+
+    def test_an_oversized_plan_version_is_refused_not_read_as_its_prefix(self):
+        c = self.two_charts()
+        rc, log, _ = self.render_plan("hangar-prod|prod|%s|true\n" % c["new"], version="2" + " " * 31 + "3\n")
+        self.assertEqual(rc, 1, log)
+        self.assertEqual(os.listdir(self.out()), [])
+
+    def test_an_empty_trailing_column_beyond_the_version_is_refused(self):
+        c = self.two_charts()
+        for version, line in ((None, "hangar-prod|prod|%s|true|\n"), ("1\n", "hangar-prod|prod|%s|true|\n"), ("2\n", "hangar-prod|prod|%s|true|%s|\n")):
+            self.tearDown(); self.setUp()
+            c = self.two_charts()
+            rc, log, _ = self.render_plan(line.replace("%s", c["new"]), version=version)
+            self.assertEqual(rc, 1, (version, log))
+            self.assertIn("more columns than version", log)
+            self.assertEqual(os.listdir(self.out()), [])
+
+    def test_a_malformed_later_row_refuses_the_plan_before_any_row_renders(self):
+        c = self.two_charts()
+        rc, log, _ = self.render_plan("hangar-prod|prod|%s|true\nhangar-prod|staging|%s|true|%s\n" % (c["new"], c["new"], c["old"]), version="1\n")
+        self.assertEqual(rc, 1, log)
+        self.assertEqual(os.listdir(self.out()), [])
+
     def test_an_environment_name_with_a_newline_or_shell_metacharacters_is_not_rendered(self):
         rc, log, _ = self.run_render("clearance-gate", "hangar-prod|prod;touch PWNED|default|true\n")
         self.assertEqual(rc, 1, log)

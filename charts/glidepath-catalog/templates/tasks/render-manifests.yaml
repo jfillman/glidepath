@@ -9,8 +9,12 @@
 # token (the admission policy cicd-run-source-isolation makes a run give this task to that account, for the two gate Pipelines).
 #
 # What it takes (the same inputs the gates always rendered from), read-only at /work:
-#   plan.txt        one line per environment: cluster|env|chart (policy-validation) or cluster|env|chart|register (clearance-gate: true renders it);
-#                   chart is a path under /work/charts, or `default` (the chart baked into the validator image)
+#   plan.txt        one line per environment: cluster|env|chart (policy-validation), cluster|env|chart|register (clearance-gate: true renders it;
+#                   the chart renders both sides) or, with plan.version 2, cluster|env|head_chart|register|base_chart (clearance-gate: the
+#                   head renders with head_chart and the base with base_chart; an empty base_chart means head_chart);
+#                   a chart is a path under /work/charts, or `default` (the chart baked into the validator image)
+#   plan.version    optional: 1 (the default when absent; four columns at most) or 2 (a fifth column allowed). Any other value is refused,
+#                   so a plan this task does not know how to read is never rendered as another shape
 #   repo/ base/     the checkouts of the PR head and of its base (clearance-gate renders both)
 #   charts/         the repository charts the plan names, already fetched by the gate's fetch step
 #   observability/  each environment's observability inputs (clearance-gate: <cluster>__<env>.yaml, or .yaml.unreadable), layered into the injected values
@@ -95,6 +99,14 @@ spec:
         # Only inputs this run's own fetch published (it writes the marker after emptying the volume): a fetch that failed (an advisory
         # Pipeline goes on after one) leaves none, and then there is nothing to render.
         [[ -f /work/PUBLISHED && "$(cat /work/PUBLISHED)" == "${PIPELINE_RUN}" ]] || { echo "FAIL: the inputs were not published by this run's fetch"; exit 1; }
+        # The plan's shape: absent is version 1. An unknown version fails the run rather than being read as a shape it is not.
+        plan_version=1
+        if [[ -e /work/plan.version ]]; then
+          # A version is a digit or two: a larger file is refused whole, never read as its first bytes.
+          if (( $(wc -c < /work/plan.version) > 32 )); then echo "FAIL: the plan's version file is larger than a version can be; refusing to render it"; exit 1; fi
+          plan_version="$(tr -d '[:space:]' < /work/plan.version)"
+        fi
+        case "${plan_version}" in 1|2) ;; *) echo "FAIL: the plan's version is not one this render task knows (1 or 2); refusing to render it"; exit 1;; esac
         [[ -s /work/plan.txt ]] || exit 0
         {{- include "glidepath-catalog.chartSafety" . | nindent 8 }}
         # No plugin, no cache of an earlier run, no cluster.
@@ -109,9 +121,10 @@ spec:
         if (( $(grep -c . /work/plan.txt) > RENDER_MAX_ENVIRONMENTS )); then
           echo "FAIL: the plan names more than ${RENDER_MAX_ENVIRONMENTS} environments (renderManifests.maxEnvironments)"; exit 1
         fi
-        render() { # <tree dir> <cluster> <env> <chart> <release> <out file> ; 2 when the environment does not exist in that tree
-          local dir="$1" cluster="$2" env="$3" chart="$4" release="$5" out="$6" ns_pattern="" vf=() inj why rc
-          inj="${T}/scratch/injected.${cluster}.${env}.yaml"
+        render() { # <tree dir> <cluster> <env> <chart> <release> <out file> [side] ; 2 when the environment does not exist in that tree
+          # The chart is this side's own; the values injected follow from it (below), so each side gets its own.
+          local dir="$1" cluster="$2" env="$3" chart="$4" release="$5" out="$6" side="${7:-}" ns_pattern="" vf=() inj why rc
+          inj="${T}/scratch/injected.${cluster}.${env}${side:+.${side}}.yaml"
           [[ "${chart}" == default ]] && chart=/opt/airframe/charts/airframe-application && ns_pattern='{type}-{app}-{env}'
           [[ -f "${dir}/${cluster}/${env}/values.yaml" || -f "${dir}/${cluster}/${env}/release.yaml" ]] || return 2
           # The values the Flight ApplicationSet injects (valuesObject), then the value files it layers (base < values < release).
@@ -141,8 +154,23 @@ spec:
             return 1
           fi
         }
-        while IFS='|' read -r cluster env chart protected; do
+        # Every row's column count is checked before anything renders (and so before anything is written to /out). The separators
+        # are counted in the line as written: read drops an empty trailing field, so a stray trailing '|' would pass the split.
+        while IFS= read -r plan_line; do
+          [[ -n "${plan_line}" ]] || continue
+          seps="${plan_line//[^|]/}"
+          if (( ${#seps} > (plan_version == 1 ? 3 : 4) )); then echo "FAIL: a plan line has more columns than version ${plan_version} defines; refusing to render it"; exit 1; fi
+        done < /work/plan.txt
+        while IFS= read -r plan_line; do
+          [[ -n "${plan_line}" ]] || continue
+          IFS='|' read -r cluster env chart protected base_chart <<< "${plan_line}"
           [[ -n "${cluster}" ]] || continue
+          # Version 1 has at most four columns, and the fifth is read only from a plan that says it has one.
+          if [[ "${plan_version}" == 1 && -n "${base_chart}" ]]; then
+            echo "FAIL: the plan has a base chart column but no plan.version 2; refusing to render it"; exit 1
+          fi
+          if [[ "${base_chart}" == *'|'* ]]; then echo "FAIL: a plan line has more columns than version 2 defines; refusing to render it"; exit 1; fi
+          head_chart="${chart}"; base_chart="${base_chart:-${chart}}"
           [[ "${PROFILE}" == clearance-gate && "${protected}" != "true" ]] && continue
           if ! [[ "${cluster}" =~ ${safe} && "${env}" =~ ${safe} ]]; then
             echo "FAIL: an environment's cluster or name is not a plain name; not rendered"; failed=1; continue
@@ -153,16 +181,16 @@ spec:
             echo render-failed > "${d}/status"; failed=1; continue
           fi
           if [[ "${PROFILE}" == clearance-gate ]]; then
-            if ! out="$(render /work/repo "${cluster}" "${env}" "${chart}" "${APP_NAME}-${env}" "${d}/head.yaml")"; then
+            if ! out="$(render /work/repo "${cluster}" "${env}" "${head_chart}" "${APP_NAME}-${env}" "${d}/head.yaml")"; then
               echo "FAIL ${cluster}/${env}: helm template of the PR head failed: ${out}"; rm -f "${d}/head.yaml"; echo render-failed > "${d}/status"; failed=1; continue
             fi
-            render /work/base "${cluster}" "${env}" "${chart}" "${APP_NAME}-${env}" "${d}/base.yaml" > "${T}/scratch/base.log"
+            render /work/base "${cluster}" "${env}" "${base_chart}" "${APP_NAME}-${env}" "${d}/base.yaml" base > "${T}/scratch/base.log"
             case $? in
               0) ;;
               2) : > "${d}/base.yaml"; echo "${cluster}/${env}: new in this PR (no base tree)";;
               *) echo "FAIL ${cluster}/${env}: helm template of the base failed: $(cat "${T}/scratch/base.log")"; rm -f "${d}/head.yaml" "${d}/base.yaml"; echo render-failed > "${d}/status"; failed=1; continue;;
             esac
-            echo "${cluster}/${env}: rendered head ($(grep -c '^kind:' "${d}/head.yaml")) and base ($(grep -c '^kind:' "${d}/base.yaml")) objects with ${chart}"
+            echo "${cluster}/${env}: rendered head ($(grep -c '^kind:' "${d}/head.yaml")) and base ($(grep -c '^kind:' "${d}/base.yaml")) objects with ${head_chart}$([[ "${base_chart}" == "${head_chart}" ]] || echo " (base: ${base_chart})")"
           else
             vfiles=(); for v in "${cluster}/base.yaml" "${cluster}/${env}/values.yaml" "${cluster}/${env}/release.yaml"; do [[ -f "/work/repo/${v}" ]] && vfiles+=("/work/repo/${v}"); done
             if ! out="$(render /work/repo "${cluster}" "${env}" "${chart}" "${APP_NAME}" "${d}/resources.yaml")"; then

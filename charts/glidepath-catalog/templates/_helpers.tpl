@@ -971,6 +971,8 @@ for p in /work/*; do
   esac
 done
 [[ -e /work/plan.txt ]] && cp -a /work/plan.txt /publish/inputs/plan.txt
+# the plan's shape, when the fetch wrote one (the render task treats its absence as version 1 and refuses a version it does not know)
+[[ -e /work/plan.version ]] && cp -a /work/plan.version /publish/inputs/plan.version
 find /publish/inputs -name .git -prune -exec rm -rf {} +
 # the marker the decide phase requires: the data below was published by this run's own fetch
 printf '%s\n' "${PIPELINE_RUN}" > /publish/trusted/PUBLISHED
