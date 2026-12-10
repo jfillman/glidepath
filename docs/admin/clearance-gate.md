@@ -65,9 +65,11 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
      `observability.namespace` and `instrumentation`) and the **environment's runtime from its `identity.yaml`**
      (`tenants/<app>/<env>/identity.yaml` in the cluster's tenants repository, read by the broker: the ApplicationSet's
      source, never the control-plane ConfigMap's runtime; the ConfigMap stands in only for the control-plane cluster when
-     the broker returns no identity). A broker that does not advertise `clusterDefaults` (older than glidepath#319) is too old: every environment on that cluster fails
-     its render, and the log says `the broker is too old: its /policy-bundle answer for <cluster> does not advertise clusterDefaults`; upgrade the broker
-     image. There is no fallback to the cluster's block and the ConfigMap's runtime. Likewise, an environment whose inputs cannot be read (an unreadable `cluster-defaults.yaml`, no identity for a
+     the broker returns no identity). A broker that does not advertise `clusterDefaults` (older than glidepath#319) is too old: every environment on a cluster
+     **other than the control-plane cluster** fails its render, and the log says `the broker is too old: its /policy-bundle answer for <cluster> does not advertise clusterDefaults`;
+     upgrade the broker image. There is no fallback to the cluster's block and the ConfigMap's runtime for those clusters. The control-plane cluster is
+     the exception: its facts come from the `glidepath-observability` ConfigMap before the broker's answer is checked, so its environments still render
+     against an old broker. A successful control-plane render therefore does **not** show that the broker meets the upgrade prerequisite. Likewise, an environment whose inputs cannot be read (an unreadable `cluster-defaults.yaml`, no identity for a
      non-control-plane cluster, so set `tenantsRepoURL` with the broker release) fails that environment's render rather than register a tree Argo CD would not produce.
      The register step logs the render inputs (runtime and its source, the observability block, the chart rendered and the
      chart the Application pins, with a warning when they differ) and every object's digest. The gate renders the chart

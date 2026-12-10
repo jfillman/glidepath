@@ -220,6 +220,13 @@ expect "an Application pin other than the gate's chart is recorded" "$(jq -r .ch
 echo '{"clusterDefaults":true,"observability":{"namespace":"dev-obs","instrumentation":"dev-obs/auto"},"identity":{"runtimes":{"prod":"java"},"charts":{}}}' > "$w/broker/hangar-dev.json"
 dev_cluster=hangar-dev runtime=python fetch_facts "$w"
 expect "the control-plane cluster: identity.yaml's runtime wins over the ConfigMap's" "$(obs "$w/observability/hangar-dev__prod.yaml" | jq -r .runtime)" java
+# the control-plane cluster is exempt from the broker-age check: an old broker's answer (no clusterDefaults) still renders from the ConfigMap
+echo '{"observability":{"namespace":"obs-old","instrumentation":"obs-old/hangar"}}' > "$w/broker/hangar-dev.json"
+dev_cluster=hangar-dev runtime=python fetch_facts "$w"
+expect "control plane, old broker: the ConfigMap's block and runtime" "$(obs "$w/observability/hangar-dev__prod.yaml")" '{"namespace":"dev-obs","instrumentation":"dev-obs/auto","runtime":"python"}'
+[[ ! -e "$w/observability/hangar-dev__prod.yaml.unreadable" ]] && echo "ok   control plane, old broker: not marked unreadable" || { echo "FAIL control plane, old broker marked unreadable"; fail=1; }
+expect "control plane, old broker: the runtime source is the ConfigMap" "$(jq -r .runtimeSource "$w/observability/hangar-dev__prod.inputs.json")" configmap
+expect "control plane, old broker: only the other old-broker cluster is reported too old" "$(grep -c 'the broker is too old' "$w/pick.log")" 1   # hangar-old only
 # ... and neither the render task nor the gate renders/reads a marked environment's tree: Argo CD's would differ.
 run unreadable-obs
 w2="$d/unreadable-obs"; echo "the broker could not say" > "$w2/observability/hangar-prod__prod.yaml.unreadable"; rm -rf "$w2"/helm-*.args

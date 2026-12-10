@@ -6,7 +6,7 @@ Notable changes to Glidepath. Newest first.
 
 ### clearance-gate: the legacy observability fallback is removed
 
-- A broker whose `/policy-bundle` answer does not advertise `clusterDefaults` (older than #319) now fails that cluster's environments closed, with the reason `the broker is too old: ... does not advertise clusterDefaults`, instead of rendering with the cluster's block and the control-plane ConfigMap's runtime. The `clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319)` line, the register step's matching WARNING and the `legacyFallback` field of the render inputs are gone. This is step 3 of #319's rollout; upgrade the broker image before taking this catalog.
+- A broker whose `/policy-bundle` answer does not advertise `clusterDefaults` (older than #319) now fails the environments of every cluster other than the control-plane cluster closed, with the reason `the broker is too old: ... does not advertise clusterDefaults`, instead of rendering with the cluster's block and the control-plane ConfigMap's runtime. The control-plane cluster's environments still render from the `glidepath-observability` ConfigMap against an old broker, so a successful control-plane render does not show the broker meets the prerequisite. The `clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319)` line, the register step's matching WARNING and the `legacyFallback` field of the render inputs are gone. This is step 3 of #319's rollout; upgrade the broker image before taking this catalog.
 
 ### clearance-gate renders with the observability inputs Argo CD injects, or fails closed
 

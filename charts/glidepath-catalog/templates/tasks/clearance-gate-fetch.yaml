@@ -421,7 +421,8 @@ spec:
             why="${cluster}'s facts could not be read from the broker"
           elif jq -e '.clusterDefaults == null and (.clusterDefaultsError // "") == ""' "${f}" >/dev/null 2>&1; then
             # An answer with no clusterDefaults at all: the broker is older than glidepath#319 and cannot say what Argo CD injects.
-            # Fail closed (the legacy fallback to the cluster's block and the control-plane ConfigMap's runtime was removed).
+            # Fail closed (the legacy fallback to the cluster's block and the control-plane ConfigMap's runtime was removed). The
+            # control-plane cluster never reaches this branch (its ConfigMap answers above), so its render says nothing about the broker's age.
             why="the broker is too old: its /policy-bundle answer for ${cluster} does not advertise clusterDefaults (glidepath#319); upgrade the broker image so it reads cluster-defaults.yaml and identity.yaml"
           elif ! jq -e '(.clusterDefaults == true) and (.clusterDefaultsError // "") == ""' "${f}" >/dev/null 2>&1; then
             # The field is there but false (no cluster-defaults.yaml found) or with an error: Argo CD's ApplicationSet reads that file, so this is unreadable, never "sets none".
