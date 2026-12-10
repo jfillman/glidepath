@@ -81,6 +81,11 @@ CATALOG_PATH=charts/other plan nopath2 'deploy: {}' - "$(jq -nc '{clusterDefault
 expect "catalog path differs: the pin's path is the app chart's default" "$(col nopath2 3)" "own:1/charts/airframe-application"
 expect "catalog path differs: and it is the cluster's current default, so injected" "$(ins nopath2 prod)" "[true,true]"
 
+# 2d. a pin with no targetRevision: the Application uses an install default the gate cannot see, so the gate refuses it, never fetching main
+EXPECT_FAIL=1 plan norev 'deploy: {}' - "$(jq -nc '{clusterDefaults: true, observability: {}, defaultChart: {repoURL: "'${REPO}'", path: "'${CP}'"}, identity: {runtimes: {prod: "java"}, charts: {}}}')" prod
+expect "no targetRevision: the loop fails, naming the revision" "$(cat "$d/norev/rc") $(grep -c 'names no targetRevision' "$d/norev/plan.log")" "1 1"
+expect "no targetRevision: nothing is fetched and nothing planned" "$(wc -c < "$d/norev/fetched" | tr -d ' ')/$(wc -c < "$d/norev/plan.txt" | tr -d ' ')" "0/0"
+
 # 3. cicd.yaml agrees with the pin: parity matches
 plan agree "deploy: {chart: {targetRevision: ${CURRENT}}}" - "$(facts ${CURRENT} '{}')" prod
 expect "agree: chartParity matches" "$(jq -r .chartParity "$d/agree/observability/hangar-prod__prod.inputs.json")" match

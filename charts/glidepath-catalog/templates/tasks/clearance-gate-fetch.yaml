@@ -366,7 +366,9 @@ spec:
               ((.defaultChart // {}) | clean | if .repoURL != null and .path == null and .chart == null then . + {path: $dp} else . end) as $d | ((((.identity.charts // {})[$e]) // {}) | clean) as $o
               | (if ($o.repoURL // "") != "" then $o
                  else $d + $o | (if ($o.path // "") != "" then del(.chart) elif ($o.chart // "") != "" then del(.path) else . end) end) as $p
-              | select(($p.repoURL // "") != "" and (($p.path // "") != "" or ($p.chart // "") != "")) | $p' "$1"
+              | select(($p.repoURL // "") != "" and (($p.path // "") != "" or ($p.chart // "") != ""))
+              # no targetRevision: the Application renders the install-wide chart version, which the gate cannot read; never fetch main instead
+              | if ($p.targetRevision // "") == "" then error("the chart pin of " + $e + " names no targetRevision (the Application uses an install default the gate cannot see): set defaultChart.targetRevision or the environment chart revision") else $p end' "$1"
         }
         # The cluster's current default chart: DEFAULT_CHART_* under what the cluster's cluster-defaults.yaml says.
         current_default() { # <facts file>
@@ -420,7 +422,7 @@ spec:
           cicd_res="$(cicd_chart "${cicd}" "${env}")" \
             || { echo "FAIL: cicd.yaml could not be read for the chart lookup of environment ${env} (deploy.chart / deploy.environments[].chart); a failed lookup is not the default chart"; exit 1; }
           [[ -n "${cicd_res}" ]] || { echo "FAIL: the chart lookup for ${env} returned nothing (cicd.yaml deploy.chart / deploy.environments[].chart, or the DEFAULT_CHART_* inputs); a failed lookup is not the default chart"; exit 1; }
-          pin="$(pin_chart "${facts}" "${env}")" || { echo "FAIL: the chart pin of ${env} could not be read from the broker's answer for ${cluster}; a failed lookup is not the default chart"; exit 1; }
+          pin="$(pin_chart "${facts}" "${env}")" || { echo "FAIL: the chart pin of ${env} could not be resolved from the broker's answer for ${cluster} (see above); a failed lookup is not the default chart"; exit 1; }
           # Head: the Application's pin (identity.yaml over defaultChart), else what cicd.yaml names. Base: the same pin (the broker's
           # pin is not versioned with the PR), else what the base's cicd.yaml names.
           if [[ -n "${pin}" ]]; then
