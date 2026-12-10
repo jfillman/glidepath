@@ -236,7 +236,7 @@ def main():
             print("%s: no Clearance on this cluster and cicd.yaml does not say production: true: skipped" % label)
             actions.append((eid, b"skipped\n", None, None, label))
             continue
-        if os.path.exists("%s/observability/%s.yaml.unreadable" % (WORK, cluster)):
+        if os.path.exists("%s/observability/%s__%s.yaml.unreadable" % (WORK, cluster, env)):
             print("FAIL %s: %s's observability facts could not be read (the broker's /policy-bundle), so the render would differ from Argo CD's" % (label, shown(cluster)))
             actions.append((eid, b"render-failed\n", None, None, label))
             failed += 1

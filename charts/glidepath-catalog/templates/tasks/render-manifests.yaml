@@ -13,7 +13,7 @@
 #                   chart is a path under /work/charts, or `default` (the chart baked into the validator image)
 #   repo/ base/     the checkouts of the PR head and of its base (clearance-gate renders both)
 #   charts/         the repository charts the plan names, already fetched by the gate's fetch step
-#   observability/  the destination cluster's observability facts (clearance-gate), layered into the injected values
+#   observability/  each environment's observability inputs (clearance-gate: <cluster>__<env>.yaml, or .yaml.unreadable), layered into the injected values
 # What it writes, to /out (its own workspace, read by the gate afterwards as data): one directory per environment,
 # `<cluster>__<env>/` holding `status` (ok | render-failed) and the rendered YAML (`head.yaml` and `base.yaml`, or `resources.yaml`),
 # and `MANIFEST`, last: "<sha256>  <directory>/<file>" per file. The gate recomputes every digest itself and does not trust this
@@ -121,7 +121,7 @@ spec:
           # schema has neither key): the namespace pattern and the observability block.
           if [[ -n "${ns_pattern}" ]]; then
             printf 'serviceNamespacePattern: "%s"\n' "${ns_pattern}" >> "${inj}"
-            [[ -s "/work/observability/${cluster}.yaml" ]] && cat "/work/observability/${cluster}.yaml" >> "${inj}"
+            [[ -s "/work/observability/${cluster}__${env}.yaml" ]] && cat "/work/observability/${cluster}__${env}.yaml" >> "${inj}"
           fi
           for v in "${cluster}/base.yaml" "${cluster}/${env}/values.yaml" "${cluster}/${env}/release.yaml"; do
             [[ -f "${dir}/${v}" ]] && vf+=(-f "${dir}/${v}")
@@ -148,8 +148,8 @@ spec:
             echo "FAIL: an environment's cluster or name is not a plain name; not rendered"; failed=1; continue
           fi
           id="${cluster}__${env}"; d="/out/${id}"; mkdir -p "${d}"
-          if [[ "${PROFILE}" == clearance-gate && -e "/work/observability/${cluster}.yaml.unreadable" ]]; then
-            echo "FAIL ${cluster}/${env}: ${cluster}'s observability facts could not be read, so the render would differ from Argo CD's"
+          if [[ "${PROFILE}" == clearance-gate && -e "/work/observability/${cluster}__${env}.yaml.unreadable" ]]; then
+            echo "FAIL ${cluster}/${env}: the observability inputs Argo CD injects could not be read, so the render would differ from Argo CD's: $(head -c 300 "/work/observability/${cluster}__${env}.yaml.unreadable" | tr -c '[:print:]' '?')"
             echo render-failed > "${d}/status"; failed=1; continue
           fi
           if [[ "${PROFILE}" == clearance-gate ]]; then

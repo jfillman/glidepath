@@ -713,7 +713,7 @@ class Ingest(unittest.TestCase):
     def test_the_observability_that_could_not_be_read_is_decided_here_from_trusted_data(self):
         self.lay_out("clearance-gate", self.good())
         os.makedirs(os.path.join(self.base, "trusted", "observability"))
-        open(os.path.join(self.base, "trusted", "observability", "hangar-prod.yaml.unreadable"), "w").close()
+        open(os.path.join(self.base, "trusted", "observability", "hangar-prod__prod.yaml.unreadable"), "w").close()
         self.refused("clearance-gate", "observability facts could not be read")
 
     def test_an_unprotected_environment_is_skipped_without_reading_the_render(self):

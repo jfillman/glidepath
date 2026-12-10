@@ -3,12 +3,14 @@
 # (glidepath-catalog.policyEvalLib splices it into a step script). The render step's policy-eval-prepare.py writes the
 # inputs these read.
 #
-#   policy_bundle_fetch <cluster> <owner>      the broker's /policy-bundle for one target cluster: its admission
+#   policy_bundle_fetch <cluster> <owner> [app]  the broker's /policy-bundle for one target cluster: its admission
 #                                              policies into /work/policies/<cluster>/bundle.yaml and where they came
 #                                              from (repoURL, path, revision, commit, files) into
 #                                              /work/policies/<cluster>.source.json. Non-zero, with the reason on
 #                                              stderr, when the bundle cannot be read. Needs POLICY_BUNDLE_URL and the
-#                                              policy-bundle-audience token at /var/run/secrets/policy-bundle.
+#                                              policy-bundle-audience token at /var/run/secrets/policy-bundle. With an app,
+#                                              the answer also carries that app's per-environment identity.yaml facts (runtime,
+#                                              chart pin); the cluster's facts go to /work/policies/<cluster>.facts.json.
 #   policy_eval_env <cluster> <env> <file>     `kyverno apply` of the cluster's normalized bundle to
 #                                              /work/eval/<cluster>__<env>/resources.yaml; every non-passing result is
 #                                              appended to <file> as a JSON line {env, policy, rule, result, level
@@ -20,10 +22,10 @@
 #                                              (the revision when the broker named no commit); nothing without a bundle.
 
 policy_bundle_fetch() {
-  local cluster="$1" owner="$2" resp code body
+  local cluster="$1" owner="$2" app="${3:-}" resp code body
   resp="$(curl --silent --show-error --max-time 60 --retry 3 --retry-connrefused -w '\n%{http_code}' -X POST "${POLICY_BUNDLE_URL}" \
     -H "Authorization: Bearer $(cat /var/run/secrets/policy-bundle/policy-bundle-token)" -H "Content-Type: application/json" \
-    -d "$(jq -nc --arg c "${cluster}" --arg o "${owner}" '{cluster: $c, owner: $o}')")" \
+    -d "$(jq -nc --arg c "${cluster}" --arg o "${owner}" --arg a "${app}" '{cluster: $c, owner: $o} + (if $a != "" then {app: $a} else {} end)')")" \
     || { echo "could not read ${cluster}'s admission policies: the broker did not answer" >&2; return 1; }
   code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
   if [[ "${code}" != 200 ]]; then
@@ -32,8 +34,9 @@ policy_bundle_fetch() {
   fi
   mkdir -p "/work/policies/${cluster}"
   jq -c '{repoURL, path, revision, commit, files}' <<<"${body}" > "/work/policies/${cluster}.source.json"
-  # The cluster's own observability facts (its cluster-defaults.yaml), for clearance-gate's render: `null` when it sets none.
-  jq -c '.observability // null' <<<"${body}" > "/work/policies/${cluster}.observability.json"
+  # The cluster's facts for clearance-gate's render (cluster-defaults.yaml; with an app, its identity.yaml files). clusterDefaults is null
+  # when the answer omits it (an older broker).
+  jq -c '{clusterDefaults: (if has("clusterDefaults") then .clusterDefaults else null end), clusterDefaultsError, observability, defaultChart, identity}' <<<"${body}" > "/work/policies/${cluster}.facts.json"
   # One JSON document per YAML document (JSON is YAML), so the render step reads it like any policy file.
   jq -r '.documents[] | tojson, "---"' <<<"${body}" > "/work/policies/${cluster}/bundle.yaml"
   echo "policies for ${cluster}: $(jq -r '"\(.repoURL) \(.path) @ \(.revision) (\(.commit[0:12])): \(.documents | length) document(s) in \(.files) file(s)"' <<<"${body}")"

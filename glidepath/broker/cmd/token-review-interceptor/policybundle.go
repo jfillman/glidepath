@@ -62,6 +62,13 @@ type policySource struct {
 	RepoURL  string `json:"repoURL,omitempty"`
 	Path     string `json:"path,omitempty"`
 	Revision string `json:"revision,omitempty"`
+	// TenantsRepoURL is the cluster's tenants repository (what its tenant-onboarding ApplicationSet scans for
+	// tenants/<app>/<env>/identity.yaml; {owner} and {cluster} are substituted), read for the app's per-environment runtime
+	// and chart pin. Optional: without it the answer carries no identity and the clearance gate refuses to render for the cluster.
+	TenantsRepoURL string `json:"tenantsRepoURL,omitempty"`
+	// TenantsRevision is the tenants repository's branch or commit (default main, the revision its ApplicationSet generator reads):
+	// never the policy repository's revision, which need not exist there.
+	TenantsRevision string `json:"tenantsRevision,omitempty"`
 }
 
 // policySources is the control plane's policyValidation value (POLICY_SOURCES): a default with {owner} and {cluster}
@@ -74,11 +81,28 @@ type policySources struct {
 type policyBundleRequest struct {
 	Cluster string `json:"cluster"`
 	Owner   string `json:"owner"`
+	// App, optional: the application whose tenants/<app>/<env>/identity.yaml files are read (see policySource.TenantsRepoURL).
+	App string `json:"app,omitempty"`
 }
 
 type clusterObservability struct {
 	Namespace       string `json:"namespace"`
 	Instrumentation string `json:"instrumentation"`
+}
+
+// chartPin is a chart source as cluster-defaults.yaml (defaultChart) or an identity.yaml (chart) names it.
+type chartPin struct {
+	RepoURL        string `json:"repoURL,omitempty"`
+	Path           string `json:"path,omitempty"`
+	Chart          string `json:"chart,omitempty"`
+	TargetRevision string `json:"targetRevision,omitempty"`
+}
+
+// tenantIdentity is what the app's per-environment identity.yaml files say: the same values the cluster's ApplicationSet
+// puts into the Application (observability.runtime, the chart pin), keyed by environment name.
+type tenantIdentity struct {
+	Runtimes map[string]string   `json:"runtimes"`
+	Charts   map[string]chartPin `json:"charts"`
 }
 
 type policyBundleResponse struct {
@@ -91,7 +115,15 @@ type policyBundleResponse struct {
 	// Observability is the cluster's own observability facts (cluster-defaults.yaml at the repo root): the two fields
 	// its environment ApplicationSets inject, and nothing else of the file. Omitted when the file or block is absent.
 	Observability *clusterObservability `json:"observability,omitempty"`
-	Error         string                `json:"error,omitempty"`
+	// ClusterDefaults says whether cluster-defaults.yaml was found and read (always present, so a caller can tell "this
+	// cluster sets no observability" from an answer that does not say, e.g. an older broker); ClusterDefaultsError names why
+	// it exists but could not be read. DefaultChart is its defaultChart block.
+	ClusterDefaults      bool      `json:"clusterDefaults"`
+	ClusterDefaultsError string    `json:"clusterDefaultsError,omitempty"`
+	DefaultChart         *chartPin `json:"defaultChart,omitempty"`
+	// Identity is present only when the request named an app and the cluster has a tenants repository that was read.
+	Identity *tenantIdentity `json:"identity,omitempty"`
+	Error    string          `json:"error,omitempty"`
 }
 
 func loadPolicySources() (*policySources, error) {
@@ -119,8 +151,21 @@ func (s *policySources) resolve(cluster, owner string) (policySource, error) {
 		if o.Revision != "" {
 			src.Revision = o.Revision
 		}
+		if o.TenantsRepoURL != "" {
+			src.TenantsRepoURL = o.TenantsRepoURL
+		}
+		if o.TenantsRevision != "" {
+			src.TenantsRevision = o.TenantsRevision
+		}
 	}
 	src.RepoURL = strings.NewReplacer("{cluster}", cluster, "{owner}", owner).Replace(src.RepoURL)
+	src.TenantsRepoURL = strings.NewReplacer("{cluster}", cluster, "{owner}", owner).Replace(src.TenantsRepoURL)
+	if src.TenantsRevision == "" {
+		src.TenantsRevision = "main"
+	}
+	if src.TenantsRepoURL != "" && !githubRepoRE.MatchString(src.TenantsRepoURL) {
+		return src, fmt.Errorf("tenants repository %q for cluster %s is not a https://github.com/<owner>/<repo> URL", src.TenantsRepoURL, cluster)
+	}
 	if src.Revision == "" {
 		src.Revision = "main"
 	}
@@ -158,8 +203,8 @@ func handlePolicyBundle(clientset kubernetes.Interface, dynClient dynamic.Interf
 			return
 		}
 		var body policyBundleRequest
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !clusterNameRE.MatchString(body.Cluster) || !ownerRE.MatchString(body.Owner) {
-			fail(http.StatusBadRequest, `request body must be {"cluster": <cluster name>, "owner": <GitHub owner>}`)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !clusterNameRE.MatchString(body.Cluster) || !ownerRE.MatchString(body.Owner) || (body.App != "" && !clusterNameRE.MatchString(body.App)) {
+			fail(http.StatusBadRequest, `request body must be {"cluster": <cluster name>, "owner": <GitHub owner>, "app": <optional app name>}`)
 			return
 		}
 		src, err := sources.resolve(body.Cluster, body.Owner)
@@ -200,10 +245,26 @@ func handlePolicyBundle(clientset kubernetes.Interface, dynClient dynamic.Interf
 			fail(http.StatusBadGateway, fmt.Sprintf("reading %s/%s at %s: %v", src.RepoURL, src.Path, commit, err))
 			return
 		}
-		_ = json.NewEncoder(w).Encode(policyBundleResponse{
+		resp := policyBundleResponse{
 			RepoURL: src.RepoURL, Path: src.Path, Revision: src.Revision, Commit: commit, Files: files, Documents: docs,
-			Observability: observabilityFromTarball(tarball),
-		})
+		}
+		cd, cdErr := clusterDefaultsFromTarball(tarball)
+		switch {
+		case cdErr != nil:
+			resp.ClusterDefaultsError = cdErr.Error()
+		case cd != nil:
+			resp.ClusterDefaults, resp.Observability, resp.DefaultChart = true, cd.Observability, cd.DefaultChart
+		}
+		if body.App != "" && src.TenantsRepoURL != "" {
+			id, err := tenantIdentityFor(appCreds, src, body.App)
+			if err != nil {
+				// A tenants repository that is configured but cannot be read is a failed answer, never an absent identity.
+				fail(http.StatusBadGateway, "reading the tenants repository: "+err.Error())
+				return
+			}
+			resp.Identity = id
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 	}
 }
 
@@ -333,40 +394,136 @@ func admissionPolicyDocuments(data []byte) ([]map[string]interface{}, bool) {
 	}
 }
 
-// observabilityFromTarball reads the `observability` block of cluster-defaults.yaml at the repository root (what the
-// cluster's tenant-onboarding ApplicationSet injects into every environment), returning only namespace and
-// instrumentation: the rest of a cluster repo is not the gate's to see. nil when there is no such file or block.
-func observabilityFromTarball(tarball []byte) *clusterObservability {
+// clusterDefaults is the part of cluster-defaults.yaml the gate may see: the observability block its environment
+// ApplicationSets inject and the defaultChart they render with. The rest of a cluster repo is not the gate's to see.
+type clusterDefaults struct {
+	Observability *clusterObservability
+	DefaultChart  *chartPin
+}
+
+// clusterDefaultsFromTarball reads cluster-defaults.yaml at the repository root: (nil, nil) when there is no such file,
+// an error when there is one that cannot be read or parsed (not the same thing as a cluster that sets nothing).
+func clusterDefaultsFromTarball(tarball []byte) (*clusterDefaults, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(tarball))
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	tr := tar.NewReader(gz)
 	for {
 		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil, nil
+		}
 		if err != nil {
-			return nil
+			return nil, err
 		}
 		name := h.Name
 		if i := strings.IndexByte(name, '/'); i >= 0 {
 			name = name[i+1:]
 		}
-		if h.Typeflag != tar.TypeReg || name != "cluster-defaults.yaml" || h.Size > maxPolicyFileBytes {
+		if h.Typeflag != tar.TypeReg || name != "cluster-defaults.yaml" {
 			continue
+		}
+		if h.Size > maxPolicyFileBytes {
+			return nil, fmt.Errorf("cluster-defaults.yaml is larger than %d bytes", maxPolicyFileBytes)
 		}
 		data, err := io.ReadAll(tr)
 		if err != nil {
-			return nil
+			return nil, err
 		}
 		var doc struct {
-			Observability *struct {
-				Namespace       string `json:"namespace"`
-				Instrumentation string `json:"instrumentation"`
-			} `json:"observability"`
+			Observability *clusterObservability `json:"observability"`
+			DefaultChart  *chartPin             `json:"defaultChart"`
 		}
-		if err := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096).Decode(&doc); err != nil || doc.Observability == nil {
-			return nil
+		if err := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096).Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("cluster-defaults.yaml does not parse: %w", err)
 		}
-		return &clusterObservability{Namespace: doc.Observability.Namespace, Instrumentation: doc.Observability.Instrumentation}
+		return &clusterDefaults{Observability: doc.Observability, DefaultChart: doc.DefaultChart}, nil
 	}
+}
+
+// observabilityFromTarball is the observability block of cluster-defaults.yaml: nil when there is no file or block.
+func observabilityFromTarball(tarball []byte) *clusterObservability {
+	cd, err := clusterDefaultsFromTarball(tarball)
+	if err != nil || cd == nil {
+		return nil
+	}
+	return cd.Observability
+}
+
+// identityFromTarball reads tenants/<app>/<env>/identity.yaml for every environment (what the cluster's tenant-onboarding
+// ApplicationSet scans: `tenants/*/*/identity.yaml`), as the runtime and chart pin the ApplicationSet puts into the
+// Application. An environment with no file is absent from the maps; a file that does not parse is an error.
+func identityFromTarball(tarball []byte, app string) (*tenantIdentity, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(tarball))
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(gz)
+	id := &tenantIdentity{Runtimes: map[string]string{}, Charts: map[string]chartPin{}}
+	prefix := "tenants/" + app + "/"
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return id, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		name := h.Name
+		if i := strings.IndexByte(name, '/'); i >= 0 {
+			name = name[i+1:]
+		}
+		if h.Typeflag != tar.TypeReg || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, "/identity.yaml") {
+			continue
+		}
+		env, ok := strings.CutSuffix(strings.TrimPrefix(name, prefix), "/identity.yaml")
+		if !ok || env == "" || strings.Contains(env, "/") {
+			continue
+		}
+		if h.Size > maxPolicyFileBytes {
+			return nil, fmt.Errorf("%s is larger than %d bytes", name, maxPolicyFileBytes)
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return nil, err
+		}
+		var doc struct {
+			Runtime string   `json:"runtime"`
+			Chart   chartPin `json:"chart"`
+		}
+		if err := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096).Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%s does not parse: %w", name, err)
+		}
+		id.Runtimes[env] = doc.Runtime
+		if doc.Chart != (chartPin{}) {
+			id.Charts[env] = doc.Chart
+		}
+	}
+}
+
+func tenantIdentityFor(appCreds *githubapp.Creds, src policySource, app string) (*tenantIdentity, error) {
+	m := githubRepoRE.FindStringSubmatch(src.TenantsRepoURL)
+	owner, repo := m[1], m[2]
+	appJWT, err := appCreds.SignAppJWT()
+	if err != nil {
+		return nil, err
+	}
+	installationID, err := githubapp.InstallationIDForRepo(appJWT, owner, repo)
+	if err != nil {
+		return nil, err
+	}
+	readToken, _, err := githubapp.MintReadOnlyToken(appJWT, installationID, repo)
+	if err != nil {
+		return nil, err
+	}
+	commit, err := resolveCommit(readToken, owner, repo, src.TenantsRevision)
+	if err != nil {
+		return nil, err
+	}
+	tarball, err := githubGet(readToken, fmt.Sprintf("%s/repos/%s/%s/tarball/%s", githubAPI, owner, repo, commit), maxPolicyTotalBytes*8)
+	if err != nil {
+		return nil, err
+	}
+	return identityFromTarball(tarball, app)
 }

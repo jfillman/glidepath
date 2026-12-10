@@ -62,9 +62,17 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
      the **destination cluster's** `observability` block (that cluster's own `cluster-defaults.yaml`, which its
      tenant-onboarding ApplicationSet reads: for the control-plane cluster the `glidepath-observability` ConfigMap
      glidepath-app writes, for any other cluster the broker's `/policy-bundle` answer, which carries only that file's
-     `observability.namespace` and `instrumentation`; the app's runtime is the ConfigMap's). A cluster whose facts
-     cannot be read fails that environment's render rather than register a tree Argo CD would not produce. The trees are then equal, so
-     the clearance a PR earned is found by tree when Argo CD syncs it. Then the object diff: **every rendered object**
+     `observability.namespace` and `instrumentation`) and the **environment's runtime from its `identity.yaml`**
+     (`tenants/<app>/<env>/identity.yaml` in the cluster's tenants repository, read by the broker: the ApplicationSet's
+     source, never the control-plane ConfigMap's runtime; the ConfigMap stands in only for the control-plane cluster when
+     the broker returns no identity). A broker that does not advertise `clusterDefaults` (older than glidepath#319) keeps the previous behaviour (the cluster's block, the ConfigMap's runtime) and the gate logs
+     `clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319)` each time; a follow-up removes the fallback. Against a broker that does advertise it, an environment whose inputs cannot be read (an unreadable `cluster-defaults.yaml`, no identity for a
+     non-control-plane cluster, so set `tenantsRepoURL` with the broker release) fails that environment's render rather than register a tree Argo CD would not produce.
+     The register step logs the render inputs (runtime and its source, the observability block, the chart rendered and the
+     chart the Application pins, with a warning when they differ) and every object's digest. The gate renders the chart
+     baked into the validator image (or the app's own `deploy.chart`), not the Application's identity.yaml pin: the chart
+     is fetched before the destination's facts are known, so a pin that differs is reported, not rendered. When the render inputs match (the chart source the Application pins included, which the register log checks and warns about), the trees are equal, so
+     the clearance a PR earned is found by tree when Argo CD syncs it; a pin mismatch warning does not establish equality. Then the object diff: **every rendered object**
      is listed, the ones the PR does not touch with `op: unchanged` (never tiered; a grant needs the whole tree, and
      Clearance's token carries them with `changed: false`), each added, removed or changed object with the JSON
      pointers of the fields that changed and its new images, every object's digest and the **tree digest** (what a

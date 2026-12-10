@@ -120,3 +120,67 @@ func TestObservabilityFromTarball(t *testing.T) {
 		}
 	}
 }
+
+func TestClusterDefaultsFromTarball(t *testing.T) {
+	cd, err := clusterDefaultsFromTarball(tarball(t, map[string]string{
+		"cluster-defaults.yaml": "defaultChart: {repoURL: https://github.com/o/airframe.git, path: charts/airframe-application, targetRevision: v0.3.179}\nobservability:\n  namespace: observability\n  instrumentation: observability/hangar\n",
+	}))
+	if err != nil || cd == nil || cd.Observability == nil || cd.Observability.Namespace != "observability" ||
+		cd.DefaultChart == nil || cd.DefaultChart.TargetRevision != "v0.3.179" {
+		t.Fatalf("%+v %v", cd, err)
+	}
+	if cd, err := clusterDefaultsFromTarball(tarball(t, map[string]string{"cluster.yaml": "x: 1\n"})); cd != nil || err != nil {
+		t.Errorf("no file is (nil, nil), not an error: %+v %v", cd, err)
+	}
+	if cd, err := clusterDefaultsFromTarball(tarball(t, map[string]string{"cluster-defaults.yaml": "defaultChart: {}\n"})); err != nil || cd == nil || cd.Observability != nil {
+		t.Errorf("a file with no block is found, with no observability: %+v %v", cd, err)
+	}
+	if _, err := clusterDefaultsFromTarball(tarball(t, map[string]string{"cluster-defaults.yaml": "observability: [unterminated\n"})); err == nil {
+		t.Error("a file that does not parse is an error, not an absent one")
+	}
+}
+
+func TestIdentityFromTarball(t *testing.T) {
+	id, err := identityFromTarball(tarball(t, map[string]string{
+		"tenants/flight-api/prod/identity.yaml":    "appName: flight-api\nenv: prod\nruntime: java\nchart: {targetRevision: v0.3.173}\n",
+		"tenants/flight-api/staging/identity.yaml": "appName: flight-api\nenv: staging\n",
+		"tenants/other/prod/identity.yaml":         "runtime: python\n",
+		"tenants/flight-api/identity.yaml":         "runtime: node\n",
+	}), "flight-api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(id.Runtimes) != 2 || id.Runtimes["prod"] != "java" || id.Runtimes["staging"] != "" {
+		t.Errorf("runtimes: %+v", id.Runtimes)
+	}
+	if len(id.Charts) != 1 || id.Charts["prod"].TargetRevision != "v0.3.173" {
+		t.Errorf("charts: %+v", id.Charts)
+	}
+	if _, err := identityFromTarball(tarball(t, map[string]string{"tenants/a/prod/identity.yaml": "runtime: [x\n"}), "a"); err == nil {
+		t.Error("an identity.yaml that does not parse is an error")
+	}
+}
+
+func TestResolveTenantsRepo(t *testing.T) {
+	s := &policySources{
+		policySource: policySource{RepoURL: "https://github.com/{owner}/gitops-{cluster}.git", TenantsRepoURL: "https://github.com/{owner}/tenants-{cluster}.git"},
+		Clusters:     map[string]policySource{"edge": {TenantsRepoURL: "https://github.com/acme/t-edge"}},
+	}
+	if src, err := s.resolve("hangar-prod", "jfillman"); err != nil || src.TenantsRepoURL != "https://github.com/jfillman/tenants-hangar-prod.git" {
+		t.Errorf("default: %+v %v", src, err)
+	}
+	if src, err := s.resolve("edge", "jfillman"); err != nil || src.TenantsRepoURL != "https://github.com/acme/t-edge" {
+		t.Errorf("override: %+v %v", src, err)
+	}
+	if src, _ := s.resolve("hangar-prod", "jfillman"); src.TenantsRevision != "main" || src.Revision != "main" {
+		t.Errorf("the tenants revision defaults to main on its own: %+v", src)
+	}
+	pinned := &policySources{policySource: policySource{RepoURL: "https://github.com/o/r", Revision: "abc1234", TenantsRepoURL: "https://github.com/o/t"}}
+	if src, _ := pinned.resolve("x", "y"); src.Revision != "abc1234" || src.TenantsRevision != "main" {
+		t.Errorf("a policy revision pin must not become the tenants revision: %+v", src)
+	}
+	bad := &policySources{policySource: policySource{RepoURL: "https://github.com/o/r", TenantsRepoURL: "file:///x"}}
+	if _, err := bad.resolve("x", "y"); err == nil {
+		t.Error("a non-GitHub tenants repository must be refused")
+	}
+}
