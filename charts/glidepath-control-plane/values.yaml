@@ -199,7 +199,7 @@ doraExporterImage: ghcr.io/jfillman/glidepath-dora-exporter:sha-d728208
 # pull-based model as every app deploy on this platform. See interceptor.yaml's own
 # comment on this value for the real live bug (stale image, 2026-09-06) a floating
 # "latest" tag caused here.
-interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-b91438c
+interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-8b5a7b5
 
 # templates/clusters/glidepath-relay.yaml's own image (the release relay, ADR-0021) - same reasoning as
 # doraExporterImage above. Was a literal in the template.
