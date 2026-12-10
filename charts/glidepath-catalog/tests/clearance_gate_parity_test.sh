@@ -349,7 +349,7 @@ PY
   # a chart pin that differs is a WARNING in the register log
   w="$d/real-runtime/w"; jq '.chartParity = "differs" | .applicationChart = {targetRevision: "v0.0.1"}' "$w/observability/hangar-prod__prod.inputs.json" > "$w/x.json" && mv "$w/x.json" "$w/observability/hangar-prod__prod.inputs.json"
   ( cd "$w" && PATH="$d/bin:$PATH" APP_NAME=gate-api CLEARANCE_URL=http://clearance.test TOWER_URL= PIPELINE_RUN=pr1 REPO_URL=https://github.com/o/gitops-gate-api NAMESPACE=x bash "$w/register.sh" ) > "$w/register2.log" 2>&1
-  grep -q "WARNING: the Application pins a chart other than the one rendered" "$w/register2.log" && echo "ok   register warns on a chart-pin mismatch" || { echo "FAIL register: no chart-pin warning"; fail=1; }
+  grep -q "WARNING: the Application pins a chart other than the one cicd.yaml names" "$w/register2.log" && echo "ok   register warns on a chart-pin mismatch" || { echo "FAIL register: no chart-pin warning"; fail=1; }
   rm -f "$d/bin/curl"
 fi
 

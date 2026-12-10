@@ -360,9 +360,10 @@ spec:
         # broker from Git; what the ApplicationSet gives the Application. Nothing when the broker said neither (the control-plane
         # cluster on its ConfigMap path, an unreadable bundle): cicd.yaml is then the source.
         pin_chart() { # <facts file> <env>
-          jq -c --arg e "$2" '
+          jq -c --arg e "$2" --arg dp "${DEFAULT_CHART_PATH}" '
               def clean: with_entries(select(.value != null and .value != ""));
-              ((.defaultChart // {}) | clean) as $d | ((((.identity.charts // {})[$e]) // {}) | clean) as $o
+              # a defaultChart without path or chart gets the default path, as glidepath-app.defaultChart does for the ApplicationSet
+              ((.defaultChart // {}) | clean | if .repoURL != null and .path == null and .chart == null then . + {path: $dp} else . end) as $d | ((((.identity.charts // {})[$e]) // {}) | clean) as $o
               | (if ($o.repoURL // "") != "" then $o
                  else $d + $o | (if ($o.path // "") != "" then del(.chart) elif ($o.chart // "") != "" then del(.path) else . end) end) as $p
               | select(($p.repoURL // "") != "" and (($p.path // "") != "" or ($p.chart // "") != "")) | $p' "$1"
@@ -381,14 +382,15 @@ spec:
                '.repoURL != $r or (.chart // "") != "" or .path != $p or (.targetRevision // "") != $v')" != "true" ]]; then
             CHART_DIR=default; return 0
           fi
-          key="$(echo "${res}" | jq -r '[((.repoURL // "") | sub("/$"; "") | sub("\\.git$"; "")), (.path // ""), (.chart // ""), (.targetRevision // "")] | join("|")')"
-          dir="$(awk -F'\t' -v k="${key}" '$1 == k {print $2; exit}' /work/chart-resolved/index.tsv)"
-          if [[ -n "${dir}" ]]; then CHART_DIR="${dir}"; return 0; fi
-          n=$(( $(awk 'END {print NR}' /work/chart-resolved/index.tsv) + 1 ))
           repo_url="$(echo "${res}" | jq -r .repoURL)"; rev="$(echo "${res}" | jq -r '.targetRevision // "main"')"
-          # the fetch below carries credentials: only from the hosts the platform names, with plain revision, path and chart names
+          # the fetch below carries credentials: only from the hosts the platform names, with plain revision, path and chart names (checked before
+          # the cache is asked, so a cached directory is never handed to coordinates this check would refuse)
           valid_chart_source "${repo_url}" "${rev}" "$(echo "${res}" | jq -r '.path // "."')" "$(echo "${res}" | jq -r '.chart // ""')" \
             || { echo "FAIL: the environment's chart source is not an allowed one (https git host or OCI registry from chartSources, plain revision and path)"; exit 1; }
+          key="$(echo "${res}" | jq -c '[((.repoURL // "") | sub("/$"; "") | sub("\\.git$"; "")), (.path // ""), (.chart // ""), (.targetRevision // "")]')"  # a JSON array: no delimiter can collide
+          dir="$(K="${key}" awk -F'\t' '$1 == ENVIRON["K"] {print $2; exit}' /work/chart-resolved/index.tsv)"
+          if [[ -n "${dir}" ]]; then CHART_DIR="${dir}"; return 0; fi
+          n=$(( $(awk 'END {print NR}' /work/chart-resolved/index.tsv) + 1 ))
           if [[ "${repo_url}" == oci://* ]]; then
             with_retry 3 -- oras pull "${repo_url#oci://}/$(echo "${res}" | jq -r .chart):${rev}" -o "/work/charts/${n}-oci" >/dev/null
             mv "$(ls /work/charts/${n}-oci/*.tgz | head -1)" "/work/charts/${n}.tgz"

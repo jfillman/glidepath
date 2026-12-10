@@ -71,6 +71,11 @@ grep -q '^echo 2 > /work/plan.version$' "$d/fetch.sh" && echo "ok   the fetch st
 expect "pin: chartParity differs (cicd.yaml names the baked chart)" "$(jq -r .chartParity "$d/pin/observability/hangar-prod__prod.inputs.json")" differs
 expect "pin: pin_source is git on each side" "$(jq -c .pinSource "$d/pin/observability/hangar-prod__prod.inputs.json")" '{"head":"git","base":"git"}'
 
+# 2b. a defaultChart with a repository and revision but no path: the default path, as the ApplicationSet's helper gives it
+plan nopath 'deploy: {}' - "$(jq -nc '{clusterDefaults: true, observability: {}, defaultChart: {repoURL: "'${REPO}'", targetRevision: "'${CURRENT}'"}, identity: {runtimes: {prod: "java"}, charts: {}}}')" prod
+expect "no path in defaultChart: the pin is fetched at its revision with the default path" "$(cat "$d/nopath/fetched") $(col nopath 3)" "${REPO}@${CURRENT} own:1/${CP}"
+expect "no path in defaultChart: it is the cluster's default, so injected" "$(ins nopath prod)" "[true,true]"
+
 # 3. cicd.yaml agrees with the pin: parity matches
 plan agree "deploy: {chart: {targetRevision: ${CURRENT}}}" - "$(facts ${CURRENT} '{}')" prod
 expect "agree: chartParity matches" "$(jq -r .chartParity "$d/agree/observability/hangar-prod__prod.inputs.json")" match
@@ -101,6 +106,10 @@ EXPECT_FAIL=1 plan badbase 'deploy: {}' 'deploy: {chart: [x]}' - prod
 expect "an unreadable base cicd.yaml fails the loop, naming the chart lookup" "$(cat "$d/badbase/rc") $(grep -c 'chart lookup' "$d/badbase/plan.log")" "1 1"
 [[ ! -s "$d/badbase/plan.txt" ]] && echo "ok   ... and plans nothing" || { echo "FAIL a failed base lookup still planned"; fail=1; }
 
+# 7b. two chart specs whose delimiter-joined forms are equal are two sources: the key is unambiguous
+plan collide $'deploy:\n  environments:\n    - name: prod\n      chart: {path: "p", chart: "c|d"}\n    - name: qa\n      chart: {path: "p|c", chart: "d"}' - - prod qa
+expect "colliding coordinates are not one cache entry" "$(wc -l < "$d/collide/fetched" | tr -d ' ')" 2
+
 # 8. the render task: each side with its own chart; the object only the head's chart has is added
 mkdir -p "$d/bin"; source "${here}/lib/gate_chain.sh"
 W="$d/e2e"; P="$W/pub"
@@ -119,6 +128,23 @@ expect "e2e: render and ingest succeed" "$(cat "$W/render.rc")$(cat "$W/ingest.r
 c="$W/eval/hangar-prod__prod/change.json"
 expect "e2e: the object only the newer chart adds is added" "$(jq -r '[.objects[] | select(.kind == "ConfigMap") | .op] | join(",")' "$c" 2>/dev/null)" added
 expect "e2e: the objects both charts render are unchanged" "$(jq -r '[.objects[] | select(.kind != "ConfigMap") | .op] | unique | join(",")' "$c" 2>/dev/null)" unchanged
+# the per-side injection file: head is the cluster's default chart (the baked `default` here), base is not
+printf 'observability: {"namespace": "o", "instrumentation": "o/a", "runtime": "java"}\n' > "$P/observability/hangar-prod__prod.yaml"
+echo "hangar-prod|prod|default|true|${W}/vol/inputs/charts/old" > "$P/plan.txt"; echo 2 > "$P/plan.version"
+printf 'head=true\nbase=false\n' > "$P/observability/hangar-prod__prod.inject"
+gate_chain "$d/task.yaml" "$d/rtask.yaml" clearance-gate "$W" app
+expect "inject head=true base=false: render and ingest succeed" "$(cat "$W/render.rc")$(cat "$W/ingest.rc")" 00
+expect "inject head=true: the head gets the namespace pattern and observability" "$(grep -cE '^(serviceNamespacePattern|observability):' "$W/rtmp/scratch/injected.hangar-prod.prod.yaml")" 2
+expect "inject base=false: the base gets neither" "$(grep -cE '^(serviceNamespacePattern|observability):' "$W/rtmp/scratch/injected.hangar-prod.prod.base.yaml")" 0
+# false for the literal default chart clears the old rule (chart == default) for that side
+printf 'head=false\nbase=false\n' > "$P/observability/hangar-prod__prod.inject"
+gate_chain "$d/task.yaml" "$d/rtask.yaml" clearance-gate "$W" app
+expect "inject head=false on the baked chart: nothing is injected into the head" "$(grep -cE '^(serviceNamespacePattern|observability):' "$W/rtmp/scratch/injected.hangar-prod.prod.yaml")" 0
+# without the file the baked `default` chart decides, as in step 1a
+rm "$P/observability/hangar-prod__prod.inject"
+gate_chain "$d/task.yaml" "$d/rtask.yaml" clearance-gate "$W" app
+expect "no inject file: the baked chart is injected, the other side is not" "$(grep -cE '^(serviceNamespacePattern|observability):' "$W/rtmp/scratch/injected.hangar-prod.prod.yaml")/$(grep -cE '^(serviceNamespacePattern|observability):' "$W/rtmp/scratch/injected.hangar-prod.prod.base.yaml")" "2/0"
+echo "hangar-prod|prod|${W}/vol/inputs/charts/new|true|${W}/vol/inputs/charts/old" > "$P/plan.txt"
 # the same plan with one chart for both sides (a four-column plan, version 1) puts the object in neither diff
 echo "hangar-prod|prod|${W}/vol/inputs/charts/new|true" > "$P/plan.txt"; echo 1 > "$P/plan.version"
 gate_chain "$d/task.yaml" "$d/rtask.yaml" clearance-gate "$W" app

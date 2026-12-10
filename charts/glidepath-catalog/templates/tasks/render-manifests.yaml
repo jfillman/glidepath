@@ -136,10 +136,8 @@ spec:
           # glidepath-app.isDefaultChart predicate against the cluster's defaultChart); only without that file does the chart being the
           # baked `default` decide, as before.
           if [[ "${PROFILE}" == clearance-gate && -f "/work/observability/${cluster}__${env}.inject" ]]; then
-            case "$(sed -n "s/^${side:-head}=\\(true\\|false\\)\$/\\1/p" "/work/observability/${cluster}__${env}.inject" | head -1)" in
-              true) ns_pattern='{type}-{app}-{env}' ;;
-              false) ns_pattern="" ;;
-            esac
+            if grep -qx "${side:-head}=true" "/work/observability/${cluster}__${env}.inject"; then ns_pattern='{type}-{app}-{env}'
+            elif grep -qx "${side:-head}=false" "/work/observability/${cluster}__${env}.inject"; then ns_pattern=""; fi
           fi
           if [[ -n "${ns_pattern}" ]]; then
             printf 'serviceNamespacePattern: "%s"\n' "${ns_pattern}" >> "${inj}"
