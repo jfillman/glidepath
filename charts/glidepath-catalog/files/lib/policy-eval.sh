@@ -35,8 +35,7 @@ policy_bundle_fetch() {
   mkdir -p "/work/policies/${cluster}"
   jq -c '{repoURL, path, revision, commit, files}' <<<"${body}" > "/work/policies/${cluster}.source.json"
   # The cluster's facts for clearance-gate's render (cluster-defaults.yaml; with an app, its identity.yaml files). clusterDefaults is null
-  # when the answer omits it (a broker older than glidepath#319): the fetch step fails that cluster's environments closed,
-  # except the control-plane cluster's, whose facts come from the glidepath-observability ConfigMap.
+  # when the answer omits it (an older broker).
   jq -c '{clusterDefaults: (if has("clusterDefaults") then .clusterDefaults else null end), clusterDefaultsError, observability, defaultChart, identity}' <<<"${body}" > "/work/policies/${cluster}.facts.json"
   # One JSON document per YAML document (JSON is YAML), so the render step reads it like any policy file.
   jq -r '.documents[] | tojson, "---"' <<<"${body}" > "/work/policies/${cluster}/bundle.yaml"
