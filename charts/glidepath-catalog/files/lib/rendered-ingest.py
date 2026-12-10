@@ -6,7 +6,7 @@
 # and nothing else; it never executes, sources or evals any of it, never follows a symlink in it, and never prints any of
 # it: a log line carries an environment's id (checked against a strict pattern first) and counts, nothing from a file.
 #
-#   /work/plan.txt       the environments, from the trusted fetch step (cluster|env|chart[|register])
+#   /work/plan.txt       the environments, from the trusted fetch step (cluster|env|chart[|register[|base_chart]])
 #   /rendered/           the render task's output, mounted read-only:
 #                          MANIFEST                  "<sha256>  <environment id>/<file>" per file, written last
 #                          <cluster>__<env>/status   ok | render-failed
@@ -221,8 +221,8 @@ def main():
     # Everything is decided before anything is written: a refused tree leaves nothing behind for the steps after this one.
     actions, failed = [], 0
     for row in plan:
-        want = 4 if GATE == "clearance-gate" else 3
-        if len(row) != want:
+        want = (4, 5) if GATE == "clearance-gate" else (3,)
+        if len(row) not in want:
             fail("a line of the plan is not in the shape this gate reads")
         cluster, env, protected = row[0], row[1], (row[3] if GATE == "clearance-gate" else "true")
         label = shown(cluster) + "/" + shown(env)

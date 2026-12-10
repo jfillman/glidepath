@@ -90,7 +90,7 @@ run() { # <scenario> [observability.yaml content]: lays out what the fetch step 
   jq -n '{owner: "jfillman", repo: "gitops-gate-api", pr: 7, head: ("a" * 40), base: ("b" * 40), author: "dana",
     files: [{filename: "hangar-prod/prod/release.yaml", status: "modified", additions: 1, deletions: 1}], looksAgent: false,
     provenance: null, checkRuns: [], policyCommit: ""}' > "$WORK/meta.json"
-  echo "hangar-prod|prod|default|true" > "$WORK/plan.txt"
+  echo "hangar-prod|prod|default|true|default" > "$WORK/plan.txt"; echo 2 > "$WORK/plan.version"
   pipe "$1"
   [[ "$(cat "$WORK/render.rc")$(cat "$WORK/ingest.rc")" == 00 ]] || { echo "-- $1: render log:"; cat "$WORK/render.log"; echo "-- ingest log:"; cat "$WORK/ingest.log"; }
 }
@@ -148,17 +148,24 @@ else printf '{"error":"not configured"}\n502'; fi
 CURL
   chmod +x "$w/stub/curl"
   { sed "s#/work#$w#g; s#/var/run/secrets/policy-bundle#$w/stub#g" "$(pwd)/charts/glidepath-catalog/files/lib/policy-eval.sh"
+    # step 1 of planning (the policy bundles, before the plan), then the observability inputs; the plan is the test's own (plan.txt)
+    echo 'eval "${PROTECTION_LIB}"; envs_json="[]"; CLEARANCE_URL=http://clearance'
+    echo "awk -F'|' '\$4 == \"true\" {print \$1\"|\"\$2}' $w/plan.txt > $w/envs.txt"
     yq '.spec.steps[] | select(.name == "fetch") | .script' "$d/ftask.yaml" | sed "s#/work#$w#g" \
-      | awk '/# Each protected environment.s target cluster.s admission policies/ {p=1} /# Who proposed it/ {p=0} p {print}'; } > "$w/pick.sh"
+      | awk '/# Planning, step 1/ {p=1} p {print} /^done < .*protected-clusters.txt$/ {p=0}'
+    # a plan row the test has no chart for is on the default chart: what cicd.yaml names and what the gate rendered
+    echo "while IFS='|' read -r c e _; do [[ -e $w/chart-resolved/\${c}__\${e}.json ]] || { mkdir -p $w/chart-resolved; jq -nc --arg r \"\${DEFAULT_CHART_REPO_URL}\" --arg p \"\${DEFAULT_CHART_PATH}\" --arg v \"\${DEFAULT_CHART_REVISION}\" '{repoURL: \$r, path: \$p, targetRevision: \$v} as \$x | {head: \$x, base: \$x, cicd: \$x}' > $w/chart-resolved/\${c}__\${e}.json; }; done < $w/plan.txt"
+    yq '.spec.steps[] | select(.name == "fetch") | .script' "$d/ftask.yaml" | sed "s#/work#$w#g" \
+      | awk '/# What each protected environment.s destination cluster/ {p=1} /# Who proposed it/ {p=0} p {print}'; } > "$w/pick.sh"
   [[ -s "$w/pick.sh" ]] || { echo "FAIL: the fetch step's observability block was not found"; fail=1; return 1; }
-  echo stub > "$w/stub/policy-bundle-token"
+  echo stub > "$w/stub/policy-bundle-token"; mkdir -p "$w/chart-resolved"
   ( cd "$w" && PATH="$w/stub:$PATH" BROKER_DIR="$w/broker" POLICY_BUNDLE_URL=http://broker.test/policy-bundle owner=o APP_NAME=gate-api \
       DEFAULT_CHART_REPO_URL=https://example.test/o/airframe.git DEFAULT_CHART_PATH=charts/airframe-application DEFAULT_CHART_REVISION=v0.3.173 \
       bash "$w/pick.sh" ) > "$w/pick.log" 2>&1 || { echo "FAIL: the observability block exited non-zero:"; cat "$w/pick.log"; fail=1; }
 }
 obs() { yq -o=json -I0 .observability "$1" 2>/dev/null; }   # the block a file appends to the injected values
 w="$d/clusters"; mkdir -p "$w/broker" "$w/observability"
-printf 'hangar-dev|prod|default|true\nhangar-prod|prod|default|true\nhangar-qa|prod|default|true\nhangar-lab|prod|default|true\nhangar-old|prod|default|true\nhangar-bad|prod|default|true\nhangar-absent|prod|default|true\nhangar-other|prod|default|true\nhangar-noid|prod|default|true\nhangar-stage|prod|default|false\n' > "$w/plan.txt"
+printf 'hangar-dev|prod|default|true|default\nhangar-prod|prod|default|true|default\nhangar-qa|prod|default|true|default\nhangar-lab|prod|default|true|default\nhangar-old|prod|default|true|default\nhangar-bad|prod|default|true|default\nhangar-absent|prod|default|true|default\nhangar-other|prod|default|true|default\nhangar-noid|prod|default|true|default\nhangar-stage|prod|default|false|default\n' > "$w/plan.txt"
 printf 'observability:\n  namespace: "dev-obs"\n  instrumentation: "dev-obs/auto"\n  runtime: "python"\n' > "$w/observability/dev-values.yaml"
 # prod: its own facts, the environment's runtime from identity.yaml (java), and an Application pin (v0.3.173) that is the gate's chart
 echo '{"clusterDefaults":true,"observability":{"namespace":"obs-prod","instrumentation":"obs-prod/hangar"},"defaultChart":{"repoURL":"https://example.test/o/airframe.git","path":"charts/airframe-application","targetRevision":"v0.3.173"},"identity":{"runtimes":{"prod":"java"},"charts":{}}}' > "$w/broker/hangar-prod.json"
@@ -202,12 +209,12 @@ echo '{"clusterDefaults":true,"observability":{"namespace":"o","instrumentation"
 dev_cluster=hangar-dev runtime=python fetch_facts "$w"
 expect "a pin with another path is a mismatch" "$(jq -r .chartParity "$w/observability/hangar-prod__prod.inputs.json")" differs
 # an own chart (deploy.chart) is compared with the pin too
-mkdir -p "$w/chart-resolved"; echo '{"repoURL":"https://example.test/o/airframe.git","path":"charts/airframe-application","targetRevision":"v0.3.1"}' > "$w/chart-resolved/hangar-prod__prod.json"
-printf 'hangar-dev|prod|default|true\nhangar-prod|prod|/work/charts/1/charts/airframe-application|true\n' > "$w/plan2.txt"; cp "$w/plan.txt" "$w/plan.bak"; cp "$w/plan2.txt" "$w/plan.txt"
+mkdir -p "$w/chart-resolved"; echo '{"cicd":{"repoURL":"https://example.test/o/airframe.git","path":"charts/airframe-application","targetRevision":"v0.3.1"}}' > "$w/chart-resolved/hangar-prod__prod.json"
+printf 'hangar-dev|prod|default|true|default\nhangar-prod|prod|/work/charts/1/charts/airframe-application|true|default\n' > "$w/plan2.txt"; cp "$w/plan.txt" "$w/plan.bak"; cp "$w/plan2.txt" "$w/plan.txt"
 echo '{"clusterDefaults":true,"observability":{"namespace":"o","instrumentation":"o/h"},"defaultChart":{"repoURL":"https://example.test/o/airframe.git","path":"charts/airframe-application","targetRevision":"v0.3.173"},"identity":{"runtimes":{"prod":"java"},"charts":{}}}' > "$w/broker/hangar-prod.json"
 dev_cluster=hangar-dev runtime=python fetch_facts "$w"
 expect "an own chart at another revision than the Application's pin is a mismatch" "$(jq -r .chartParity "$w/observability/hangar-prod__prod.inputs.json")" differs
-echo '{"repoURL":"https://example.test/o/airframe","path":"charts/airframe-application","targetRevision":"v0.3.173"}' > "$w/chart-resolved/hangar-prod__prod.json"
+echo '{"cicd":{"repoURL":"https://example.test/o/airframe","path":"charts/airframe-application","targetRevision":"v0.3.173"}}' > "$w/chart-resolved/hangar-prod__prod.json"
 dev_cluster=hangar-dev runtime=python fetch_facts "$w"
 expect "an own chart equal to the pin (a trailing .git aside) matches" "$(jq -r .chartParity "$w/observability/hangar-prod__prod.inputs.json")" match
 cp "$w/plan.bak" "$w/plan.txt"
@@ -283,7 +290,7 @@ PY
     jq -n '{owner: "jfillman", repo: "gitops-gate-api", pr: 7, head: ("a" * 40), base: ("b" * 40), author: "dana",
       files: [{filename: "hangar-prod/prod/release.yaml", status: "modified", additions: 1, deletions: 1}], looksAgent: false,
       provenance: null, checkRuns: [], policyCommit: ""}' > "$WORK/meta.json"
-    echo "hangar-prod|prod|default|true" > "$WORK/plan.txt"
+    echo "hangar-prod|prod|default|true|default" > "$WORK/plan.txt"; echo 2 > "$WORK/plan.version"
     printf '%s\n' "$2" > "$WORK/broker/hangar-prod.json"
     # the control-plane cluster is another one (hangar-dev), whose ConfigMap carries a runtime that hangar-prod must NOT take
     dev_cluster=hangar-dev runtime="${cm_rt}" fetch_facts "$WORK"
@@ -342,7 +349,7 @@ PY
   # a chart pin that differs is a WARNING in the register log
   w="$d/real-runtime/w"; jq '.chartParity = "differs" | .applicationChart = {targetRevision: "v0.0.1"}' "$w/observability/hangar-prod__prod.inputs.json" > "$w/x.json" && mv "$w/x.json" "$w/observability/hangar-prod__prod.inputs.json"
   ( cd "$w" && PATH="$d/bin:$PATH" APP_NAME=gate-api CLEARANCE_URL=http://clearance.test TOWER_URL= PIPELINE_RUN=pr1 REPO_URL=https://github.com/o/gitops-gate-api NAMESPACE=x bash "$w/register.sh" ) > "$w/register2.log" 2>&1
-  grep -q "WARNING: the Application pins a chart other than the one rendered" "$w/register2.log" && echo "ok   register warns on a chart-pin mismatch" || { echo "FAIL register: no chart-pin warning"; fail=1; }
+  grep -q "WARNING: the Application pins a chart other than the one cicd.yaml names" "$w/register2.log" && echo "ok   register warns on a chart-pin mismatch" || { echo "FAIL register: no chart-pin warning"; fail=1; }
   rm -f "$d/bin/curl"
 fi
 
@@ -403,7 +410,7 @@ sstep "$d/task.yaml" ingest | loc "$w/wf" x x x x > "$w/ingest-fetch.sh"
 # every environment is registered and Clearance decides, tests/clearance_gate_protection_test.sh).
 run unprot
 w="$d/unprot"; rm -f "$w"/helm-*.args
-echo "hangar-staging|staging|default|false" > "$w/plan.txt"
+echo "hangar-staging|staging|default|false|default" > "$w/plan.txt"
 pipe unprot
 expect "unprotected: render and ingest exit 0" "$(cat "$w/render.rc")$(cat "$w/ingest.rc")" 00
 expect "unprotected: marked skipped" "$(cat "$w/w/eval/hangar-staging__staging/status")" skipped

@@ -196,6 +196,8 @@ spec:
         eval "${PROTECTION_LIB}"
         {{- include "glidepath-catalog.inputGuards" . | nindent 8 }}
         : > /work/plan.txt
+        # The plan's shape: version 2 has a fifth column, base_chart (render-manifests refuses a version it does not know).
+        echo 2 > /work/plan.version
         : > /work/declared.txt
         owner="$(echo "${REPO_URL}" | sed -E 's#https?://github\.com/([^/]+)/.*#\1#')"
         repo="$(echo "${REPO_URL}" | sed -E 's#https?://github\.com/[^/]+/([^/.]+).*#\1#')"
@@ -317,11 +319,98 @@ spec:
         # fail closed on a chart spec the resolver below cannot read: it would fall back to the default chart
         if [[ -n "${cicd}" ]]; then echo "${cicd}" | yq -o json '.' 2>/dev/null | chart_specs_ok || { echo "FAIL: cicd.yaml's deploy.chart or an environment's chart is not a mapping; the gate will not guess which chart is rendered"; exit 1; }; fi
 
-        mkdir -p /work/charts
+        # Planning, step 1 (W-25): the target clusters' policy bundles come first, because they hold what the planning loop needs: each
+        # cluster's defaultChart and each environment's identity.yaml chart pin (the chart Argo CD's ApplicationSet gives the
+        # Application). The bundles are also the admission policies and observability facts read further down. Unreadable is not a
+        # failed check here: that environment's admission verdict is `error` (the policy-validation- check fails on it itself), and its
+        # head chart falls back to what cicd.yaml names.
+        mkdir -p /work/policies
+        : > /work/policies/unreadable
+        : > /work/protected-clusters.txt
+        while IFS='|' read -r cluster env; do
+          [[ -n "${cluster}" ]] || continue
+          if [[ "$(protection_register "$(protection_declared "${envs_json}" "${env}")" "${CLEARANCE_URL}")" == true ]]; then echo "${cluster}" >> /work/protected-clusters.txt; fi
+        done < /work/envs.txt
+        sort -u -o /work/protected-clusters.txt /work/protected-clusters.txt
+        while IFS= read -r cluster; do
+          [[ -n "${cluster}" ]] || continue
+          policy_bundle_fetch "${cluster}" "${owner}" "${APP_NAME}" || echo "${cluster}" >> /work/policies/unreadable
+        done < /work/protected-clusters.txt
+
+        mkdir -p /work/charts /work/chart-resolved /work/observability
         # the default chart comes from these inputs: an unset one fails the task, it is never read as "the default chart"
         for v in DEFAULT_CHART_REPO_URL DEFAULT_CHART_PATH DEFAULT_CHART_REVISION; do
           [[ -n "${!v:-}" ]] || { echo "FAIL: ${v} is not set (catalog values defaultChart.*): the default chart is unknown, so the gate will not guess which chart is rendered"; exit 1; }
         done
+        : > /work/chart-resolved/index.tsv
+        # The chart cicd.yaml names for an environment, over the default chart: deploy.environments[].chart over deploy.chart over
+        # DEFAULT_CHART_*. An environment deploy.environments does not list still gets the app's deploy.chart (it used to yield nothing,
+        # so the default chart). The default chart is the cluster default at DEFAULT_CHART_REVISION (the revision the validator image
+        # bakes); the same repository and path at another targetRevision is an own chart, fetched and rendered at that revision.
+        cicd_chart() { # <cicd.yaml text> <env>: the resolved chart as JSON; non-zero when the lookup fails
+          local spec env="$2"
+          spec="$(echo "$1" | ENV_NAME="${env}" yq -o json '{"app": (.deploy.chart // {}), "env": ([(.deploy.environments // [])[] | select(.name == strenv(ENV_NAME)) | .chart // {}] | .[0] // {})}')" || return 1
+          echo "${spec}" | jq -c --arg r "${DEFAULT_CHART_REPO_URL}" --arg p "${DEFAULT_CHART_PATH}" --arg v "${DEFAULT_CHART_REVISION}" '
+                def over($b; $o): if ($o.repoURL // "") != "" then $o
+                  else $b + ($o | with_entries(select(.value != null and .value != "")))
+                    | (if ($o.path // "") != "" then del(.chart) elif ($o.chart // "") != "" then del(.path) else . end) end;
+                over(over({repoURL: $r, path: $p, targetRevision: $v}; .app); .env)'
+        }
+        # The chart the Application pins (H2): the environment's identity.yaml chart over the cluster's defaultChart, both read by the
+        # broker from Git; what the ApplicationSet gives the Application. Nothing when the broker said neither (the control-plane
+        # cluster on its ConfigMap path, an unreadable bundle): cicd.yaml is then the source.
+        pin_chart() { # <facts file> <env>
+          jq -c --arg e "$2" --arg dp "charts/airframe-application" '
+              def clean: with_entries(select(.value != null and .value != ""));
+              # a defaultChart without path or chart gets charts/airframe-application, as glidepath-app.defaultChart does for the ApplicationSet (not the catalog path)
+              ((.defaultChart // {}) | clean | if .repoURL != null and .path == null and .chart == null then . + {path: $dp} else . end) as $d | ((((.identity.charts // {})[$e]) // {}) | clean) as $o
+              | (if ($o.repoURL // "") != "" then $o
+                 else $d + $o | (if ($o.path // "") != "" then del(.chart) elif ($o.chart // "") != "" then del(.path) else . end) end) as $p
+              | select(($p.repoURL // "") != "" and (($p.path // "") != "" or ($p.chart // "") != ""))
+              # no targetRevision: the Application renders the install-wide chart version, which the gate cannot read; never fetch main instead
+              | if ($p.targetRevision // "") == "" then error("the chart pin of " + $e + " names no targetRevision (the Application uses an install default the gate cannot see): set defaultChart.targetRevision or the environment chart revision") else $p end' "$1"
+        }
+        # The cluster's current default chart: DEFAULT_CHART_* under what the cluster's cluster-defaults.yaml says.
+        current_default() { # <facts file>
+          jq -nc --arg r "${DEFAULT_CHART_REPO_URL}" --arg p "${DEFAULT_CHART_PATH}" --arg v "${DEFAULT_CHART_REVISION}" --slurpfile f "$1" '
+              {repoURL: $r, path: $p, targetRevision: $v}
+              + (($f[0].defaultChart // {}) | with_entries(select(.value != null and .value != ""))
+                 | if .repoURL != null and .path == null and .chart == null then . + {path: "charts/airframe-application"} else . end)'
+        }
+        # A chart's directory for the plan: `default` (the chart baked into the validator image) when its coordinates are the
+        # DEFAULT_CHART_* ones, else fetched once. Fetched charts are keyed by their normalised coordinates, so environments that share a
+        # pin share a directory, and a chart that is both sides' is fetched once. The result is in CHART_DIR.
+        prepare_chart() { # <resolved chart JSON>
+          local res="$1" key repo_url rev dir
+          if [[ "$(echo "${res}" | jq -r --arg r "${DEFAULT_CHART_REPO_URL}" --arg p "${DEFAULT_CHART_PATH}" --arg v "${DEFAULT_CHART_REVISION}" \
+               '.repoURL != $r or (.chart // "") != "" or .path != $p or (.targetRevision // "") != $v')" != "true" ]]; then
+            CHART_DIR=default; return 0
+          fi
+          repo_url="$(echo "${res}" | jq -r .repoURL)"; rev="$(echo "${res}" | jq -r '.targetRevision // "main"')"
+          # the fetch below carries credentials: only from the hosts the platform names, with plain revision, path and chart names (checked before
+          # the cache is asked, so a cached directory is never handed to coordinates this check would refuse)
+          valid_chart_source "${repo_url}" "${rev}" "$(echo "${res}" | jq -r '.path // "."')" "$(echo "${res}" | jq -r '.chart // ""')" \
+            || { echo "FAIL: the environment's chart source is not an allowed one (https git host or OCI registry from chartSources, plain revision and path)"; exit 1; }
+          key="$(echo "${res}" | jq -c '[((.repoURL // "") | sub("/$"; "") | sub("\\.git$"; "")), (.path // ""), (.chart // ""), (.targetRevision // "")]')"  # a JSON array: no delimiter can collide
+          dir="$(K="${key}" awk -F'\t' '$1 == ENVIRON["K"] {print $2; exit}' /work/chart-resolved/index.tsv)"
+          if [[ -n "${dir}" ]]; then CHART_DIR="${dir}"; return 0; fi
+          n=$(( $(awk 'END {print NR}' /work/chart-resolved/index.tsv) + 1 ))
+          if [[ "${repo_url}" == oci://* ]]; then
+            with_retry 3 -- oras pull "${repo_url#oci://}/$(echo "${res}" | jq -r .chart):${rev}" -o "/work/charts/${n}-oci" >/dev/null
+            mv "$(ls /work/charts/${n}-oci/*.tgz | head -1)" "/work/charts/${n}.tgz"
+            CHART_DIR="/work/charts/${n}.tgz"
+          else
+            fetch_repo "${repo_url}" "${rev}" "/work/charts/${n}"
+            CHART_DIR="/work/charts/${n}/$(echo "${res}" | jq -r '.path // "."')"
+          fi
+          printf '%s\t%s\n' "${key}" "${CHART_DIR}" >> /work/chart-resolved/index.tsv
+        }
+        # The base side's cicd.yaml (B2): the PR's base when it has one, none when this PR adds it, else the one read above (an app
+        # repository's, for a gitops repository).
+        if [[ -f /work/base/cicd.yaml ]]; then base_cicd="$(cat /work/base/cicd.yaml)"
+        elif [[ -f /work/repo/cicd.yaml ]]; then base_cicd=""
+        else base_cicd="${cicd}"; fi
+        if [[ -n "${base_cicd}" ]]; then echo "${base_cicd}" | yq -o json '.' 2>/dev/null | chart_specs_ok || { echo "FAIL: the base's cicd.yaml deploy.chart or an environment's chart is not a mapping; the chart lookup cannot run, and the gate will not guess which chart is rendered"; exit 1; }; fi
         n=0
         while IFS='|' read -r cluster env; do
           [[ -n "${cluster}" ]] || continue
@@ -329,40 +418,35 @@ spec:
           # Clearance answers, and unknown is protected), otherwise only a production: true one (which then fails: no Clearance).
           declared="$(protection_declared "${envs_json}" "${env}")"
           protected="$(protection_register "${declared}" "${CLEARANCE_URL}")"
-          chart_dir=default
-          # An environment deploy.environments does not list still gets the app's deploy.chart (it used to yield nothing, so the default chart):
-          # with a Clearance it is registered like any other.
-          # The default chart is the cluster default at DEFAULT_CHART_REVISION (the revision the validator image bakes); the same repository
-          # and path at another targetRevision is an own chart, fetched and rendered at that revision.
-          spec="$(echo "${cicd}" | ENV_NAME="${env}" yq -o json '{"app": (.deploy.chart // {}), "env": ([(.deploy.environments // [])[] | select(.name == strenv(ENV_NAME)) | .chart // {}] | .[0] // {})}')" \
+          facts="/work/policies/${cluster}.facts.json"; [[ -s "${facts}" ]] || facts=/dev/null
+          cicd_res="$(cicd_chart "${cicd}" "${env}")" \
             || { echo "FAIL: cicd.yaml could not be read for the chart lookup of environment ${env} (deploy.chart / deploy.environments[].chart); a failed lookup is not the default chart"; exit 1; }
-          resolved="$(echo "${spec}" | jq -c --arg r "${DEFAULT_CHART_REPO_URL}" --arg p "${DEFAULT_CHART_PATH}" --arg v "${DEFAULT_CHART_REVISION}" '
-                def over($b; $o): if ($o.repoURL // "") != "" then $o
-                  else $b + ($o | with_entries(select(.value != null and .value != "")))
-                    | (if ($o.path // "") != "" then del(.chart) elif ($o.chart // "") != "" then del(.path) else . end) end;
-                over(over({repoURL: $r, path: $p, targetRevision: $v}; .app); .env)')" \
-            || { echo "FAIL: the chart lookup for environment ${env} failed (deploy.chart / deploy.environments[].chart, or the DEFAULT_CHART_* inputs); a failed lookup is not the default chart"; exit 1; }
-          [[ -n "${resolved}" ]] || { echo "FAIL: the chart lookup for ${env} returned nothing (cicd.yaml deploy.chart / deploy.environments[].chart, or the DEFAULT_CHART_* inputs); a failed lookup is not the default chart"; exit 1; }
-          if [[ "$(echo "${resolved}" | jq -r --arg r "${DEFAULT_CHART_REPO_URL}" --arg p "${DEFAULT_CHART_PATH}" --arg v "${DEFAULT_CHART_REVISION}" \
-               '.repoURL != $r or (.chart // "") != "" or .path != $p or (.targetRevision // "") != $v')" == "true" ]]; then
-            n=$((n + 1))
-            mkdir -p /work/chart-resolved; echo "${resolved}" > "/work/chart-resolved/${cluster}__${env}.json"   # the chart coordinates this environment is rendered with
-            repo_url="$(echo "${resolved}" | jq -r .repoURL)"; rev="$(echo "${resolved}" | jq -r '.targetRevision // "main"')"
-            # the fetch below carries credentials: only from the hosts the platform names, with plain revision, path and chart names
-            valid_chart_source "${repo_url}" "${rev}" "$(echo "${resolved}" | jq -r '.path // "."')" "$(echo "${resolved}" | jq -r '.chart // ""')" \
-              || { echo "FAIL: the environment's chart source is not an allowed one (https git host or OCI registry from chartSources, plain revision and path)"; exit 1; }
-            if [[ "${repo_url}" == oci://* ]]; then
-              with_retry 3 -- oras pull "${repo_url#oci://}/$(echo "${resolved}" | jq -r .chart):${rev}" -o "/work/charts/${n}-oci" >/dev/null
-              mv "$(ls /work/charts/${n}-oci/*.tgz | head -1)" "/work/charts/${n}.tgz"
-              chart_dir="/work/charts/${n}.tgz"
-            else
-              fetch_repo "${repo_url}" "${rev}" "/work/charts/${n}"
-              chart_dir="/work/charts/${n}/$(echo "${resolved}" | jq -r '.path // "."')"
-            fi
+          [[ -n "${cicd_res}" ]] || { echo "FAIL: the chart lookup for ${env} returned nothing (cicd.yaml deploy.chart / deploy.environments[].chart, or the DEFAULT_CHART_* inputs); a failed lookup is not the default chart"; exit 1; }
+          pin="$(pin_chart "${facts}" "${env}")" || { echo "FAIL: the chart pin of ${env} could not be resolved from the broker's answer for ${cluster} (see above); a failed lookup is not the default chart"; exit 1; }
+          # Head: the Application's pin (identity.yaml over defaultChart), else what cicd.yaml names. Base: the same pin (the broker's
+          # pin is not versioned with the PR), else what the base's cicd.yaml names.
+          if [[ -n "${pin}" ]]; then
+            head_res="${pin}"; head_src=identity.yaml; base_res="${pin}"; base_src=identity.yaml
+          else
+            head_res="${cicd_res}"; head_src=cicd.yaml; base_src=cicd.yaml
+            base_res="$(cicd_chart "${base_cicd}" "${env}")" \
+              || { echo "FAIL: the base's cicd.yaml could not be read for the chart lookup of environment ${env}; a failed lookup is not the default chart"; exit 1; }
+            [[ -n "${base_res}" ]] || { echo "FAIL: the chart lookup of the base for ${env} returned nothing; a failed lookup is not the default chart"; exit 1; }
           fi
-          echo "${cluster}|${env}|${chart_dir}|${protected}" >> /work/plan.txt
+          prepare_chart "${head_res}"; head_dir="${CHART_DIR}"
+          prepare_chart "${base_res}"; base_dir="${CHART_DIR}"
+          # What the render injects per side: serviceNamespacePattern and the observability block, only into a chart that is the
+          # cluster's current default chart (glidepath-app.isDefaultChart: repoURL, path and targetRevision), as the ApplicationSet does.
+          cur="$(current_default "${facts}")"
+          inj_h="$(echo "${head_res}" | jq --argjson d "${cur}" '(.repoURL // "") == $d.repoURL and (.path // "") == $d.path and (.targetRevision // "") == $d.targetRevision')"
+          inj_b="$(echo "${base_res}" | jq --argjson d "${cur}" '(.repoURL // "") == $d.repoURL and (.path // "") == $d.path and (.targetRevision // "") == $d.targetRevision')"
+          printf 'head=%s\nbase=%s\n' "${inj_h}" "${inj_b}" > "/work/observability/${cluster}__${env}.inject"
+          jq -nc --argjson h "${head_res}" --argjson b "${base_res}" --argjson c "${cicd_res}" --arg hs "${head_src}" --arg bs "${base_src}" \
+            --argjson ih "${inj_h}" --argjson ib "${inj_b}" '{head: $h, base: $b, cicd: $c, headSource: $hs, baseSource: $bs, inject: {head: $ih, base: $ib}}' \
+            > "/work/chart-resolved/${cluster}__${env}.json"   # the chart coordinates each side of this environment is rendered with
+          echo "${cluster}|${env}|${head_dir}|${protected}|${base_dir}" >> /work/plan.txt
           echo "${cluster}|${env}|${declared}" >> /work/declared.txt
-          echo "${cluster}/${env}: register=${protected} (cicd.yaml production: ${declared}) chart=${chart_dir}"
+          echo "${cluster}/${env}: register=${protected} (cicd.yaml production: ${declared}) chart=${head_dir} (${head_src})$([[ "${base_dir}" == "${head_dir}" ]] || echo " base chart=${base_dir} (${base_src})")"
         done < /work/envs.txt
 
         # Who proposed a release PR the pipeline opened: the author(s) of the source change it releases and the provenance of
@@ -391,15 +475,6 @@ spec:
           echo "clearance.yaml at ${REVISION:0:12}: last changed in ${policy_commit:-an unknown commit}"
         fi
 
-        # Each protected environment's target cluster's admission policies, for the admission step: the
-        # policy-validation gate's source (the broker's /policy-bundle, ADR-0028). Unreadable is not a failed check
-        # here: that environment's admission verdict is `error` (the policy-validation- check fails on it itself).
-        mkdir -p /work/policies
-        : > /work/policies/unreadable
-        for cluster in $(awk -F'|' '$4 == "true" {print $1}' /work/plan.txt | sort -u); do
-          policy_bundle_fetch "${cluster}" "${owner}" "${APP_NAME}" || echo "${cluster}" >> /work/policies/unreadable
-        done
-
         # What each protected environment's destination cluster and Application inject as `observability` (the cluster's
         # ApplicationSet reads namespace and instrumentation from that cluster's cluster-defaults.yaml and the runtime from the
         # environment's identity.yaml): the facts of any cluster come from the broker, per ENVIRONMENT, as the deploy reads them.
@@ -408,7 +483,7 @@ spec:
         # cannot be read, or that the broker's answer does not account for (an answer with no `clusterDefaults`: a broker too old for this gate),
         # is marked unreadable: the render step fails it, so a tree rendered without the block that Argo CD injects is never registered.
         # Each environment's inputs are also written as <cluster>__<env>.inputs.json for the register step's log.
-        while IFS='|' read -r cluster env plan_chart prot; do
+        while IFS='|' read -r cluster env plan_chart prot plan_base_chart; do
           [[ "${prot}" == "true" ]] || continue
           o="/work/observability/${cluster}__${env}.yaml"; : > "${o}"
           f="/work/policies/${cluster}.facts.json"
@@ -450,22 +525,21 @@ spec:
           # One `observability:` line, not a bare JSON object: render appends this to a block mapping, where {...} is invalid.
           jq -r --arg rt "${rt}" '{namespace: (.namespace // ""), instrumentation: (.instrumentation // ""), runtime: $rt}
               | select(.namespace != "" or .instrumentation != "" or .runtime != "") | "observability: " + tojson' <<<"${block}" > "${o}"
-          # The chart the Application pins (identity.yaml over the cluster's defaultChart) against the chart coordinates the gate renders
-          # (repository, path, chart, revision: the default chart, or what the planning loop resolved for an own chart).
-          if [[ "${plan_chart}" == default ]]; then
-            res="$(jq -nc --arg r "${DEFAULT_CHART_REPO_URL}" --arg p "${DEFAULT_CHART_PATH}" --arg v "${DEFAULT_CHART_REVISION}" '{repoURL: $r, path: $p, targetRevision: $v}')"
-          else
-            res="$(cat "/work/chart-resolved/${cluster}__${env}.json" 2>/dev/null || echo null)"; [[ -n "${res}" ]] || res=null
-          fi
-          jq -nc --arg c "${cluster}" --arg e "${env}" --arg rt "${rt}" --arg src "${rt_src}" --arg pc "${plan_chart}" \
-            --argjson res "${res}" --slurpfile fs <(cat "${f}" 2>/dev/null || echo '{}') \
+          # The chart the Application pins (identity.yaml over the cluster's defaultChart) against what cicd.yaml names (chartParity, Git only:
+          # the live Application is not read here), and the chart coordinates each side was planned with (the planning loop above).
+          cr="$(cat "/work/chart-resolved/${cluster}__${env}.json" 2>/dev/null || echo null)"; [[ -n "${cr}" ]] || cr=null
+          jq -nc --arg c "${cluster}" --arg e "${env}" --arg rt "${rt}" --arg src "${rt_src}" \
+            --argjson cr "${cr}" --slurpfile fs <(cat "${f}" 2>/dev/null || echo '{}') \
             --argjson block "${block}" '
               def norm: sub("/$"; "") | sub("\\.git$"; "");
               ($fs[0] // {}) as $f
+              | ($cr.cicd // null) as $res
               | (($f.defaultChart // {}) + ((($f.identity.charts // {})[$e] // {}) | with_entries(select(.value != "")))) as $pin
               | {cluster: $c, env: $e, runtime: $rt, runtimeSource: $src,
                  observability: {namespace: ($block.namespace // ""), instrumentation: ($block.instrumentation // "")},
-                 gateChart: $res, applicationChart: (if $pin == {} then null else $pin end),
+                 gateChart: ($cr.head // null), baseChart: ($cr.base // null), cicdChart: $res,
+                 applicationChart: (if $pin == {} then null else $pin end),
+                 pinSource: {head: "git", base: "git"}, headChartFrom: ($cr.headSource // null), baseChartFrom: ($cr.baseSource // null),
                  chartParity: (if $pin == {} or $res == null then "unknown"
                                elif ([("repoURL","path","chart","targetRevision") as $k | select(($pin[$k] // "") != "" and (($pin[$k] | norm) != (($res[$k] // "") | norm)))] | length) > 0 then "differs"
                                else "match" end)}' > "/work/observability/${cluster}__${env}.inputs.json"

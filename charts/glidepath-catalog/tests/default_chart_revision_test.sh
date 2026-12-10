@@ -50,23 +50,26 @@ expect "override image declaring the default revision: renders" "$?" 0
 expect "... with the override image" "$(yq '.spec.params[] | select(.name == "validator-image") | .default' "$d/o3.yaml")" registry.example/own-validator:fips
 
 # --- 2. the gates' plan loops -------------------------------------------------------------------------------------------------
-yq '.spec.steps[] | select(.name == "fetch") | .script' "$d/clearance-gate-fetch.yaml" | awk '/^mkdir -p \/work\/charts$/,/^done < \/work\/envs.txt$/' > "$d/cg-loop.sh"
+yq '.spec.steps[] | select(.name == "fetch") | .script' "$d/clearance-gate-fetch.yaml" | awk '/^mkdir -p \/work\/charts \/work\/chart-resolved \/work\/observability$/,/^done < \/work\/envs.txt$/' > "$d/cg-loop.sh"
 yq '.spec.steps[] | select(.name == "fetch") | .script' "$d/policy-validation-gate.yaml" | awk '/^mkdir -p \/work\/charts \/work\/policies$/,/^done < \/work\/envs.txt$/' > "$d/pv-loop.sh"
-[[ -s "$d/cg-loop.sh" && -s "$d/pv-loop.sh" ]] || { echo "FAIL: a plan loop was not found in a fetch step"; exit 1; }
+yq '.spec.steps[] | select(.name == "fetch") | .script' "$d/clearance-gate-fetch.yaml" | awk '/^# BEGIN input-guards$/,/^# END input-guards$/' > "$d/cg-guards.sh"
+[[ -s "$d/cg-loop.sh" && -s "$d/pv-loop.sh" && -s "$d/cg-guards.sh" ]] || { echo "FAIL: a plan loop was not found in a fetch step"; exit 1; }
 plan() { # <loop> <scenario> <cicd.yaml text>: runs the loop for hangar-prod/prod and hangar-prod/qa; prints "<env>=<chart>[@<fetched rev>]"
   local loop="$1" W="$d/$2"
   mkdir -p "${W}"; printf '%s\n' "$3" > "${W}/cicd.yaml"; printf 'hangar-prod|prod\nhangar-prod|qa\n' > "${W}/envs.txt"; : > "${W}/plan.txt"; : > "${W}/fetched"
   sed "s#/work#${W}#g" "${loop}" > "${W}/loop.sh"
   ( cd "${W}" && cicd="$(cat cicd.yaml)" CLEARANCE_URL=http://clearance DEFAULT_CHART_REPO_URL="${REPO}" DEFAULT_CHART_PATH="${CPATH}" DEFAULT_CHART_REVISION="${REVOVR-${REV}}" \
-      FETCHED="${W}/fetched" bash -c 'set -euo pipefail; eval "${PROTECTION_LIB}"; envs_json="$(echo "${cicd}" | yq -o json ".deploy.environments // []" 2>/dev/null || true)"
+      FETCHED="${W}/fetched" bash -c 'set -euo pipefail; eval "${PROTECTION_LIB}"; source "$2"; envs_json="$(echo "${cicd}" | yq -o json ".deploy.environments // []" 2>/dev/null || true)"
         valid_chart_source() { return 0; }; fetch_repo() { mkdir -p "$3"; echo "$1@$2" >> "${FETCHED}"; }  # no network: a fetch is recorded
-        source "$1"' _ "${W}/loop.sh" ) > "${W}/plan.log" 2>&1; local rc=$?
+        source "$1"' _ "${W}/loop.sh" "$d/cg-guards.sh" ) > "${W}/plan.log" 2>&1; local rc=$?
   echo "${rc}" > "${W}/rc"
   if (( rc != 0 )) && [[ -z "${EXPECT_FAIL:-}" ]]; then echo "FAIL $2: the loop failed: $(cat "${W}/plan.log")"; fail=1; fi
   cut -d'|' -f2,3 "${W}/plan.txt" | sed "s#${W}/charts/#own:#; s#|#=#" | paste -sd ' ' -
   [[ -s "${W}/fetched" ]] && echo "fetched $(paste -sd ' ' "${W}/fetched")"
 }
 for loop in cg pv; do
+  # clearance-gate shares one fetch and one directory between environments that name the same chart (W-25); policy-validation numbers each
+  if [[ "${loop}" == cg ]]; then two="1"; fx2="${REPO}@v0.1.0"; fxp="${REPO}@${REV}"; else two="2"; fx2="${REPO}@v0.1.0 ${REPO}@v0.1.0"; fxp="${REPO}@${REV} ${REPO}@${REV}"; fi
   expect "${loop}: no chart spec: the default chart" "$(plan "$d/${loop}-loop.sh" "${loop}-none" 'deploy: {}')" "prod=default qa=default"
   expect "${loop}: the default revision named: the default chart" \
     "$(plan "$d/${loop}-loop.sh" "${loop}-same" "deploy: {chart: {targetRevision: ${REV}}}")" "prod=default qa=default"
@@ -74,20 +77,20 @@ for loop in cg pv; do
     "$(plan "$d/${loop}-loop.sh" "${loop}-full" "deploy: {chart: {repoURL: ${REPO}, path: ${CPATH}, targetRevision: ${REV}}}")" "prod=default qa=default"
   expect "${loop}: another revision of the default chart: an own chart, fetched at that revision" \
     "$(plan "$d/${loop}-loop.sh" "${loop}-rev" 'deploy: {chart: {targetRevision: v0.1.0}}')" \
-    "prod=own:1/${CPATH} qa=own:2/${CPATH}
-fetched ${REPO}@v0.1.0 ${REPO}@v0.1.0"
+    "prod=own:1/${CPATH} qa=own:${two}/${CPATH}
+fetched ${fx2}"
   expect "${loop}: default repo and path at another revision, named in full: an own chart" \
     "$(plan "$d/${loop}-loop.sh" "${loop}-fullrev" "deploy: {chart: {repoURL: ${REPO}, path: ${CPATH}, targetRevision: v0.1.0}}")" \
-    "prod=own:1/${CPATH} qa=own:2/${CPATH}
-fetched ${REPO}@v0.1.0 ${REPO}@v0.1.0"
+    "prod=own:1/${CPATH} qa=own:${two}/${CPATH}
+fetched ${fx2}"
   expect "${loop}: one environment's canary revision: only that environment is an own chart" \
     "$(plan "$d/${loop}-loop.sh" "${loop}-canary" $'deploy:\n  environments:\n    - name: qa\n      chart: {targetRevision: v0.1.0}')" \
     "prod=default qa=own:1/${CPATH}
 fetched ${REPO}@v0.1.0"
   expect "${loop}: another path in the default repository inherits the default revision (not main)" \
     "$(plan "$d/${loop}-loop.sh" "${loop}-path" 'deploy: {chart: {path: charts/other}}')" \
-    "prod=own:1/charts/other qa=own:2/charts/other
-fetched ${REPO}@${REV} ${REPO}@${REV}"
+    "prod=own:1/charts/other qa=own:${two}/charts/other
+fetched ${fxp}"
 done
 
 # --- 3. validate-values: validated by the image, or rendered as an own chart --------------------------------------------------

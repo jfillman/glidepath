@@ -98,7 +98,8 @@ has "render: fetch records the declaration for the register step" "$d/fetch.sh" 
 
 # --- 3. the fetch step's plan loop ----------------------------------------------------------------------------------------
 # The loop that writes plan.txt, cut from the rendered fetch step (no git, no API: an environment on the default chart).
-awk '/^mkdir -p \/work\/charts$/,/^done < \/work\/envs.txt$/' "$d/fetch.sh" > "$d/plan-loop.sh"
+awk '/^mkdir -p \/work\/charts \/work\/chart-resolved \/work\/observability$/,/^done < \/work\/envs.txt$/' "$d/fetch.sh" > "$d/plan-loop.sh"
+awk '/^# BEGIN input-guards$/,/^# END input-guards$/' "$d/fetch.sh" > "$d/plan-guards.sh"
 [[ -s "$d/plan-loop.sh" ]] || { echo "FAIL: the plan loop was not found in the fetch step"; exit 1; }
 plan() { # <scenario dir> <cicd.yaml> <clearance url> <cluster|env>...: runs the loop; leaves plan.txt and declared.txt
   local W="$1" f="$2" url="$3"; shift 3
@@ -106,22 +107,22 @@ plan() { # <scenario dir> <cicd.yaml> <clearance url> <cluster|env>...: runs the
   printf '%s\n' "$@" > "${W}/envs.txt"; : > "${W}/plan.txt"; : > "${W}/declared.txt"
   sed "s#/work#${W}#g" "$d/plan-loop.sh" > "${W}/loop.sh"
   ( cd "${W}" && cicd="$(cat "${f}")" CLEARANCE_URL="${url}" DEFAULT_CHART_REPO_URL=https://github.com/acme/airframe DEFAULT_CHART_PATH=charts/airframe-application DEFAULT_CHART_REVISION=v0.0.0 \
-      bash -c 'set -euo pipefail; eval "${PROTECTION_LIB}"; envs_json="$(echo "${cicd}" | yq -o json ".deploy.environments // []")"
+      bash -c 'set -euo pipefail; eval "${PROTECTION_LIB}"; source "$2"; envs_json="$(echo "${cicd}" | yq -o json ".deploy.environments // []")"
         valid_chart_source() { return 0; }; fetch_repo() { mkdir -p "$3"; echo "fetched $1@$2" >> "${FETCHED}"; }  # no network: a chart fetch is recorded
-        source "$1"' _ "${W}/loop.sh" ) > "${W}/plan.log" 2>&1
+        source "$1"' _ "${W}/loop.sh" "$d/plan-guards.sh" ) > "${W}/plan.log" 2>&1
   echo $? > "${W}/plan.rc"
 }
 plan "$d/p48" "${fxp}/flight-api-before-45.cicd.yaml" http://clearance hangar-prod\|prod
 expect "#48 plan: the loop ran" "$(cat "$d/p48/plan.rc")" 0
-expect "#48 plan: prod is registered though cicd.yaml does not mark it" "$(cat "$d/p48/plan.txt")" "hangar-prod|prod|default|true"
+expect "#48 plan: prod is registered though cicd.yaml does not mark it" "$(cat "$d/p48/plan.txt")" "hangar-prod|prod|default|true|default"
 expect "#48 plan: the declaration is kept for the comment" "$(cat "$d/p48/declared.txt")" "hangar-prod|prod|missing"
 plan "$d/p48n" "${fxp}/flight-api-before-45.cicd.yaml" "" hangar-prod\|prod
-expect "no Clearance: an unmarked environment is still skipped (nothing could gate it)" "$(cat "$d/p48n/plan.txt")" "hangar-prod|prod|default|false"
+expect "no Clearance: an unmarked environment is still skipped (nothing could gate it)" "$(cat "$d/p48n/plan.txt")" "hangar-prod|prod|default|false|default"
 plan "$d/pga" "${fxp}/gate-api.cicd.yaml" http://clearance hangar-prod\|prod hangar-prod\|staging
 expect "gate-api plan: prod and staging are both registered" "$(cut -d'|' -f1,2,4 "$d/pga/plan.txt" | paste -sd ' ' -)" "hangar-prod|prod|true hangar-prod|staging|true"
 expect "gate-api plan: the declarations" "$(paste -sd ' ' "$d/pga/declared.txt")" "hangar-prod|prod|true hangar-prod|staging|missing"
 plan "$d/pgan" "${fxp}/gate-api.cicd.yaml" "" hangar-prod\|prod
-expect "no Clearance: a production: true environment is registered (and fails: no Clearance)" "$(cat "$d/pgan/plan.txt")" "hangar-prod|prod|default|true"
+expect "no Clearance: a production: true environment is registered (and fails: no Clearance)" "$(cat "$d/pgan/plan.txt")" "hangar-prod|prod|default|true|default"
 # An environment deploy.environments does not list is registered too, so it must render with the app's deploy.chart, not the default.
 printf 'deploy:\n  chart: {repoURL: https://github.com/acme/charts, path: app, targetRevision: v1}\n  environments:\n    - name: prod\n      chart: {targetRevision: v2}\n' > "$d/own-chart.cicd.yaml"
 plan "$d/pown" "$d/own-chart.cicd.yaml" http://clearance hangar-prod\|prod hangar-prod\|perf
@@ -168,6 +169,7 @@ chain() {
     files: [{filename: "hangar-prod/prod/release.yaml", status: "modified", additions: 1, deletions: 1}], looksAgent: false,
     provenance: null, checkRuns: [], policyCommit: ""}' > "$P/meta.json"
   grep '^hangar-prod|prod|' "${pd}/plan.txt" > "$P/plan.txt"; grep '^hangar-prod|prod|' "${pd}/declared.txt" > "$P/declared.txt"
+  echo 2 > "$P/plan.version"
   gate_chain "$d/task.yaml" "$d/rtask.yaml" clearance-gate "$WORK" "$app"
   [[ "$(cat "$WORK/render.rc")$(cat "$WORK/ingest.rc")" == 00 ]] || { echo "-- ${s}: render and ingest log:"; cat "$WORK/chain.log"; }
   gate_sstep "$d/task.yaml" register | gate_loc "$WORK" x x x x \

@@ -132,6 +132,13 @@ spec:
             "${APP_NAME}" "${cluster}" "${env}" > "${inj}"
           # What the environment ApplicationSet adds for the cluster's default chart only (an older pinned chart's strict
           # schema has neither key): the namespace pattern and the observability block.
+          # clearance-gate: the fetch step says per side whether that side's chart is the cluster's current default chart (the
+          # glidepath-app.isDefaultChart predicate against the cluster's defaultChart); only without that file does the chart being the
+          # baked `default` decide, as before.
+          if [[ "${PROFILE}" == clearance-gate && -f "/work/observability/${cluster}__${env}.inject" ]]; then
+            if grep -qx "${side:-head}=true" "/work/observability/${cluster}__${env}.inject"; then ns_pattern='{type}-{app}-{env}'
+            elif grep -qx "${side:-head}=false" "/work/observability/${cluster}__${env}.inject"; then ns_pattern=""; fi
+          fi
           if [[ -n "${ns_pattern}" ]]; then
             printf 'serviceNamespacePattern: "%s"\n' "${ns_pattern}" >> "${inj}"
             [[ -s "/work/observability/${cluster}__${env}.yaml" ]] && cat "/work/observability/${cluster}__${env}.yaml" >> "${inj}"
