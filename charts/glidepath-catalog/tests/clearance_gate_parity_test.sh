@@ -164,7 +164,7 @@ printf 'observability:\n  namespace: "dev-obs"\n  instrumentation: "dev-obs/auto
 echo '{"clusterDefaults":true,"observability":{"namespace":"obs-prod","instrumentation":"obs-prod/hangar"},"defaultChart":{"repoURL":"https://example.test/o/airframe.git","path":"charts/airframe-application","targetRevision":"v0.3.173"},"identity":{"runtimes":{"prod":"java"},"charts":{}}}' > "$w/broker/hangar-prod.json"
 # qa: sets no observability and the environment has no runtime: nothing is injected, as Argo CD's empty block is
 echo '{"clusterDefaults":true,"identity":{"runtimes":{"prod":""},"charts":{}}}' > "$w/broker/hangar-qa.json"
-# old: an older broker's answer (no clusterDefaults, no identity): today's behaviour (its block, the ConfigMap's runtime) with a WARNING, not a failure
+# old: a broker older than glidepath#319 (no clusterDefaults, no identity): fails closed as too old (the legacy fallback was removed)
 echo '{"observability":{"namespace":"obs-old","instrumentation":"obs-old/hangar"}}' > "$w/broker/hangar-old.json"
 # bad: cluster-defaults.yaml exists but cannot be read: the broker says so, and the gate fails closed
 echo '{"clusterDefaults":false,"clusterDefaultsError":"cluster-defaults.yaml does not parse"}' > "$w/broker/hangar-bad.json"
@@ -185,18 +185,18 @@ expect "two clusters: another cluster's block can be appended to the injected va
   "$({ printf 'appName: a\nnamespace:\n  labels:\n    x: "y"\n'; cat "$w/observability/hangar-prod__prod.yaml"; } | yq -o=json -I0 .observability.namespace)" '"obs-prod"'
 expect "two clusters: a cluster that sets none, with no runtime, injects nothing" "$(wc -c < "$w/observability/hangar-qa__prod.yaml" | tr -d ' ')" 0
 [[ ! -e "$w/observability/hangar-qa__prod.yaml.unreadable" ]] && echo "ok   two clusters: a cluster that sets none is not unreadable" || { echo "FAIL qa unreadable"; fail=1; }
-for c in lab bad noid absent other; do
+for c in lab old bad noid absent other; do
   [[ -s "$w/observability/hangar-${c}__prod.yaml.unreadable" ]] && echo "ok   two clusters: hangar-${c} fails closed ($(head -c 90 "$w/observability/hangar-${c}__prod.yaml.unreadable")...)" || { echo "FAIL hangar-${c} is not marked unreadable"; fail=1; }
 done
-expect "old broker: today's behaviour (its block, the ConfigMap's runtime), not a failure" \
-  "$(obs "$w/observability/hangar-old__prod.yaml")" '{"namespace":"obs-old","instrumentation":"obs-old/hangar","runtime":"python"}'
-[[ ! -e "$w/observability/hangar-old__prod.yaml.unreadable" ]] && echo "ok   old broker: not marked unreadable" || { echo "FAIL old broker marked unreadable"; fail=1; }
-expect "old broker: the greppable warning is logged" "$(grep -c 'clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319)' "$w/pick.log")" 1
-expect "old broker: the inputs record the fallback" "$(jq -r .legacyFallback "$w/observability/hangar-old__prod.inputs.json")" true
+expect "old broker: no observability block is written" "$(wc -c < "$w/observability/hangar-old__prod.yaml" | tr -d ' ')" 0
+[[ ! -e "$w/observability/hangar-old__prod.inputs.json" ]] && echo "ok   old broker: no render inputs are recorded" || { echo "FAIL old broker has render inputs"; fail=1; }
+expect "old broker: the reason says the broker is too old" "$(grep -c 'the broker is too old' "$w/observability/hangar-old__prod.yaml.unreadable")" 1
+expect "no legacy fallback is ever taken" "$(grep -c 'legacy observability fallback' "$w/pick.log")" 0
+expect "render inputs carry no legacyFallback field" "$(jq 'has("legacyFallback")' "$w/observability/hangar-prod__prod.inputs.json")" false
 [[ ! -e "$w/observability/hangar-stage__prod.yaml" ]] && echo "ok   two clusters: an unregistered environment has no inputs" || { echo "FAIL unregistered environment"; fail=1; }
 expect "render inputs are recorded: runtime, its source, parity with the pinned chart" \
   "$(jq -r '[.runtime, .runtimeSource, .chartParity, .observability.namespace] | join(",")' "$w/observability/hangar-prod__prod.inputs.json")" "java,identity.yaml,match,obs-prod"
-expect "clusterDefaults:false is not the older-broker fallback" "$(grep -c 'legacy observability fallback' "$w/pick.log")" 1   # only hangar-old
+expect "clusterDefaults:false is not reported as a too-old broker" "$(grep -c 'the broker is too old' "$w/pick.log")" 1   # only hangar-old
 # the Application's pin is compared on every coordinate: the same repository and revision at another path differs
 echo '{"clusterDefaults":true,"observability":{"namespace":"o","instrumentation":"o/h"},"identity":{"runtimes":{"prod":"java"},"charts":{"prod":{"path":"charts/other"}}}}' > "$w/broker/hangar-prod.json"
 dev_cluster=hangar-dev runtime=python fetch_facts "$w"
@@ -220,6 +220,13 @@ expect "an Application pin other than the gate's chart is recorded" "$(jq -r .ch
 echo '{"clusterDefaults":true,"observability":{"namespace":"dev-obs","instrumentation":"dev-obs/auto"},"identity":{"runtimes":{"prod":"java"},"charts":{}}}' > "$w/broker/hangar-dev.json"
 dev_cluster=hangar-dev runtime=python fetch_facts "$w"
 expect "the control-plane cluster: identity.yaml's runtime wins over the ConfigMap's" "$(obs "$w/observability/hangar-dev__prod.yaml" | jq -r .runtime)" java
+# the control-plane cluster is exempt from the broker-age check: an old broker's answer (no clusterDefaults) still renders from the ConfigMap
+echo '{"observability":{"namespace":"obs-old","instrumentation":"obs-old/hangar"}}' > "$w/broker/hangar-dev.json"
+dev_cluster=hangar-dev runtime=python fetch_facts "$w"
+expect "control plane, old broker: the ConfigMap's block and runtime" "$(obs "$w/observability/hangar-dev__prod.yaml")" '{"namespace":"dev-obs","instrumentation":"dev-obs/auto","runtime":"python"}'
+[[ ! -e "$w/observability/hangar-dev__prod.yaml.unreadable" ]] && echo "ok   control plane, old broker: not marked unreadable" || { echo "FAIL control plane, old broker marked unreadable"; fail=1; }
+expect "control plane, old broker: the runtime source is the ConfigMap" "$(jq -r .runtimeSource "$w/observability/hangar-dev__prod.inputs.json")" configmap
+expect "control plane, old broker: only the other old-broker cluster is reported too old" "$(grep -c 'the broker is too old' "$w/pick.log")" 1   # hangar-old only
 # ... and neither the render task nor the gate renders/reads a marked environment's tree: Argo CD's would differ.
 run unreadable-obs
 w2="$d/unreadable-obs"; echo "the broker could not say" > "$w2/observability/hangar-prod__prod.yaml.unreadable"; rm -rf "$w2"/helm-*.args
@@ -299,13 +306,14 @@ PY
   expect "empty broker answer: the gate fails closed (the step exits 1)" "$(cat "$d/real-empty/ingest.rc")" 1
   expect "empty broker answer: no change is built, so none is registered" "$(ls "$(change real-empty)" 2>/dev/null | wc -l | tr -d ' ')" 0
   grep -q 'does not account for its observability facts' "$d/real-empty/render.log" && echo "ok   empty broker answer: the log names the cause" || { echo "FAIL empty broker answer: cause not in the log"; fail=1; }
-  # an old broker (no clusterDefaults): today's behaviour, with the warning in the fetch log and the register log, and no failure
+  # a broker older than glidepath#319 (no clusterDefaults): fails closed as too old, whatever the ConfigMap's runtime (no legacy fallback)
   old='{"observability":{"namespace":"obs-prod","instrumentation":"obs-prod/hangar"}}'
   runreal real-legacy "${old}" "java"
-  expect "old broker, real chart: not failed closed; the tree is today's (the ConfigMap's runtime)" "$(cat "$d/real-legacy/ingest.rc") $(jq -r .treeDigest "$(change real-legacy)" 2>/dev/null)" "0 ${want_java}"
-  grep -q 'broker has no clusterDefaults; using legacy observability fallback (glidepath#319)' "$d/real-legacy/pick.log" && echo "ok   old broker, real chart: the fetch log carries the warning" || { echo "FAIL: no legacy warning in the fetch log"; fail=1; }
+  expect "old broker, real chart: the gate fails closed and builds no change" "$(cat "$d/real-legacy/ingest.rc")$(ls "$(change real-legacy)" 2>/dev/null | wc -l | tr -d ' ')" 10
+  grep -q 'the broker is too old' "$d/real-legacy/render.log" && echo "ok   old broker, real chart: the log says the broker is too old" || { echo "FAIL: old broker: 'too old' not in the render log"; fail=1; }
+  grep -q 'legacy observability fallback' "$d/real-legacy/pick.log" && { echo "FAIL: old broker: the fetch log still takes the legacy fallback"; fail=1; } || echo "ok   old broker, real chart: no legacy fallback in the fetch log"
   runreal real-legacy-none "${old}" ""
-  expect "old broker with no ConfigMap runtime: today's tree (no runtime), not failed" "$(cat "$d/real-legacy-none/ingest.rc") $(jq -r .treeDigest "$(change real-legacy-none)" 2>/dev/null)" "0 $(cmp_tree "")"
+  expect "old broker with no ConfigMap runtime: also fails closed" "$(cat "$d/real-legacy-none/ingest.rc")$(ls "$(change real-legacy-none)" 2>/dev/null | wc -l | tr -d ' ')" 10
   runreal real-otherenv '{"clusterDefaults":true,"observability":{"namespace":"obs-prod","instrumentation":"obs-prod/hangar"},"identity":{"runtimes":{"staging":"java"},"charts":{}}}' "java"
   expect "identity.yaml only for another environment: the gate fails closed" "$(cat "$d/real-otherenv/ingest.rc")$(ls "$(change real-otherenv)" 2>/dev/null | wc -l | tr -d ' ')" 10
   runreal real-nodefaults '{"clusterDefaults":false,"identity":{"runtimes":{"prod":"java"},"charts":{}}}' "java"
@@ -330,12 +338,7 @@ PY
   grep -q "render inputs: .*\"runtime\":\"java\".*\"runtimeSource\":\"identity.yaml\"" "$w/${st}.log" && echo "ok   register logs the render inputs" || { echo "FAIL register: no render inputs in its log"; cat "$w/${st}.log"; fail=1; }
   expect "register logs every object's digest" "$(grep -cE '^  [0-9a-f]{64} (unchanged|added|changed) ' "$w/${st}.log")" "$(jq '.objects | length' "$(change real-runtime)")"
   grep -q "tree ${want_java}" "$w/${st}.log" && echo "ok   register logs the tree" || { echo "FAIL register: tree not logged"; fail=1; }
-  w="$d/real-legacy/w"
-  yq ".spec.steps[${i}].script" "$d/task.yaml" | sed -e "s#/work#$w#g" -e "s#\$(results.outcome.path)#$w/r.outcome#g" \
-    -e "s#\$(results.findings-summary.path)#$w/r.summary#g" -e "s#\$(results.change-ids.path)#$w/r.ids#g" -e "s#/var/run/secrets/clearance#$w#g" > "$w/register.sh"
-  echo tok > "$w/clearance-token"
-  ( cd "$w" && PATH="$d/bin:$PATH" APP_NAME=gate-api CLEARANCE_URL=http://clearance.test TOWER_URL= PIPELINE_RUN=pr1 REPO_URL=https://github.com/o/gitops-gate-api NAMESPACE=x bash "$w/register.sh" ) > "$w/register.log" 2>&1
-  grep -q "WARNING: clearance-gate: broker has no clusterDefaults; using legacy observability fallback (glidepath#319)" "$w/register.log" && echo "ok   register warns when the legacy fallback was taken" || { echo "FAIL register: no legacy warning"; fail=1; }
+  grep -q 'legacyFallback\|legacy observability fallback' "$w/${st}.log" && { echo "FAIL register: the log still mentions the legacy fallback"; fail=1; } || echo "ok   register log carries no legacy fallback"
   # a chart pin that differs is a WARNING in the register log
   w="$d/real-runtime/w"; jq '.chartParity = "differs" | .applicationChart = {targetRevision: "v0.0.1"}' "$w/observability/hangar-prod__prod.inputs.json" > "$w/x.json" && mv "$w/x.json" "$w/observability/hangar-prod__prod.inputs.json"
   ( cd "$w" && PATH="$d/bin:$PATH" APP_NAME=gate-api CLEARANCE_URL=http://clearance.test TOWER_URL= PIPELINE_RUN=pr1 REPO_URL=https://github.com/o/gitops-gate-api NAMESPACE=x bash "$w/register.sh" ) > "$w/register2.log" 2>&1
