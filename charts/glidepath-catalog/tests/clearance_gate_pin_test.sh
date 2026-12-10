@@ -40,7 +40,7 @@ plan() {
   printf 'hangar-prod|%s\n' "$@" > "${W}/envs.txt"
   sed "s#/work#${W}#g" "$d/loop.sh" > "${W}/loop.sh"
   ( cd "${W}" && cicd="${cicd}" CLEARANCE_URL=http://clearance APP_NAME=app dev_cluster="" runtime="" FETCHED="${W}/fetched" \
-      DEFAULT_CHART_REPO_URL=${REPO} DEFAULT_CHART_PATH=${CP} DEFAULT_CHART_REVISION=${BAKED} \
+      DEFAULT_CHART_REPO_URL=${REPO} DEFAULT_CHART_PATH=${CATALOG_PATH:-${CP}} DEFAULT_CHART_REVISION=${BAKED} \
       bash -c 'set -euo pipefail; eval "${PROTECTION_LIB}"; source "$2"; envs_json="$(echo "${cicd}" | yq -o json ".deploy.environments // []")"
         valid_chart_source() { return 0; }; fetch_repo() { mkdir -p "$3"; echo "$1@$2" >> "${FETCHED}"; }
         source "$1"' _ "${W}/loop.sh" "$d/guards.sh" ) > "${W}/plan.log" 2>&1
@@ -75,6 +75,11 @@ expect "pin: pin_source is git on each side" "$(jq -c .pinSource "$d/pin/observa
 plan nopath 'deploy: {}' - "$(jq -nc '{clusterDefaults: true, observability: {}, defaultChart: {repoURL: "'${REPO}'", targetRevision: "'${CURRENT}'"}, identity: {runtimes: {prod: "java"}, charts: {}}}')" prod
 expect "no path in defaultChart: the pin is fetched at its revision with the default path" "$(cat "$d/nopath/fetched") $(col nopath 3)" "${REPO}@${CURRENT} own:1/${CP}"
 expect "no path in defaultChart: it is the cluster's default, so injected" "$(ins nopath prod)" "[true,true]"
+
+# 2c. the catalog's own defaultChart.path is not the app chart's default: a pin without a path still gets charts/airframe-application
+CATALOG_PATH=charts/other plan nopath2 'deploy: {}' - "$(jq -nc '{clusterDefaults: true, observability: {}, defaultChart: {repoURL: "'${REPO}'", targetRevision: "'${CURRENT}'"}, identity: {runtimes: {prod: "java"}, charts: {}}}')" prod
+expect "catalog path differs: the pin's path is the app chart's default" "$(col nopath2 3)" "own:1/charts/airframe-application"
+expect "catalog path differs: and it is the cluster's current default, so injected" "$(ins nopath2 prod)" "[true,true]"
 
 # 3. cicd.yaml agrees with the pin: parity matches
 plan agree "deploy: {chart: {targetRevision: ${CURRENT}}}" - "$(facts ${CURRENT} '{}')" prod

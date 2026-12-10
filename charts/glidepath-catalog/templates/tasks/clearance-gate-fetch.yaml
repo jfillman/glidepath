@@ -360,9 +360,9 @@ spec:
         # broker from Git; what the ApplicationSet gives the Application. Nothing when the broker said neither (the control-plane
         # cluster on its ConfigMap path, an unreadable bundle): cicd.yaml is then the source.
         pin_chart() { # <facts file> <env>
-          jq -c --arg e "$2" --arg dp "${DEFAULT_CHART_PATH}" '
+          jq -c --arg e "$2" --arg dp "charts/airframe-application" '
               def clean: with_entries(select(.value != null and .value != ""));
-              # a defaultChart without path or chart gets the default path, as glidepath-app.defaultChart does for the ApplicationSet
+              # a defaultChart without path or chart gets charts/airframe-application, as glidepath-app.defaultChart does for the ApplicationSet (not the catalog path)
               ((.defaultChart // {}) | clean | if .repoURL != null and .path == null and .chart == null then . + {path: $dp} else . end) as $d | ((((.identity.charts // {})[$e]) // {}) | clean) as $o
               | (if ($o.repoURL // "") != "" then $o
                  else $d + $o | (if ($o.path // "") != "" then del(.chart) elif ($o.chart // "") != "" then del(.path) else . end) end) as $p
@@ -371,7 +371,9 @@ spec:
         # The cluster's current default chart: DEFAULT_CHART_* under what the cluster's cluster-defaults.yaml says.
         current_default() { # <facts file>
           jq -nc --arg r "${DEFAULT_CHART_REPO_URL}" --arg p "${DEFAULT_CHART_PATH}" --arg v "${DEFAULT_CHART_REVISION}" --slurpfile f "$1" '
-              {repoURL: $r, path: $p, targetRevision: $v} + (($f[0].defaultChart // {}) | with_entries(select(.value != null and .value != "")))'
+              {repoURL: $r, path: $p, targetRevision: $v}
+              + (($f[0].defaultChart // {}) | with_entries(select(.value != null and .value != ""))
+                 | if .repoURL != null and .path == null and .chart == null then . + {path: "charts/airframe-application"} else . end)'
         }
         # A chart's directory for the plan: `default` (the chart baked into the validator image) when its coordinates are the
         # DEFAULT_CHART_* ones, else fetched once. Fetched charts are keyed by their normalised coordinates, so environments that share a
