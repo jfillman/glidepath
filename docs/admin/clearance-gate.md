@@ -1,6 +1,6 @@
 # The deployment gate: `clearance-gate`
 
-Clearance's second boundary (its `docs/gate.md`, decided 2026-10-31). The runtime boundary decides an agent's tool
+Clearance's second boundary (its `docs/gate.md`). The runtime boundary decides an agent's tool
 calls; this one decides **changes**: may this release land in a protected environment, and can we prove afterwards
 that it did so under policy? Glidepath's part is one check, `clearance-gate-`, on every release PR to a protected
 environment. Clearance classifies and decides; the check describes the change and reports the answer.
@@ -21,8 +21,7 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
 
 - **`.tekton/pull-request-clearance-gate.yaml`** in every gitops repo (delivered by onboarding, `targets: [k8s-rollout]`),
   on **every pull request to `main`**, whatever its branch or files: the one trigger expression every gitops gate shares
-  (change-aware release gates CG-8; before it, owner decision I-84 option (a) widened it from `release-*` branches to
-  deployable files). A PR that changes no environment the fetch step recognises (`.tekton/`, `releases/`, docs) is green
+  (change-aware release gates, CG-8). A PR that changes no environment the fetch step recognises (`.tekton/`, `releases/`, docs) is green
   with "nothing to register". The other release gates (sast, sbom, image-scan, provenance, ...) fire the same way; what each
   does is the classifier's call and the gate matrix's (`release-guardrails.md`): every gate but `agent-gates` is n/a for a PR
   with nothing deployable, and for a config change each follows its own row and narrowing. The trigger is tested with cel-go in `hack/ci/build-exemption-cel`.
@@ -33,12 +32,10 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
   for it and writes nothing.
 - Pipeline **`clearance-gate-check`**, three tasks on one workspace volume (`platform-catalog`): `fetch` runs the Task
   **`clearance-gate-fetch`** (CG-3's `classify` step, then `fetch`, `wait-checks` and `publish`), `render` runs `render-manifests`, and `register`
-  (or `register-advisory` and `render-check`) runs the Task **`clearance-gate`** (`ingest`, `admission`, `register`, `report`). The two
-  gate Tasks were one Task, run twice in two phases, until 2026-11-26: Tekton passes every script of a Task's pod to its `place-scripts`
-  init container as one `sh -c` argument, Linux caps one argument at 131072 bytes, and with the `classify` StepAction inlined the one
-  Task came to 131559 bytes on eks-dev (`exec /bin/sh: argument list too long`, the gate failed before any step). Each Task now carries
-  only its own scripts (about 41% and 59% of the cap; `tests/task_script_size_test.py` fails CI over 75%). They hand each other only the
-  workspace's `trusted/` subPath, with the marker naming the run, as the two phases did; both run as `clearance-gate`. The steps:
+  (or `register-advisory` and `render-check`) runs the Task **`clearance-gate`** (`ingest`, `admission`, `register`, `report`). The gate is two
+  Tasks because Tekton passes every script of a Task's pod to its `place-scripts` init container as one `sh -c` argument, which Linux
+  caps at 131072 bytes; each Task carries only its own scripts (`tests/task_script_size_test.py` fails CI over 75% of the cap). They
+  hand each other only the workspace's `trusted/` subPath, with the marker naming the run; both run as `clearance-gate`. The steps:
   1. `fetch` (toolbox): the PR's base, head, author, changed files and line counts; the environments it changes
      (`<cluster>/<env>/values|release.yaml`, or a cluster's `base.yaml` = every environment on it); each environment's
      chart, **per side** (W-25): the target clusters' policy bundles are read first, because they carry the pin. The head's chart is the
@@ -71,7 +68,7 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
      `observability.namespace` and `instrumentation`) and the **environment's runtime from its `identity.yaml`**
      (`tenants/<app>/<env>/identity.yaml` in the cluster's tenants repository, read by the broker: the ApplicationSet's
      source, never the control-plane ConfigMap's runtime; the ConfigMap stands in only for the control-plane cluster when
-     the broker returns no identity). A broker that does not advertise `clusterDefaults` (older than glidepath#319) is too old: every environment on a cluster
+     the broker returns no identity). A broker that does not advertise `clusterDefaults` is too old: every environment on a cluster
      **other than the control-plane cluster** fails its render, and the log says `the broker is too old: its /policy-bundle answer for <cluster> does not advertise clusterDefaults`;
      upgrade the broker image. There is no fallback to the cluster's block and the ConfigMap's runtime for those clusters. The control-plane cluster is
      the exception: its facts come from the `glidepath-observability` ConfigMap before the broker's answer is checked, so its environments still render
@@ -107,12 +104,7 @@ the 7-day TTL. Anything looser is `DG-POLICY` and the change is denied.
 ## Which environments are protected
 
 The platform decides, never the app. An app team that leaves `production: true` off an environment does not turn the
-gate off for it. Until 2026-11, the fetch step registered only the environments `cicd.yaml` marked
-`production: true` and skipped the rest as "not a protected environment". gitops-flight-api#48, a release to
-`hangar-prod/prod`, was skipped that way because flight-api's `cicd.yaml` lacked the line, although the platform gates
-that namespace at sync.
-
-Now (`files/lib/protection.sh`):
+gate off for it (`files/lib/protection.sh`):
 
 - **On a cluster with a Clearance** (`agentGates.clearanceUrl` set), every environment the PR changes is rendered and
   registered. Clearance's core decides protection for each change it is sent (Clearance C-6): an environment is protected
@@ -147,18 +139,15 @@ Clearance clears tier 1 by policy only when the change's `checks` say `ci: pass`
 `provenance`; otherwise it adds the reason `checks:<names>` and raises the change to tier 2. `checks.ci` is the aggregate
 of the PR head's check runs, this gate's own excluded: `pass` when all completed and none failed, `fail` when one failed
 (`failure`, `cancelled`, `timed_out`, `action_required`, `startup_failure`), `pending` while one is open or none has
-reported. Every gate starts on the same webhook, so until I-94 the gate read the others while they were still running:
-every image release PR was registered with `ci: pending` and held at tier 2 for `checks:ci` (gitops-backstage#349,
-change `ch-930860cc5f2114a4`).
-
-The fetch task's `wait-checks` step now waits for them first:
+reported. Every gate starts on the same webhook, so read at once the others would still be running, and every image
+release would register `ci: pending` and hold at tier 2. The fetch task's `wait-checks` step waits for them first:
 
 - It re-reads the head's check runs (the fetch step's GitHub App installation token path, `GET .../commits/<head>/check-runs`)
   every `clearanceGate.checksWait.intervalSeconds` (default 15) until none is open, for at most `timeoutSeconds` (default
   1200, 20 minutes; `0` does not wait).
 - It never waits past the PipelineRun's `timeouts.tasks` less `reserveSeconds` (default 360) for publish, render, decide
   and the comment. Tekton counts `timeouts.tasks` to the end of `finally`, so a longer wait would end the gate timed out,
-  red. The onboarding template's budget is 30 minutes (it was 14); a repo still on the older file waits less. A budget the
+  red. The onboarding template's budget is 30 minutes. A budget the
   step cannot read (the PipelineRun unreadable, or no timeout on it) is not assumed long enough: it does not wait. Each
   re-read, retries included, is bounded by the time the limit leaves.
 - **Not waited for, and not counted in `ci`:** this gate's own runs (as before), and `image-promotion-`. The promotion
@@ -236,13 +225,9 @@ gate now registers **the source change's** author and provenance instead
 (`charts/glidepath-catalog/files/lib/release-source.sh`, run in the `fetch` step, which gets it from the chart in its `RELEASE_SOURCE_LIB` environment variable and evals it, never from the repository; it stays out of the step script because Tekton passes all of a Task's scripts to the pod as one argument capped at 131072 bytes, and `tests/task_script_size_test.py` fails CI when any Task's estimated argument, StepAction scripts included, passes 75% of that; tested by
 `tests/clearance_gate_release_source_test.sh`).
 
-> **Caveat: the release record is not yet authenticated.** The record is a ConfigMap in the app's `-cicd` namespace, and
-> `pipeline-runner` (the ServiceAccount every PipelineRun there uses, token mounted) may create, patch and delete
-> ConfigMaps namespace-wide. Tasks that run code from the app repo (`build-source`, `run-tests`, the app's own `build.sh`
-> / `test.sh`, dependency install scripts) run as it, so that code can forge or delete a release record. The source
-> resolution below is only as trustworthy as that code. A separate hardening change will follow (source-executing tasks
-> under a ServiceAccount with no ConfigMap rights or no token, and an admission policy that lets only `open-release-pr`
-> and `mark-release-merged` write `release-tracking-*`).
+> **The release record is trusted because only the pipeline writes it.** Only `release-record-writer` may create or
+> patch `release-tracking-*` (RBAC plus the control plane's `release-record-writes` admission policy), and tasks that run
+> the app repo's code run as `source-runner`, with no ConfigMap rights ([security.md](security.md)).
 
 **What it uses, and why.** Things the pipeline wrote and GitHub's own account facts:
 

@@ -11,8 +11,8 @@
 # fetch step read them for its own protection decision. It only decides which commits are platform release-file commits
 # (step 3b); empty or unreadable, none is.
 #
-# Reads: the release record (release-tracking-<chainId> in this namespace, written by open-release-pr; only the
-# pipeline's ServiceAccount can write it), the PR's commit count, the manifest at base and head (checked out), the
+# Reads: the release record (release-tracking-<chainId> in this namespace, written by open-release-pr as
+# release-record-writer, the only account that may write it), the PR's commit count, the manifest at base and head (checked out), the
 # app repo's compare, commit, pull-request and repository activity APIs (the GitHub App's installation token), and Clearance's
 # POST /v1/provenance. Needs github_app_installation_token (lib/github-app.sh), kubectl, curl, jq, yq; CLEARANCE_URL
 # and the token at /var/run/secrets/clearance when Clearance is configured; APP_NAME and NAMESPACE.

@@ -1,6 +1,6 @@
 # catalog/tasks/clearance-gate.yaml
 #
-# The deployment gate's check (Clearance docs/gate.md, decided 2026-10-31; ADR to follow): every release PR to a
+# The deployment gate's check (Clearance docs/gate.md): every release PR to a
 # protected environment is registered with Clearance as a *change*, classified into a tier 0-3 from what its
 # rendered diff touches, and cleared by policy (tiers 0-1, at once) or by named people (tiers 2-3, in Tower). This
 # task describes the change; Clearance decides and records (`deploy.request`, `deploy.clear`, `deploy.deny`). Nothing
@@ -15,11 +15,10 @@
 #                                 the Flight ApplicationSet layers (the destination cluster's observability included). docs/admin/security.md,
 #                                 "Rendering is not done where the credentials are"
 #   clearance-gate (this Task)    (pipeline task `register`, or `register-advisory` and `render-check`) the decide steps below
-# Until 2026-11-26 fetch and decide were two phases of this one Task, run twice. Tekton's place-scripts init container passes every step
-# script of a Task to `sh -c` as ONE argument, capped by Linux at 131072 bytes; CG-3's classify step took the one Task to 131559 bytes
-# on eks-dev and every gate pod failed with "argument list too long". Each Task now carries only its own steps' scripts
-# (tests/task_script_size_test.py holds every Task to 75% of the cap). The two hand each other nothing but the workspace's trusted/
-# subPath (and the rendered/ one the render task writes), as before; this Task refuses data a fetch of another run published.
+# Two Tasks, because Tekton's place-scripts init container passes every step script of a Task to `sh -c` as ONE argument,
+# capped by Linux at 131072 bytes; each carries only its own steps' scripts (tests/task_script_size_test.py holds every
+# Task to 75% of the cap). The two hand each other nothing but the workspace's trusted/ subPath (and the rendered/ one the
+# render task writes); this Task refuses data a fetch of another run published.
 #
 # Four steps:
 #   ingest    (validator image)  reads what clearance-gate-fetch published (trusted/, the marker naming this run required) and what the
