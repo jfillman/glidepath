@@ -1,3 +1,5 @@
-/platform/broker/token-review-interceptor
-/platform/dora-exporter/dora-exporter
+/glidepath/broker/token-review-interceptor
+/glidepath/broker/glidepath-relay
+/glidepath/dora-exporter/dora-exporter
 __pycache__/
+.DS_Store

@@ -253,6 +253,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
       - run: charts/glidepath-catalog/tests/test_failure_report_test.sh
+      - run: python3 charts/glidepath-catalog/tests/testworkflow_secret_forward_test.py
 
   # The registry's per-gate `required` (docs/admin/release-guardrails.md): which task each gate Pipeline renders
   # (hard + advisory, or advisory alone), the bypass tooling's required set, the ruleset script, and the refusal
