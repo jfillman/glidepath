@@ -12,7 +12,9 @@
 # volume, and Clearance trusts the pod's ServiceAccount principal (app-<app>-cicd/<sa>, CLEARANCE_VERIFIERS).
 #
 # RBAC cannot narrow `create` by name, nor a ConfigMap write to keys; the control plane's ValidatingAdmissionPolicies
-# (release-record-writes, gate-ledger-writes) do, so only release-record-writer writes release records.
+# (release-record-writes, gate-ledger-writes) do. release-record-writes enforces only when
+# cicdRunAdmission.recordWritesActions includes Deny (the default is Audit); until then clearance-gate's ConfigMap
+# create/patch can also write a release record.
 # ---------------------------------------------------------------------------------------------------------------------
 # release-record-writer: the one account that writes the release record (release-tracking-<chain-id>) and the gate ledger
 # in it. It runs open-release-pr, mark-release-merged, itsm-change, itsm-gate and the two small carve-out Tasks

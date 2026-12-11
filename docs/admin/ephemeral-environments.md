@@ -113,14 +113,15 @@ see below.
 
 ## Design rules
 
-- **Cleanup has two independent paths.** The Application's finalizer cascade-deletes a PR's namespace when the
-  generator drops it, and the TTL sweep (below) removes anything the finalizer missed. Neither is a single point
-  of failure.
+- **Cleanup.** The Application's finalizer cascade-deletes a PR's namespace when the generator drops it. The TTL
+  sweep (below) removes a namespace whose Application is gone. It leaves a namespace alone while its Application
+  still exists, so an Application stuck deleting needs manual recovery.
 - **No pipeline account gets RBAC for this.** Argo CD's own `applicationset-controller` creates the namespaces and
   Applications. The only grant is the token refresher CronJob's access to one named Secret in the app's own `-cicd`
   namespace.
-- **Images are tagged per PR per commit** (see "Image tagging: sha-only for PR builds" above), so the template's
-  `rollout.image.tag` override always names an image that has already been pushed, never a shared mutable tag.
+- **Images are tagged by the PR head's commit** (see "Image tagging: sha-only for PR builds" above), and the
+  template's `rollout.image.tag` override names that tag. The ApplicationSet can pick up a new head before its
+  build has pushed the image, so a preview may wait for the build; a rerun for the same commit replaces the tag.
 
 ## Credential for the ApplicationSet generator
 

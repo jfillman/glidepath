@@ -225,9 +225,11 @@ gate now registers **the source change's** author and provenance instead
 (`charts/glidepath-catalog/files/lib/release-source.sh`, run in the `fetch` step, which gets it from the chart in its `RELEASE_SOURCE_LIB` environment variable and evals it, never from the repository; it stays out of the step script because Tekton passes all of a Task's scripts to the pod as one argument capped at 131072 bytes, and `tests/task_script_size_test.py` fails CI when any Task's estimated argument, StepAction scripts included, passes 75% of that; tested by
 `tests/clearance_gate_release_source_test.sh`).
 
-> **The release record is trusted because only the pipeline writes it.** Only `release-record-writer` may create or
-> patch `release-tracking-*` (RBAC plus the control plane's `release-record-writes` admission policy), and tasks that run
-> the app repo's code run as `source-runner`, with no ConfigMap rights ([security.md](security.md)).
+> **The release record is trusted because only the pipeline writes it.** Tasks that run the app repo's code run as
+> `source-runner`, with no ConfigMap rights. Among the pipeline accounts, only `release-record-writer` may write
+> `release-tracking-*` once the control plane's `release-record-writes` admission policy is set to `Deny`
+> (`cicdRunAdmission.recordWritesActions`, default `Audit`; the rollout checks are in [security.md](security.md)).
+> Until then `clearance-gate`, which may create and patch ConfigMaps, could write one too.
 
 **What it uses, and why.** Things the pipeline wrote and GitHub's own account facts:
 
