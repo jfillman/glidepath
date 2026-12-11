@@ -7,7 +7,7 @@
 # events (each stage's domain event plus pipelinerun.finished) no longer use this Task:
 # they run as two steps of stage-debrief.yaml, in the same pod as the span send and the
 # notifications, so a stage's finally block is one pod instead of six. See
-# docs/chaining.md.
+# docs/admin/chaining.md.
 #
 # Audience-bound projected ServiceAccount token, verified by the broker's TokenReview
 # interceptor - declared here, not via any cluster-wide default, because Tekton has no

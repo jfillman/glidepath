@@ -2,7 +2,7 @@
 {{- $appNamespace := include "glidepath-app.namespace" . }}
 {{- $localUpperEnvs := include "glidepath-app.localUpperEnvs" . | fromYamlArray }}
 # Rendered only if cicd.yaml declares a "release" stage. One Namespace/Application/RBAC
-# set per same-cluster upper env (docs/multi-cluster.md). A cluster-mapped entry gets
+# set per same-cluster upper env (docs/admin/multi-cluster.md). A cluster-mapped entry gets
 # nothing rendered here - its Application is delivered via GitOps instead, picked up by
 # the remote cluster's own ArgoCD.
 {{- range $env := $localUpperEnvs }}

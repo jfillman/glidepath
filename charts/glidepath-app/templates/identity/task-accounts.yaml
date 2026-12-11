@@ -1,9 +1,7 @@
 {{- $appNamespace := include "glidepath-app.namespace" . }}
-# Pipeline trust T4 (specs/plans/pipeline-trust-t4-split-runner.md in the hangar repository), step 2: three more task
-# accounts beside pipeline-runner, each holding one slice of what pipeline-runner holds today. ADDITIVE: this file only adds
-# them. Step 3 maps the tasks to them with taskRunSpecs (the Trigger templates and the onboarding templates), and
-# pipeline-runner keeps every right it has until the admission policies are in Deny (step 6 removes the ones that moved). Unconditional, like pipeline-runner: every
-# Application has these identities regardless of its declared stages.
+# Pipeline trust T4 (docs/admin/security.md): task accounts beside pipeline-runner, each holding one slice of what a
+# pipeline needs. The Trigger and onboarding templates map tasks to them with taskRunSpecs. Unconditional, like
+# pipeline-runner: every Application has these identities regardless of its declared stages.
 #
 # What none of them can do, by construction and by the chart test (tests/pipeline_least_privilege_test.py): create a run
 # or a pod, request a token (serviceaccounts/token), impersonate, read any Secret but the two test-runner names below,
@@ -13,9 +11,10 @@
 # The Clearance token (projected, audience `clearance`) is not an RBAC matter: which pod gets one is fixed by its Task's
 # volume, and Clearance trusts the pod's ServiceAccount principal (app-<app>-cicd/<sa>, CLEARANCE_VERIFIERS).
 #
-# Writes of release records are limited to release-record-writer by RBAC only so far: RBAC cannot narrow `create` by
-# name, nor a ConfigMap write to keys. The ValidatingAdmissionPolicies that do (release-record-writes, gate-report-writes)
-# are step 5 of the plan and are not part of this change.
+# RBAC cannot narrow `create` by name, nor a ConfigMap write to keys; the control plane's ValidatingAdmissionPolicies
+# (release-record-writes, gate-ledger-writes) do. release-record-writes enforces only when
+# cicdRunAdmission.recordWritesActions includes Deny (the default is Audit); until then clearance-gate's ConfigMap
+# create/patch can also write a release record.
 # ---------------------------------------------------------------------------------------------------------------------
 # release-record-writer: the one account that writes the release record (release-tracking-<chain-id>) and the gate ledger
 # in it. It runs open-release-pr, mark-release-merged, itsm-change, itsm-gate and the two small carve-out Tasks

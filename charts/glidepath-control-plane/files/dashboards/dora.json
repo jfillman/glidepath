@@ -34,7 +34,7 @@
       "gridPos": { "x": 0, "y": 0, "w": 24, "h": 4 },
       "options": {
         "mode": "markdown",
-        "content": "**Change Failure Rate** measures *release-process* failure (the GitOps promotion itself failed to apply) - this platform has no incident-tracking or production-health signal, so it cannot detect \"the release succeeded but the code caused a production problem\". **MTTR is best-effort/experimental**: it measures time between a confirmed failed release and the next confirmed successful one for the *same app* - it cannot see a manual rollback or fix that happens outside this pipeline. See `docs/dora-metrics.md` for the full computation methodology, including why this reads ArgoCD Application status directly rather than the CDEvents stream."
+        "content": "**Change Failure Rate** measures *release-process* failure (the GitOps promotion itself failed to apply) - this platform has no incident-tracking or production-health signal, so it cannot detect \"the release succeeded but the code caused a production problem\". **MTTR is best-effort/experimental**: it measures time between a confirmed failed release and the next confirmed successful one for the *same app* - it cannot see a manual rollback or fix that happens outside this pipeline. See `docs/admin/dora-metrics.md` for the full computation methodology, including why this reads ArgoCD Application status directly rather than the CDEvents stream."
       }
     },
     {
@@ -149,7 +149,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Time to Restore - EXPERIMENTAL (p50, by app)",
-      "description": "Best-effort proxy only: time to the next CONFIRMED successful release for the same app after a failure, via this pipeline. Cannot see manual rollbacks or fixes applied outside this pipeline - see the caveats panel above and docs/dora-metrics.md.",
+      "description": "Best-effort proxy only: time to the next CONFIRMED successful release for the same app after a failure, via this pipeline. Cannot see manual rollbacks or fixes applied outside this pipeline - see the caveats panel above and docs/admin/dora-metrics.md.",
       "gridPos": { "x": 4, "y": 28, "w": 20, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": { "defaults": { "unit": "s", "color": { "mode": "fixed", "fixedColor": "purple" } } },

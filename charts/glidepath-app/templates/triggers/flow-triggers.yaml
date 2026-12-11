@@ -78,18 +78,7 @@ flow, so no sibling to disambiguate from.
   {{- $sourcePrefix = printf "%s-" $flowName -}}
 {{- end -}}
 {{- /*
-CDEvent source prefix rename in progress (2026-09-29, docs/admin/known-gaps.md #28):
-catalog/lib/cdevents.sh now emits "/glidepath/..." instead of the old
-"/platform-cicd/..." (branding cleanup). Matching BOTH prefixes here, not just the
-new one, deliberately - a toolbox image rollout and a Trigger-template resync
-(this file) are two independent, uncoordinated rollout mechanisms (image pull vs.
-Helm/ArgoCD sync), so there's a real window where a build running under an
-already-cached old toolbox image emits the old prefix while this Application's
-Trigger has already synced the new template, or vice versa. A single-prefix match
-during that window means an otherwise-successful build silently fails to chain to
-its next stage - exactly the failure mode docs/admin/chaining.md worries about.
-The /platform-cicd/ branch was dropped with the October 2026 rebuild: every toolbox
-image on the rebuilt clusters emits only /glidepath/ (known-gaps #28).
+CDEvent sources start with /glidepath/<app-namespace>/<source prefix> (catalog/lib/cdevents.sh).
 */ -}}
 {{- $celFilter := printf "body.context.type == 'dev.cdevents.%s.0.3.0' && extensions.app_namespace == '%s' && body.context.source.startsWith('/glidepath/%s/%s')" $eventType $appNamespace $appNamespace $sourcePrefix -}}
 {{- /*

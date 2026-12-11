@@ -10,7 +10,7 @@
 # Sigstore TrustedRoot every verifier prefers when it exists: both are public and readable the same way.
 #
 # Consumed by verify-image-provenance.yaml as the --ca-roots trust anchor for cosign
-# verify/verify-attestation (docs/provenance-policy.md).
+# verify/verify-attestation (docs/admin/provenance-policy.md).
 #
 # The ConfigMap object itself is created directly by hooks/fulcio-bootstrap-job.yaml,
 # not templated here - it's populated with the public half of whatever root that Job

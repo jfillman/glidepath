@@ -1,29 +1,16 @@
 # catalog/tasks/build-image.yaml
 #
 # Resolves the Containerfile path + image tag, then builds and pushes a multi-arch
-# (linux/arm64 and/or linux/amd64) image with rootless BuildKit. "Containerfile" (not
-# "Dockerfile") is this platform's deliberate, vendor-neutral term for the same file -
-# renamed from build.dockerfile 2026-09-22, see schemas/cicd.schema.json. The
-# architectural expectation for app repos is that build.sh (catalog/tasks/
-# build-source.yaml) does the actual build and the Containerfile is a thin packaging
-# step that copies already-built artifacts - see nodejs-demo-app's build.sh/Containerfile
-# for the reference shape. Teams doing the whole build inside a multi-stage Containerfile
-# instead skip build-source entirely; this Task builds whatever Containerfile it's given
-# either way.
+# (linux/arm64 and/or linux/amd64) image with rootless BuildKit (ADR-0026). "Containerfile" is
+# the platform's vendor-neutral term for the file (cicd.yaml build.containerfile). The expected
+# shape is that build.sh (build-source.yaml) does the build and the Containerfile only packages
+# its output; a team that builds inside a multi-stage Containerfile skips build-source, and this
+# Task builds whatever Containerfile it is given.
 #
-# BuildKit replaced kaniko on 2026-10-17 (ADR-0026, superseding ADR-0010): kaniko was
-# archived upstream in June 2025 (v1.24.0 was the last release), and it ignored per-stage
-# `FROM --platform=$BUILDPLATFORM`, so every RUN step of the amd64 image ran under QEMU on
-# the dev cluster's arm64 node - Go compilers crashed there (known-gaps #37) and in-Containerfile
-# Java/Node builds ran several times slower. BuildKit honors $BUILDPLATFORM, so a
-# Containerfile that compiles in a `FROM --platform=$BUILDPLATFORM` stage and
-# cross-compiles to $TARGETARCH never emulates the compiler - only RUN steps in
-# target-platform stages still go through the binfmt handlers 00-bootstrap/binfmt/
-# registers (gitops-cluster-dev). Measured in the Phase 0 spike: a Go scaffold-shaped
-# build for both platforms, push included, in 37s, where the kaniko amd64 step crashed in
-# `lfstack.push` on the same Containerfile. A Containerfile that compiles in a
-# target-platform stage (the old GoApplication scaffold) still emulates and still hits
-# #37 - BuildKit does not fix that by itself; the Containerfile has to opt in.
+# BuildKit honors `FROM --platform=$BUILDPLATFORM`, so a Containerfile that compiles in such a
+# stage and cross-compiles to $TARGETARCH never emulates the compiler. RUN steps in
+# target-platform stages still run under the cluster's binfmt handlers, so a Containerfile that
+# compiles there is slow and can crash Go compilers (known-gaps #37); it has to opt in.
 #
 # One buildctl invocation builds every requested platform (in parallel) into one OCI layout in the workspace
 # (.glidepath-out/image): an OCI image index for several platforms, a plain manifest for one. buildctl adds no attestation
@@ -61,9 +48,8 @@
 # this step.
 #
 # Config resolution below is plain bash with no span wrapping - it's sub-second work,
-# and otel-cli's per-invocation overhead isn't worth it for that (see docs/tracing.md).
-# The stage-level span covering this whole Task's duration is started/sent by the
-# Pipeline via otel-stage-span-start/otel-span-send, not per-step here.
+# and otel-cli's per-invocation overhead isn't worth it for that (docs/admin/tracing.md).
+# The stage span covering this Task is opened by stage-preflight and sent by stage-debrief.
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -78,7 +64,7 @@ spec:
   params:
     - name: config-json
       type: string
-      description: Output of validate-cicd-config's config-json result.
+      description: Output of stage-preflight's config-json result.
     - name: image-repo
       type: string
       description: Destination registry/repo, e.g. ghcr.io/<org>/<app>.
@@ -136,7 +122,7 @@ spec:
         # build.dockerfile renamed build.containerfile 2026-09-22 (schemas/
         # cicd.schema.json - "Containerfile" is this platform's deliberate,
         # vendor-neutral term for the same file). The `// "./Containerfile"`
-        # here is defense-in-depth, not the only guard: validate-cicd-config
+        # here is defense-in-depth, not the only guard: stage-preflight
         # now applies every schema default (including this one) onto
         # config-json centrally before any Task sees it - see that Task's own
         # comment for the real bug this used to be (a missing key handed
@@ -188,7 +174,7 @@ spec:
         # exactly that. Sorted and de-duplicated so the order is stable in logs.
         PLATFORMS="$(jq -r '(.build.platforms // ["arm64","amd64"]) | unique | map("linux/" + .) | join(",")' <<< "${CFG}")"
         if [[ -z "${PLATFORMS}" ]]; then
-          echo "error: build.platforms resolved to an empty set - schema's minItems:1 should have caught this at validate-cicd-config. Refusing to publish nothing." >&2
+          echo "error: build.platforms resolved to an empty set - schema's minItems:1 should have caught this at stage-preflight. Refusing to publish nothing." >&2
           exit 1
         fi
 
@@ -255,7 +241,7 @@ spec:
           value: $(params.pr-tag-only)
         # OCI annotations (known-gaps #23): labels apply regardless of what the app's own
         # Containerfile declares, so this needs no opt-in from app teams. See
-        # docs/provenance-policy.md/docs/image-signing.md for how Chains' attestations
+        # docs/admin/provenance-policy.md/docs/image-signing.md for how Chains' attestations
         # relate to these (complementary: Chains proves what built it, these labels are
         # the image's own inspectable self-description).
         - name: OCI_VERSION
@@ -276,7 +262,7 @@ spec:
       # Go-specific - see docs/user/cicd-yaml-reference.md.
       #
       # --dockerfile and --context are both the source workspace root; filename is the
-      # Containerfile's path relative to it (validate-cicd-config has already normalized
+      # Containerfile's path relative to it (stage-preflight has already normalized
       # build.containerfile, default ./Containerfile).
       #
       # The output is an OCI layout directory (type=oci, tar=false), not a tarball: push-image validates it

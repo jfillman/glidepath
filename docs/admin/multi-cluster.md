@@ -224,7 +224,7 @@ outside the cluster. `POST /outcome/<cluster>` with `Authorization: Bearer <toke
    CEL filters, and every existing Trigger are untouched.
 3. Also calls the DORA exporter's new `/argocd-outcome` endpoint directly (Phase F
    below) - not routed through the broker/a PipelineRun, matching
-   `docs/dora-metrics.md`'s original reasoning for keeping DORA off the
+   `dora-metrics.md`'s original reasoning for keeping DORA off the
    CDEvents-subscriber model.
 
 Everything in the request body is trusted as-is - there's no fetch, no live cluster
@@ -352,7 +352,7 @@ Slack was the only thing `release-outcome-notify` did until a real gap was found
 this Pipeline had **no tracing task at all**, so a confirmed cluster-mapped outcome was
 invisible in Tempo/Grafana - only reachable by pasting a trace ID by hand once you
 already somehow knew one existed. `catalog/tasks/release-outcome-span.yaml` closes that
-gap, but not by extending the original flow's trace - see docs/tracing.md's "Release
+gap, but not by extending the original flow's trace - see tracing.md's "Release
 outcome: a deliberately separate trace" for the full reasoning (short version: the
 flow-root span is already closed by the time a human merges this PR, see that doc's
 "Which stage closes the flow-root span"; appending a child span here, potentially days
@@ -364,7 +364,7 @@ so we can see how long it takes between creating the PR and application deployme
 `flow-start-time` (commit time) was the original anchor, but that means this span's own
 duration double-counted this platform's own automated build/test/deploy/release
 execution time - already fully visible as the `stage:release` span's own duration in the
-ORIGINAL flow trace (docs/tracing.md). Anchoring on `pr-created-at` instead isolates the
+ORIGINAL flow trace (tracing.md). Anchoring on `pr-created-at` instead isolates the
 actually-interesting, previously-invisible segment: how long the human-review-plus-
 ArgoCD-sync gap itself took, with no overlap against what the flow trace already shows.
 `flow-start-time` is still carried as a span *attribute* (`platform.flow_start_time`),
@@ -374,7 +374,7 @@ derive it from there, it's a strict superset of this span's own start/end.
 **Correlation back to the original flow is via chain-id, not trace-id** - the two
 always live in different Tempo traces (this span's own, deliberately standalone), so
 there's no structural link between them the way a parent/child span relationship would
-give. `chain-id` (CDEvents' own causal-sequence correlator - see docs/tracing.md's file
+give. `chain-id` (CDEvents' own causal-sequence correlator - see tracing.md's file
 header on `otel.sh`) rides the exact same path `pr-created-at` does (hook Job env var ->
 hook script -> relay -> CDEvent -> Trigger binding -> Pipeline param), and lands on the
 span as the `platform.chain_id` attribute - `{ platform.chain_id = "..." }` against

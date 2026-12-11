@@ -23,8 +23,8 @@ everything about agents; Glidepath gathers, asks, and opens the PR.
    The broker also checks **who** is asking, not only which namespace: the TokenReview username must be
    `system:serviceaccount:<app>-cicd-namespace:<sa>` (parsed strictly; anything else is refused) and `<sa>` must be in the
    allowlist, `agentPin.serviceAccounts` in the `glidepath-control-plane` chart (env `AGENT_PIN_SERVICE_ACCOUNTS` on the
-   broker, comma-separated ServiceAccount names). Default `pipeline-runner,clearance-gate`: the W-8 overlap, where
-   `agent-release` moves to `clearance-gate` in step 3 and step 7 drops `pipeline-runner`. Any other ServiceAccount in
+   broker, comma-separated ServiceAccount names). Default `pipeline-runner,clearance-gate`. `agent-release` runs as
+   `clearance-gate`; `pipeline-runner` is still in the default list; dropping it is a separate change. Any other ServiceAccount in
    the app's `-cicd` namespace, even one whose pod mounts an `agent-pin` audience token, gets a 403 naming the
    ServiceAccount; a non-ServiceAccount identity is 401; an empty list answers 503.
 3. The change is registered with Clearance's deployment gate, tiered by what the definition change lets the agent do:

@@ -388,7 +388,7 @@ spec:
         if [[ "$(workspaces.source.bound)" == "true" ]]; then
           if [[ ! -f "${CONFIG_FILE}" ]]; then
             echo "error: ${CONFIG_FILE} not found." >&2
-            echo "Every app repo needs a cicd.yaml at its root - see docs/user-guide/cicd-yaml-reference.md" >&2
+            echo "Every app repo needs a cicd.yaml at its root - see docs/user/cicd-yaml-reference.md" >&2
             exit 1
           fi
 
@@ -405,7 +405,7 @@ spec:
           if ! yajsv -s /opt/platform/schemas/cicd.schema.json /tmp/cicd.json; then
             echo "" >&2
             echo "error: cicd.yaml failed schema validation (see above)." >&2
-            echo "Reference: docs/user-guide/cicd-yaml-reference.md" >&2
+            echo "Reference: docs/user/cicd-yaml-reference.md" >&2
             exit 1
           fi
 

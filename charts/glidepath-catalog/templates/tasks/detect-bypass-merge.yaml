@@ -1,7 +1,7 @@
 # catalog/tasks/detect-bypass-merge.yaml
 #
 # Break-glass audit (Phase 3 item 8.6). Bypass access is a manual GitHub
-# branch-protection role/group, not something this platform grants (docs/release.md) -
+# branch-protection role/group, not something this platform grants (docs/admin/release.md) -
 # this Task exists so a bypass merge also gets a Slack alert, not just GitHub's own
 # audit trail.
 #

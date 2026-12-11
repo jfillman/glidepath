@@ -93,7 +93,7 @@ agentGates:
 ```
 
 Verifiers are Clearance's own: its core decides who may call `POST /v1/provenance` (`clearance.verifiers` in apron's
-`55-clearance`; R-10 moved that from the Autopilot gateway's `CLEARANCE_VERIFIERS` to the core). Clearance's ingress
+`55-clearance`). Clearance's ingress
 NetworkPolicy admits the Glidepath gate pods by the label `hangar.io/clearance-client`, one value per gate (`agent-gates`,
 `clearance-gate`, `agent-definitions`, `agent-release`). `clearanceUrl` is still needed with the App on: the deployment gate,
 the agent-definitions check and the agent release use it too.

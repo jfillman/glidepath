@@ -1,7 +1,7 @@
 # glidepath/dora-exporter/manifests/deployment.yaml
 #
 # Deploys the DORA exporter - a plain metrics Deployment (not Tekton-specific), only
-# watching ArgoCD Applications and serving /metrics. See docs/dora-metrics.md.
+# watching ArgoCD Applications and serving /metrics. See docs/admin/dora-metrics.md.
 #
 # 1 replica, not 2 like the broker: this Deployment's own restart no longer loses data
 # (dora-metrics-state below rehydrates every counter/histogram at startup - a real gap,

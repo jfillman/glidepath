@@ -1,21 +1,12 @@
 # charts/glidepath-control-plane/values.yaml
 
-# The shared toolbox image every hook Job / bash-based Task in this platform uses -
-# kept as one value here (rather than hardcoded per-file) so a version bump is a single
-# values change, matching how catalog/toolbox/Dockerfile is already versioned separately
-# from the code that consumes it. Same value/default as charts/glidepath-catalog's
-# own toolboxImage - kept in sync deliberately, not duplicated by accident. Defaults to
-# this repo's own published image (real, public, working) - override if you've built
-# and published your own copy.
+# The shared toolbox image every hook Job and bash-based Task uses. Keep it equal to glidepath-catalog's and
+# glidepath-app's toolboxImage. Override it to use your own published copy.
 toolboxImage: ghcr.io/jfillman/glidepath-toolbox:2026-10-31-checks-only
 
-# The single shared namespace Testkube CE installs into on this cluster (see
-# gitops-cluster-dev/50-platform-cicd/testkube/application.yaml's own header for why
-# it's one shared namespace, not one per tenant - executionNamespaces/multinamespace
-# is a Pro/Enterprise-only feature in Testkube's own source, confirmed live). Same
-# value/default as charts/glidepath-app's own testkubeNamespace - kept in sync
-# across both charts deliberately, not duplicated by accident. Consumed by
-# templates/testkube/rbac.yaml here.
+# The one shared namespace Testkube CE installs into (CE cannot run workflows in other namespaces;
+# executionNamespaces is a Pro/Enterprise feature). Keep it equal to glidepath-app's testkubeNamespace.
+# Consumed by templates/testkube/rbac.yaml.
 testkubeNamespace: testkube
 
 # Same field, same default, same reasoning as charts/glidepath-catalog/values.yaml's
@@ -185,28 +176,19 @@ cicdRunAdmission:
 # namespace creation - this chart's own Namespace resource would conflict with that.
 selfManageNamespace: false
 
-# Real registry-published image, same reasoning as toolboxImage above - see
-# templates/dora-exporter/deployment.yaml's own comment for the gap this closes.
+# Built and pinned by .github/workflows/platform-images-ci.yaml (immutable sha- tag committed back here).
 doraExporterImage: ghcr.io/jfillman/glidepath-dora-exporter:sha-d728208
 
-# The cdevents-broker-auth Deployment's own image (templates/broker/interceptor.yaml).
-# Unlike toolboxImage/doraExporterImage above, this is NOT hand-bumped - .github/
-# workflows/broker-image-ci.yaml builds+pushes a new `sha-<short-sha>` tag on every push
-# to main touching glidepath/broker/**, then commits the bump to this exact line right
-# back into this file. ArgoCD's existing auto-sync (this chart's own Application, ADR-
-# free - ArgoCD's ordinary git polling, ~3min) picks up that commit and rolls the
-# Deployment - no direct access from CI into the (private, local) cluster needed, same
-# pull-based model as every app deploy on this platform. See interceptor.yaml's own
-# comment on this value for the real live bug (stale image, 2026-09-06) a floating
-# "latest" tag caused here.
+# The cdevents-broker-auth Deployment's image (templates/broker/interceptor.yaml). Not hand-bumped:
+# .github/workflows/broker-image-ci.yaml pushes a `sha-<short-sha>` tag on every push to main touching
+# glidepath/broker/** and commits it to this line; Argo CD's sync of this chart rolls the Deployment.
+# Always an immutable tag: a floating tag with IfNotPresent keeps serving a node's cached image.
 interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-8b5a7b5
 
-# templates/clusters/glidepath-relay.yaml's own image (the release relay, ADR-0021) - same reasoning as
-# doraExporterImage above. Was a literal in the template.
+# templates/clusters/glidepath-relay.yaml's image (the release relay, ADR-0021).
 relayImage: ghcr.io/jfillman/glidepath-relay:p4-48fca37
 
-# templates/tekton/tekton-results-relay.yaml's own image - same reasoning as
-# doraExporterImage above (real registry-published tag, not a local-only build).
+# templates/tekton/tekton-results-relay.yaml's image, built and pinned by platform-images-ci.yaml.
 tektonResultsRelayImage: ghcr.io/jfillman/glidepath-tekton-results-relay:sha-d728208
 
 # templates/api/glidepath-api.yaml (docs/admin/api.md). Empty renders nothing; api-ci.yaml sets it

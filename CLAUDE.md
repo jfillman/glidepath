@@ -59,6 +59,6 @@ that new changes are added to. Chart versions in `Chart.yaml` are static. Images
 - `contract/glidepath-contract.json` is generated; after changing `schemas/cicd.schema.json`, `cicd.meta.yaml`,
   `releaseGuardrails` or `api/openapi.yaml`, run `python3 tools/gen_contract.py` and commit the result.
 - A `schemas/cicd.schema.json` change also needs a rebuilt toolbox image and a `toolboxImage` bump in
-  `charts/glidepath-catalog/values.yaml`; `tools/cicd_scope.py` must be copied byte for byte into autopilot.
+  `charts/glidepath-catalog/values.yaml`.
 - A red push to main means no image is built for that commit and the lab keeps the old one (`api-ci.yaml`).
 - Do not touch `.tekton/` in an app repo; Glidepath generates it from `cicd.yaml`.

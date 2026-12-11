@@ -11,7 +11,7 @@
 # (no public trust, no live mirror) is heavy for what should be a simple local trust anchor.
 # cosign verifies against a local --trusted-root instead; ec then runs pure policy evaluation
 # on the already-verified payload - same 3-stage design `ec validate image` itself documents,
-# just split across tools. See docs/provenance-policy.md for more.
+# just split across tools. See docs/admin/provenance-policy.md for more.
 #
 # --insecure-ignore-sct stays on cosign calls: no CT log is deployed for Fulcio (a
 # genuinely separate mechanism from Rekor's artifact tlog, out of scope here). Rekor
@@ -539,7 +539,7 @@ spec:
         # Concatenates Conforma's base policy (policy/lib + policy/release, two separate
         # required sources) with this app's own data, in one EnterpriseContractPolicy spec.
         # @slsa3 matches this item's original "high SLSA level" ambition - a deliberate,
-        # not-the-safest choice (see docs/provenance-policy.md for tradeoffs).
+        # not-the-safest choice (see docs/admin/provenance-policy.md for tradeoffs).
         # allowed_builder_ids pins provenance to this platform's own Chains controller
         # identity (matches the rule's existing default; makes it explicit).
         # tasks.required_tasks_found isn't in the @slsa3 collection (tagged

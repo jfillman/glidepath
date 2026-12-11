@@ -71,26 +71,11 @@ above - never shared across Applications.
 
 ## Where this shows up
 
-- **Helm**: `charts/glidepath-app` (renamed from `platform-cicd-tenant`) -
+- **Helm**: `charts/glidepath-app` -
   `platformIdentity: {appName, type, gitopsRepoUrl, appRepoUrl, githubOwner}`. No
   `tenantNamespace` field anymore - see the computed App namespace above.
-- **Catalog Tekton params**: every Pipeline/Task parameter that used to be named
-  `tenant` (it carried the namespace value) is now `app-namespace` - a real, functional
-  rename across catalog Pipeline/Task YAML, not just a doc/comment change. Kept distinct
-  from the pre-existing `app-name` parameter (the human-readable name, e.g.
-  `nodejs-demo-app`) - the two params mean different things and both still exist.
-  `deploy-manifests.yaml` in particular no longer derives the deploy-target namespace by
-  suffixing `app-namespace` with `-<env>` (that reproduced the old, now-corrected
-  base-plus-suffix bug) - it takes a separate `app-type` param and builds
-  `<app-type>-<app-name>-<env>` directly, the flat peer pattern described above.
-- **Labels**: `hangar.io/app` is the only identity label now - `hangar.io/tenant`
-  is dropped (it was always redundant with `hangar.io/app`, since the two values were
-  always identical in practice). See [naming-conventions.md](naming-conventions.md).
-- **This is a chart-level rename, not yet a live one**: nothing has been `helm install`ed
-  against the real cluster with these charts yet (see the Phase 3 item 7 status note in
-  the build plan), so the currently-live catalog in `platform-catalog` still uses the old
-  `tenant` param name, and the real `nodejs-demo-app`/`gitops-nodejs-demo-app` repos'
-  `.tekton/*.yaml` files still pass `{ name: tenant, ... }` to match it. This rename
-  takes effect for real the next time the catalog chart is actually deployed - don't
-  hand-edit those real repos' `.tekton/` files to the new param name before that happens,
-  or they'll stop matching what's actually live.
+- **Catalog Tekton params**: `app-namespace` carries the App namespace; `app-name` is the
+  human-readable name (e.g. `nodejs-demo-app`). A deploy target's namespace is built from a
+  separate `app-type` param as `<app-type>-<app-name>-<env>`, the flat peer pattern described
+  above, never by suffixing `app-namespace`.
+- **Labels**: `hangar.io/app` is the only identity label. See [naming-conventions.md](naming-conventions.md).

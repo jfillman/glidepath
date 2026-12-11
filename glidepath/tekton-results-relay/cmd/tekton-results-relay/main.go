@@ -1,32 +1,12 @@
-// tekton-results-relay exists to work around a real Kubernetes limitation, not a
-// missing feature: the generic apiserver services/proxy subresource does not forward a
-// caller's Authorization header to the backend pod it proxies to (confirmed live,
-// 2026-09-17 - see gitops-cluster-dev's HANDOFF-tower-tekton-results.md for the
-// isolating test: the same bearer token that got "unable to find token" through
-// services/proxy returned a clean 200 when sent straight to Results' ClusterIP from an
-// in-cluster debug pod). Tekton Results' own API server does its own TokenReview/
-// SubjectAccessReview check and needs to actually see a bearer token to pass it - one
-// that never arrives when reached through services/proxy.
+// tekton-results-relay re-issues requests to the Tekton Results API with this pod's own ServiceAccount token.
 //
-// This relay sits where Results itself would from the caller's point of view:
-// backstage-ingestor's existing services/proxy RBAC grant (gitops-cluster-dev's
-// 00-bootstrap/backstage-ingestor-rbac) targets THIS Service instead of
-// tekton-results-api-service directly, so that grant still fully controls who may
-// reach it. Once a request arrives here, it's re-issued to the real Results API using
-// THIS POD'S OWN ServiceAccount token, never the original caller's - Results' own RBAC
-// (the results.tekton.dev group, granted to this relay's own identity via the
-// ClusterRole in this chart's own template) is what actually decides what can be read,
-// so no authorization is lost, just re-anchored to an identity that can actually reach
-// Results the normal way (this pod and Results run in the same cluster).
+// Results does its own TokenReview/SubjectAccessReview and needs to see a bearer token, but the API server's
+// services/proxy subresource does not forward the caller's Authorization header. The relay sits where Results would
+// and calls it as itself; the ClusterRole in this chart's template (results.tekton.dev get/list) decides what it can
+// read. Its caller is glidepath-api (RESULTS_URL), which authorizes each person before it asks
+// (docs/admin/tekton-results.md).
 //
-// Since Glidepath API P6 (2026-10-30) Tower no longer comes here: glidepath-api is the
-// caller, in-cluster (its RESULTS_URL), and the reader identity's services/proxy grant on
-// this Service is gone (apron#108).
-//
-// Deliberately plain HTTP on the incoming side (unlike Results' own TLS-only port) -
-// matches the existing Rekor proxy's shape (see the RBAC file's rekor-proxy comment)
-// and avoids relying on the `https:`-scheme-prefix apiserver-proxy mechanic, which was
-// never exercised anywhere else in this codebase before this integration.
+// Plain HTTP on the incoming side; Results' own certificate is self-signed, so the upstream TLS is not verified.
 package main
 
 import (
@@ -53,9 +33,8 @@ func main() {
 	}
 
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	// Results' own cert is self-signed (tektoncd/operator generates it) - see
-	// glidepath/docs/admin/tekton-results.md's own "--insecure" note for the tkn CLI
-	// equivalent of this.
+	// Results' own cert is self-signed (tektoncd/operator generates it); see
+	// docs/admin/tekton-results.md's "--insecure" note for the tkn CLI equivalent.
 	proxy.Transport = &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 	}
@@ -64,10 +43,8 @@ func main() {
 		baseDirector(req)
 		token, err := os.ReadFile(tokenPath)
 		if err != nil {
-			// Fail visibly, not silently: Results will reject an unauthenticated
-			// request on its own (401 "unable to find token"), which surfaces through
-			// useTektonResultsRuns.ts's existing error handling rather than a crash
-			// here.
+			// Results rejects the unauthenticated request itself (401 "unable to find token"),
+			// which the caller sees; the relay keeps serving.
 			log.Printf("tekton-results-relay: reading own token: %v", err)
 			return
 		}

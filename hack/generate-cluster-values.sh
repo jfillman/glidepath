@@ -101,9 +101,9 @@ if [[ -z "${ISSUER_CA_CERT}" ]]; then
   exit 1
 fi
 
-log "2/4 - generating a fresh, independent Fulcio root CA for ${CLUSTER_NAME} (docs/image-signing.md's documented procedure)"
+log "2/4 - generating a fresh, independent Fulcio root CA for ${CLUSTER_NAME} (docs/admin/image-signing.md's documented procedure)"
 # ed25519, self-signed, matching Fulcio's own CI test recipe (sigstore/fulcio's
-# verify-k8s.yml) - see docs/image-signing.md's own "Root CA" section for why this
+# verify-k8s.yml) - see docs/admin/image-signing.md's own "Root CA" section for why this
 # exact recipe, not a generic openssl example.
 PASSPHRASE="$("${OPENSSL}" rand -base64 32)"
 "${OPENSSL}" req -x509 -newkey ed25519 -sha256 \
@@ -118,10 +118,10 @@ kubectl --context "${CONTEXT}" create secret generic fulcio-secret -n fulcio-sys
   --dry-run=client -o yaml | kubectl --context "${CONTEXT}" apply -f -
 # Schema confirmed live against an existing working install (the dev cluster's own
 # fulcio-server-config) - not documented anywhere upstream in this repo beyond "matches
-# Fulcio's own CI test recipe" (docs/image-signing.md), so pinned here explicitly now
+# Fulcio's own CI test recipe" (docs/admin/image-signing.md), so pinned here explicitly now
 # that it's been verified once: `ca: fileca` backend, cert/key paths matching where
 # fulcio-deployment.yaml mounts fulcio-secret, ct-log-url disabled (this platform runs
-# without a CT log, see docs/image-signing.md), ports matching the Deployment's own
+# without a CT log, see docs/admin/image-signing.md), ports matching the Deployment's own
 # containerPort values.
 cat > "${TMPDIR}/server.yaml" <<EOF
 ca: fileca

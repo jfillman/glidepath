@@ -1,11 +1,9 @@
 # templates/tekton/pipelinerun-pruner-cronjob.yaml
 #
-# Shared, platform-level CronJob (not per-Application) - closes a real gap: PaC's
-# max-keep-runs annotation only prunes PaC-triggered PipelineRuns (a flow's git-rooted
-# first step), not the event-chained ones flow-triggers.yaml creates for every other
-# step, and Tekton never garbage-collects completed PipelineRuns/TaskRuns/Pods on its
-# own. A heavy test session once left 200+ completed runs behind, competing with running
-# pods for this cluster's node pod-count ceiling.
+# Shared, platform-level CronJob (not per-Application). PaC's max-keep-runs annotation only prunes
+# PaC-triggered PipelineRuns (a flow's git-rooted first step), not the event-chained ones flow-triggers.yaml
+# creates, and Tekton never garbage-collects completed PipelineRuns, TaskRuns or their Pods, which count
+# against each node's pod limit.
 #
 # Retention: group completed PipelineRuns by (namespace, tekton.dev/pipeline label); the
 # single newest per group is never pruned regardless of age; everything else older than

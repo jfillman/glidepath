@@ -4,7 +4,7 @@ glidepath-catalog.labels - the standard Kubernetes-recommended label set
 tree, etc.) plus this platform's own hangar.io/component marker. Every resource in
 this chart includes this via `{{- include "glidepath-catalog.labels" . | nindent 4 }}`
 under its own metadata.labels, then adds any resource-specific labels
-(hangar.io/catalog, hangar.io/stub) alongside it - see docs/naming-conventions.md.
+(hangar.io/catalog, hangar.io/stub) alongside it - see docs/admin/naming-conventions.md.
 */}}
 {{- define "glidepath-catalog.labels" -}}
 app.kubernetes.io/name: {{ .Chart.Name }}

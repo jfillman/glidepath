@@ -7,10 +7,10 @@
 # The Secret volume mounts app-secrets (ESO-synced from the Application's own backend
 # store, charts/glidepath-app/templates/secrets/app-secrets-external-secret.yaml),
 # not a hand-created Secret - same mechanism SAST scan credentials use, see
-# docs/app-secrets.md. `optional: true` because most Applications don't declare this key
+# docs/admin/app-secrets.md. `optional: true` because most Applications don't declare this key
 # at all and the pod must still start cleanly for them.
 #
-# Message format follows docs/design-language.md: one blue accent, muted red + a single
+# Message format follows docs/admin/design-language.md: one blue accent, muted red + a single
 # `⚠` only on failure, consistent field vocabulary.
 apiVersion: tekton.dev/v1
 kind: Task

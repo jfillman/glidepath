@@ -4,9 +4,7 @@
 independent `PipelineRun`s, with **no direct Tekton relationship between them** (no
 `runAfter` across Pipelines, no Pipelines-in-Pipelines nesting). This is deliberate, not
 a limitation: keeping stages decoupled means any one of them can be re-triggered alone,
-gated independently, or observed in isolation, which tight coupling would prevent. See
-the plan's Q1 review notes for why "Pipelines-in-Pipelines" was explicitly considered and
-rejected.
+gated independently, or observed in isolation, which tight coupling would prevent.
 
 ## Why not Pipelines-as-Code for this
 
@@ -128,31 +126,20 @@ runs. Every Kubernetes read in the step has `--request-timeout=10s`, so a stalle
 
 ## Why an Application is (at least) two namespaces, not one
 
-Every namespace an Application gets follows the same flat `<type>-<app-name>-<env>`
-pattern (see docs/concepts.md) - `<type>-<app-name>-cicd` (e.g. `app-platform-cicd-demo-
-cicd`) and `<type>-<app-name>-<env>` (e.g. `app-platform-cicd-demo-dev`) are deliberately
-separate, PEER namespaces with different jobs, not a base-plus-suffix pair:
+Every namespace an Application gets follows the same flat `<type>-<app-name>-<env>` pattern
+([concepts.md](concepts.md)). `<type>-<app-name>-cicd` and `<type>-<app-name>-<env>` are separate peer
+namespaces with different jobs, not a base-plus-suffix pair:
 
-- `<type>-<app-name>-cicd` is the Application's *CI control plane* - where
-  `pipeline-runner` and its RBAC live, where PaC actually creates build/test
-  PipelineRuns (that's where the `Repository` CR and the chaining `Trigger` CRs from
-  `charts/glidepath-app/templates/triggers/*.yaml` live), where the image build's registry
-  push credentials sit. Pipelines *execute* here.
-- `<type>-<app-name>-<env>` is where the *deployed application* actually runs - the
-  long-lived `Deployment`/`Service` serving traffic. `deploy-manifests.yaml` derives
-  this name directly from `app-type`/`app-name`/`env` params (never by suffixing the
-  cicd namespace) specifically so each environment (`dev`, and later `staging`/`prod`
-  per `cicd.yaml`'s `deploy.environments`) gets its own isolated namespace, rather
-  than every environment's Deployment colliding in one namespace.
+- `<type>-<app-name>-cicd` is the Application's CI control plane: the pipeline accounts and their RBAC, the PaC
+  `Repository` CR, the chaining `Trigger` CRs (`charts/glidepath-app/templates/triggers/*.yaml`) and the registry
+  push credentials. Pipelines execute here.
+- `<type>-<app-name>-<env>` is where the deployed application runs (an Argo `Rollout` and its `Service`). The name is
+  built from `app-type`/`app-name`/`env`, never by suffixing the cicd namespace, so each environment in `cicd.yaml`'s
+  `deploy.environments` gets its own namespace.
 
-The split matters for RBAC, not just tidiness: `pipeline-runner`'s Role in
-`charts/glidepath-app/templates/identity/pipeline-runner.yaml` only grants rights
-inside the Application's own `<type>-<app-name>-cicd` namespace - a namespace-scoped
-`Role` never extends into a different namespace. Deploying into `<type>-<app-name>-<env>`
-needs its own, separate grant - see
-`charts/glidepath-app/templates/env/deploy-rbac.yaml`, applied once per environment
-(a real gap caught the same way most of this doc's caveats were: by reasoning through
-what actually calls what, not by running it and hoping).
+The split matters for RBAC: the pipeline accounts' Roles grant rights only in the `-cicd` namespace. Reading an
+environment's Rollout needs a separate grant in that namespace: `charts/glidepath-env` renders it for Ground
+environments, and `charts/glidepath-app/templates/env/deploy-rbac.yaml` for same-cluster Flight environments.
 
 ## What flows through the broker
 
@@ -169,7 +156,7 @@ Each stage's own domain event, keyed by whatever stage the current one is chaine
 - `dev.cdevents.change.created.0.3.0` (from `release`) -> fires whatever's next
 
 All four are live and chainable in both directions covered by `cicd.yaml`'s `pipelines:`
-flows (Phase 3 item 7) - confirmed live end to end, including a `release -> test` chain
+flows, confirmed live end to end, including a `release -> test` chain
 (not a "natural" pairing on paper, but structurally identical to any other transition,
 and this is exactly the case that caught the `outcome`-param bug below).
 
@@ -256,7 +243,7 @@ referencing it also declares that workspace optional at the Task level, `when`-g
 not. Fixed by folding the clone into `resolve-notify-config` itself (whose own
 workspace is already `optional: true`) rather than relying on a separate, unconditionally-
 required-workspace Task ever being skippable. See that Task's own header for the full
-reasoning, and `docs/release.md` for the `deploy`/`release`-specific tradeoffs (namely:
+reasoning, and `release.md` for the `deploy`/`release`-specific tradeoffs (namely:
 these two stages no longer re-validate `cicd.yaml`'s schema at all, relying on `build`/
 `onboarding-resync` having already done so earlier in the app's lifecycle).
 

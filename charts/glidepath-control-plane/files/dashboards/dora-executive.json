@@ -60,7 +60,7 @@
         {
             "id": 6, "type": "text", "title": "",
             "gridPos": { "x": 0, "y": 11, "w": 24, "h": 2 },
-            "options": { "mode": "markdown", "content": "Change Failure Rate measures release-*process* failure only (no production-incident signal exists yet). MTTR is best-effort and cannot see manual rollbacks outside the pipeline. Full methodology: `docs/dora-metrics.md`." }
+            "options": { "mode": "markdown", "content": "Change Failure Rate measures release-*process* failure only (no production-incident signal exists yet). MTTR is best-effort and cannot see manual rollbacks outside the pipeline. Full methodology: `docs/admin/dora-metrics.md`." }
         }
     ]
 }

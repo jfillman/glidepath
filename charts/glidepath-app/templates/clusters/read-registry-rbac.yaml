@@ -1,5 +1,5 @@
 # Only rendered when this app has a Flight environment on another cluster (deploy.environments[].cluster)
-# (docs/multi-cluster.md). Lets pipeline-runner read the control-plane chart's
+# (docs/admin/multi-cluster.md). Lets pipeline-runner read the control-plane chart's
 # cluster-registry ConfigMap (platform-system) so open-release-pr.yaml can confirm a
 # target cluster is registered before opening a release PR. get-only, scoped to this one
 # ConfigMap; it holds no secret material (a Secret name to look up separately), so a read

@@ -2,9 +2,8 @@
 #
 # tools/gen_contract.py folds this file, the schema, the release gate registry
 # (charts/glidepath-catalog/values.yaml releaseGuardrails) and the API spec (api/openapi.yaml)
-# into contract/glidepath-contract.json. tools/test_contract.py checks that every field the
-# schema defines matches exactly one entry under `fields` (first match wins, so specific
-# patterns go before broad ones).
+# into contract/glidepath-contract.json. gen_contract.py fails when a field the schema defines
+# matches no entry under `fields` (first match wins, so specific patterns go before broad ones).
 #
 # This file is NOT read by the pipeline: stage-preflight validates cicd.yaml against the schema
 # baked into the toolbox image. Changing it needs no toolbox rebuild.

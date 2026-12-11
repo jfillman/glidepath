@@ -1,15 +1,8 @@
 # catalog/tasks/verify-sast-attestation.yaml
 #
-# Real (not a re-scan) SAST governance check. Originally sast-check.yaml re-ran Semgrep
-# against the promoted commit's source at release time - genuinely redundant, caught by
-# the user: the source at a fixed commit never changes, and a real build-time Semgrep
-# run (build.yaml's own sast-scan Task, Phase 3 item 8.4) already produced a real,
-# cryptographically-attested result. This Task looks that result up from the image's own
-# SLSA provenance attestation (predicate.buildConfig.tasks[], the same field
-# verify-image-provenance.yaml already reads for git-clone's url/commit) instead of
-# redoing the work - genuine shift-left: SAST already blocked the BUILD if it failed
-# (8.4's DAG fix makes build-image wait on sast-scan), so this is about *proving* that
-# gate held for the real image being promoted, not re-running it.
+# Proves the build-time SAST gate held for the image being promoted: looks up sast-scan's outcome in the image's
+# SLSA provenance attestation (predicate.buildConfig.tasks[], the field verify-image-provenance.yaml reads for
+# git-clone's url/commit) instead of re-running Semgrep. SAST already blocked the build if it failed.
 #
 # A missing sast-scan entry in buildConfig.tasks means the task was skipped - Tekton
 # never creates a TaskRun for a when:-gated skip, and Chains' provenance only records
@@ -24,14 +17,9 @@
 # than re-touching an already-verified, security-sensitive Task" precedent already used
 # for resolve-app-commit.yaml vs. verify-commit-signature.yaml.
 #
-# Live incident 2026-10-19: this Task took the signing cert from `.layers[0]` of the
-# image's `.att` manifest for EVERY attestation line. boarding-api 2.0.0-926d566 carried
-# five layers (build provenance, four test provenances from the test framework's check
-# rides, an SBOM bundle), each under its own 10-minute Fulcio cert, and `cosign download
-# attestation` does not emit them in layer order - so cosign failed with "transparency
-# log certificate does not match" on every line but one and `sast` went red on
-# gitops-boarding-api#70. Fixed by pairing each line to its layer by envelope signature,
-# the block qa-gate.yaml already used (see the comment at that block below).
+# An image's `.att` manifest carries several attestations (build provenance, test provenances, an SBOM), each under
+# its own short-lived Fulcio cert, and `cosign download attestation` does not emit them in layer order. Each line is
+# therefore paired to its layer by envelope signature, as in qa-gate.yaml (see that block below).
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:

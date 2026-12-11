@@ -1,6 +1,6 @@
 # glidepath/sigstore/fulcio-deployment.yaml
 #
-# Self-hosted Fulcio (docs/image-signing.md) - plain Deployment/Service, not Knative:
+# Self-hosted Fulcio (docs/admin/image-signing.md) - plain Deployment/Service, not Knative:
 # every caller here is in-cluster via plain Service DNS, unlike sigstore-scaffolding's
 # Knative/Kourier "getting started" path built for external test clients. Shape matches
 # Fulcio's own upstream config/deployment.yaml, with two deviations:

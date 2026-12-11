@@ -175,7 +175,7 @@ changed (runs on first cluster sync instead of an operator remembering to run
 `hack/generate-cluster-values.sh`, which is now a documented manual override path for
 deliberately rotating a root - see `docs/admin/adr/0006-cluster-agnostic-bootstrap.md`).
 
-Rekor+Trillian's MySQL credentials (deployed 2026-09-05, `docs/provenance-policy.md`)
+Rekor+Trillian's MySQL credentials (deployed 2026-09-05, `provenance-policy.md`)
 are a narrower, deliberate exception in the other direction: genuinely internal,
 ClusterIP-only DB auth for a local Merkle-tree store, with no ability to forge a
 signature or impersonate this cluster's identity if leaked - unlike Fulcio's root key,

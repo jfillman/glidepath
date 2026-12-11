@@ -1,7 +1,7 @@
 # glidepath/sigstore/rekor-helm-values.yaml
 #
 # Overrides for the official sigstore/rekor Helm chart (Phase 3 item 2, sub-item 3 - see
-# docs/provenance-policy.md). The chart pulls in Trillian (log server + log signer + its
+# docs/admin/provenance-policy.md). The chart pulls in Trillian (log server + log signer + its
 # own bundled MySQL) and Redis as dependencies, and auto-creates the Trillian Merkle tree
 # via a createtree Job - confirmed live from the chart's own real values.yaml, not
 # assumed. No manual tree-ID creation, no separate MySQL setup needed.
@@ -16,7 +16,7 @@
 # stats`, not guessed: MySQL + Trillian's log server + log signer all doing
 # simultaneous first-boot initialization drove the podman VM to 41.04GB/41.96GB memory
 # used (97.81%) with 337.8GB of block I/O (the other historical cause, a nested cgroup
-# PID limit, is moot on kiac's per-VM isolation - see docs/provenance-policy.md for the
+# PID limit, is moot on kiac's per-VM isolation - see docs/admin/provenance-policy.md for the
 # full incident writeup). Deployed 2026-09-05 via a real ArgoCD Application (not the
 # imperative, hand-staged `--set trillian.logServer.replicaCount=0`-then-scale-up
 # sequence used to first bring this up and de-risk it that same day) - a single-shot
@@ -29,7 +29,7 @@
 #
 # trillian.mysql.livenessProbe/readinessProbe.initialDelaySeconds below is a third
 # mitigation, identified but never actually tried during the original four incidents
-# (see docs/provenance-policy.md's "attempt 5" follow-up): the chart's own default probe
+# (see docs/admin/provenance-policy.md's "attempt 5" follow-up): the chart's own default probe
 # timing (30s/10s initialDelay) kills mysql mid first-boot schema init on this Mac's
 # virtualized disk path, forcing a restart that compounds I/O contention rather than one
 # init just being slow. Raised well past first-boot's observed worst case.

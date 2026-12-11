@@ -36,7 +36,7 @@ Checked live, not assumed, whether something better than a guess already existed
   anywhere on the cluster, and the only `CompositeResourceDefinition` present
   (`applications.apps.example.org`) is an unrelated, inert example CRD (the same one
   that caused a `kubectl get application` naming collision earlier in this platform's
-  build - see `docs/release.md`). The architecture plan's own Crossplane `Application`
+  build - see `release.md`). The architecture plan's own Crossplane `Application`
   XRD is Phase 3 and doesn't exist yet.
 
 So: **the DORA exporter watches `applications.argoproj.io` directly**, not the CDEvents
@@ -94,7 +94,7 @@ terminal:
   Application to clear `dora-pending` (and `dora-last-failure-time`, if present - see
   MTTR below). This clearing is the dedup mechanism - the same shape as the stalled-
   pipeline detector's own `hangar.io/stall-alerted` label
-  (`docs/stalled-pipeline-detector.md`), just annotations on a different resource. Once
+  (`stalled-pipeline-detector.md`), just annotations on a different resource. Once
   cleared, the next watch event for that same object carries no `dora-pending`
   annotation, so `reconcile()`'s own early return makes it a no-op - no separate
   in-memory dedup tracking needed.
@@ -271,7 +271,7 @@ genuinely narrower than the stalled-pipeline detector's necessarily cluster-scop
   tracked Application lives in that single namespace regardless of which Application it
   belongs to. `patch` is a deliberate widening beyond read-only, same honest framing as
   the stalled-pipeline detector's own dedup-label `patch` grant
-  (`docs/stalled-pipeline-detector.md`): Kubernetes RBAC can't scope `patch` down to
+  (`stalled-pipeline-detector.md`): Kubernetes RBAC can't scope `patch` down to
   "only annotations," so this identity can technically modify any field on any
   Application in `argocd` - narrow by namespace and resource type, not by field.
 - In `platform-system`: `get`+`patch` on `configmaps`, `resourceNames`-scoped to exactly

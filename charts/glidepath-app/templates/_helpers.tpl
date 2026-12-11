@@ -26,7 +26,7 @@ Returns "true" or "" (named templates can only return strings) - compare with `e
 
 {{/*
 glidepath-app.cacheSize - t-shirt size lookup for build.cache.size (see
-templates/env/build-cache-pvc.yaml). Same sizing as the legacy cd-pipelines-user chart.
+templates/env/build-cache-pvc.yaml).
 Defaults to "small".
 */}}
 {{- define "glidepath-app.cacheSize" -}}
@@ -72,7 +72,7 @@ in each cluster repo, whose destination namespace and serviceNamespacePattern co
 glidepath-app.envNamespace - builds `<type>-<app-name>-<env>` from envNamespacePattern, the one namespace
 pattern this platform uses. Every namespace an app gets (cicd, a deploy target, release
 staging, a PR env) is a flat peer under this pattern, not a hierarchy - see
-docs/naming-conventions.md. <env> may be an Argo CD template expression (`{{.envName}}`) for the ApplicationSets,
+docs/admin/naming-conventions.md. <env> may be an Argo CD template expression (`{{.envName}}`) for the ApplicationSets,
 or `*` for an AppProject's destination wildcard.
 
 Takes [<root context>, <env>] as a list (Helm named templates take one arg).
@@ -283,7 +283,7 @@ that (docs/admin/envs-overhaul-requirements.md, R5).
 {{/*
 glidepath-app.localDeployEnvs - the same-cluster Flight (upper) environments: the ones whose pipeline-runner RBAC
 this chart still renders. Ground environments get theirs from their own Application (charts/glidepath-env, ADR-0023
-slice 3); cluster-mapped Flight environments (docs/multi-cluster.md) have no local namespace to grant RBAC into.
+slice 3); cluster-mapped Flight environments (docs/admin/multi-cluster.md) have no local namespace to grant RBAC into.
 
 Usage: {{ include "glidepath-app.localDeployEnvs" . | fromYamlArray }}
 */}}
@@ -309,7 +309,7 @@ glidepath-app.localUpperEnvs - same-cluster Flight environments only, no Ground 
 mixed in. Used by release-application.yaml/appproject.yaml: one ArgoCD
 Application/destination per local upper env ("dev" is a deploy-stage concept, never an
 ArgoCD one). Cluster-mapped entries get no local Application; theirs is delivered via
-GitOps instead (docs/multi-cluster.md).
+GitOps instead (docs/admin/multi-cluster.md).
 
 Usage: {{ include "glidepath-app.localUpperEnvs" . | fromYamlArray }}
 */}}
@@ -562,7 +562,7 @@ renderer can treat both forms uniformly.
 {{/*
 glidepath-app.labels - see glidepath-catalog's identical helper for the full
 rationale. Includes hangar.io/app unconditionally, not just where selection strictly
-needs it - many Applications' resources share one namespace (docs/naming-conventions.md).
+needs it - many Applications' resources share one namespace (docs/admin/naming-conventions.md).
 */}}
 {{/*
 glidepath-app.validateFlows - validates pipeline flow definitions. Rules:
@@ -596,7 +596,7 @@ Fails fast with a descriptive message if violated.
 {{- end -}}
 {{- include "glidepath-app.validateEnvironments" . -}}
 {{- $lowerEnvs := include "glidepath-app.lowerEnvNames" . | fromYamlArray -}}
-{{- /* Flight environment -> cluster ("" = same cluster, docs/multi-cluster.md). */ -}}
+{{- /* Flight environment -> cluster ("" = same cluster, docs/admin/multi-cluster.md). */ -}}
 {{- $upperEnvClusters := fromYaml (include "glidepath-app.upperEnvClusters" .) -}}
 {{- $upperEnvs := keys $upperEnvClusters -}}
 {{- $deployEnvs := concat $lowerEnvs $upperEnvs -}}
@@ -693,7 +693,7 @@ Fails fast with a descriptive message if violated.
       own cluster: (if set) is only checked for consistency, not a second input. */ -}}
       {{- if and (eq $stageName "release") $step.env -}}
         {{- if not (has $step.env $upperEnvs) -}}
-          {{- fail (printf "Flow '%s' step %d: release env '%s' is not a Flight environment in deploy.environments. Add it there ({name, tier: flight}, plus cluster: for one hosted on a different cluster - see docs/multi-cluster.md)." $flowName (add $index 1) $step.env) -}}
+          {{- fail (printf "Flow '%s' step %d: release env '%s' is not a Flight environment in deploy.environments. Add it there ({name, tier: flight}, plus cluster: for one hosted on a different cluster - see docs/admin/multi-cluster.md)." $flowName (add $index 1) $step.env) -}}
         {{- end -}}
         {{- $registeredCluster := get $upperEnvClusters $step.env -}}
         {{- if and $step.cluster (ne $step.cluster $registeredCluster) -}}

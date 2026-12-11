@@ -6,7 +6,7 @@ independently-triggered PipelineRun with no Tekton-native relationship to the ot
 
 ## Shape: flat, not nested
 
-The flow-root span (started once, by `build`, via `otel-flow-root-start`) is the trace's
+The flow-root span (minted once, by the first stage's `preflight`) is the trace's
 only "top" span. Every stage's span (minted by `preflight`) parents **directly to the flow
 root**, never to the previous stage's span:
 
@@ -28,18 +28,16 @@ per-stage drill-down the dashboard needs (see
 ## How context crosses independently-triggered PipelineRuns
 
 1. `build`'s first Task, `preflight` (`stage-preflight.yaml`, one pod for ids, clone and
-   config validation since 2026-10-09), mints a fresh
+   config validation), mints a fresh
    W3C `traceparent` (root span, no incoming parent), a real start timestamp, and a
    fresh CDEvents `chainId` - but does **not** send the flow-root span anywhere yet
    (see "otel-cli" below for why). All three are threaded through every subsequent
    Task's params within `build` via Tekton Task results.
-2. `build`'s `finally` block calls `send-cdevent`, which puts the **flow-root**
+2. `build`'s `finally` Task, `debrief` (`stage-debrief.yaml`), sends the CDEvent and puts the **flow-root**
    traceparent and start-time (not `build`'s own stage-span values) into the CDEvent's
    `customData.platform.traceparent` / `customData.platform.flow_start_time` fields,
-   kept deliberately separate from CDEvents' own `chainId` field - one is OTel
-   trace-context, the other is CDEvents' own causal-sequence correlator, and
-   conflating them would make either harder to reason about or swap out independently
-   later.
+   kept separate from CDEvents' own `chainId` field: one is OTel trace context, the other
+   is CDEvents' causal-sequence correlator.
 3. The shared broker's Trigger for this Application extracts all three fields via a
    `TriggerBinding` and passes them as params (`flow-traceparent`, `chain-id`,
    `flow-start-time`) into the next stage's `PipelineRun` (see

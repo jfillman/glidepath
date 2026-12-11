@@ -1,25 +1,18 @@
 # Stalled-pipeline detector
 
 Detects a stage that completed successfully but whose expected next-stage PipelineRun
-never appeared - meaning a CDEvent got lost somewhere between that stage's `finally`
-block and the broker's Trigger actually firing. This session hit exactly this failure
-class repeatedly and manually (the recurring webhook tunnel dying with nothing
-downstream to notice a PR sat unbuilt) - this closes that gap with an automated check.
+never appeared: a CDEvent lost between that stage's `finally` block and the broker's
+Trigger firing.
 
 ## What this is not
 
-The architecture plan originally bundled this with "CDEvents idempotency/dedup." Live
-code inspection found the dedup half was already built during Phase 1:
-`charts/glidepath-app/templates/triggers/*.yaml` names every triggered
-PipelineRun deterministically (`ci-1-test-brave-otter-a1b2c3d4`, etc. - see
-docs/admin/naming-conventions.md), and the trailing `context.id` segment is itself
-`sha256(emitting-PipelineRun-name:event-type)[:8]`, computed in
-`catalog/lib/cdevents.sh`'s `cdevent_send()`. At-least-once redelivery of the same
-CDEvent therefore either creates the PipelineRun once or hits a harmless
-`AlreadyExists`. This detector covers the opposite failure: a stage finishing and
-**nothing** happening next.
+Duplicate delivery is already harmless: `charts/glidepath-app/templates/triggers/*.yaml` names every triggered
+PipelineRun deterministically (see [naming-conventions.md](naming-conventions.md)), and the trailing `context.id`
+segment is `sha256(emitting-PipelineRun-name:event-type)[:8]` (`catalog/lib/cdevents.sh`'s `cdevent_send()`), so a
+redelivered CDEvent either creates the PipelineRun once or hits `AlreadyExists`. This detector covers the opposite
+failure: a stage finishing and **nothing** happening next.
 
-**Since I-68 the sending stage confirms delivery itself.** stage-debrief's `domain-event` step waits for the next PipelineRun, re-sends the same event while it is missing, and fails the stage when it never appears (see [chaining.md](chaining.md), "Delivery confirmation"). This detector remains the backstop for a stage whose debrief never ran, and for a send that fell back to fire-and-forget: when the step cannot read its own PipelineRun it sends once without confirming, so a lost event can still leave a successful stage with no successor.
+**The sending stage also confirms delivery itself.** stage-debrief's `domain-event` step waits for the next PipelineRun, re-sends the same event while it is missing, and fails the stage when it never appears (see [chaining.md](chaining.md), "Delivery confirmation"). This detector remains the backstop for a stage whose debrief never ran, and for a send that fell back to fire-and-forget: when the step cannot read its own PipelineRun it sends once without confirming, so a lost event can still leave a successful stage with no successor.
 
 **Queued runs are covered by a second rule**, below ("Queue stalls"). The chain rule above only reads PipelineRuns that
 succeeded with a completion time, so it never flags a queued run and never cancels anything.
@@ -29,7 +22,7 @@ succeeded with a completion time, so it never flags a queued run and never cance
 Uses two labels every flow-generated PipelineRun carries - `hangar.io/flow` and
 `hangar.io/step-index` (stamped by `deliver-onboarding-files.yaml` for a flow's
 git-rooted first step, and `flow-triggers.yaml` for every event-chained step after it -
-see docs/tracing.md's "Which stage closes the flow-root span") - plus the
+see tracing.md's "Which stage closes the flow-root span") - plus the
 `is-flow-terminal` Pipeline param every `catalog/pipelines/*.yaml` accepts. For each
 completed stage that is NOT flagged `is-flow-terminal: "true"` (a terminal step
 correctly has no successor - not a stall), the detector checks whether any PipelineRun

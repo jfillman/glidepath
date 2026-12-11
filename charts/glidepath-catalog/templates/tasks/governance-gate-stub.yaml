@@ -8,7 +8,7 @@
 # called it too until that stub check was retired, ADR-0025). Originally also covered sast/image-scan/
 # provenance/sbom before each was promoted to a dedicated, real Pipeline - see
 # governance-stubs.md's "Landing a real implementation" section for that migration
-# path. See catalog/stepactions/governance-stub.yaml and docs/governance-stubs.md for
+# path. See catalog/stepactions/governance-stub.yaml and docs/admin/governance-stubs.md for
 # why this exists as a loud, explicit stub instead of silently doing nothing or (the
 # old platform's mistake) an unmarked `exit 0`.
 apiVersion: tekton.dev/v1

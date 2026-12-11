@@ -1,7 +1,7 @@
 # catalog/tasks/release-outcome-span.yaml
 #
 # Sends a standalone span reporting a cluster-mapped release's confirmed ArgoCD-sync
-# outcome (docs/multi-cluster.md) - closes the loop release-outcome-notify.yaml only
+# outcome (docs/admin/multi-cluster.md) - closes the loop release-outcome-notify.yaml only
 # did for Slack.
 #
 # Deliberately its OWN trace, not a child of the original flow's trace: that flow's
