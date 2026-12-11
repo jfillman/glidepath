@@ -132,12 +132,10 @@ cluster - see [installation.md](installation.md).
    `.tekton/onboarding-resync.yaml` is itself one of the files this mechanism delivers,
    so on a repo where `.tekton/` doesn't exist yet, no `cicd.yaml` push (past or future)
    can trigger it - PaC only matches against `.tekton/*.yaml` files already committed at
-   the pushed ref. `templates/hooks/onboarding-resync-bootstrap.yaml` (an ArgoCD
-   `PostSync` hook on this Application, same shape as `charts/glidepath-pr-preview-notify`'s own
-   hook) closes this gap: it fires on every sync, checks whether
+   the pushed ref. `templates/hooks/onboarding-resync-bootstrap.yaml` (an Argo CD
+   `Sync` hook on this Application) closes this gap: it fires on every sync, checks whether
    `.tekton/onboarding-resync.yaml` already exists on the app repo, and only if not,
-   creates the same bootstrap `PipelineRun` this section used to have you run by hand
-   (see git history for the old manual command). Past the first real delivery, PaC's own
+   creates the bootstrap `PipelineRun`. Past the first real delivery, PaC's own
    `cicd.yaml`-push resync owns `.tekton/` and this hook is a no-op on every later sync.
 
 7. Push to `main`. Watch the Grafana dashboard.

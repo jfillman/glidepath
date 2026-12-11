@@ -1,49 +1,17 @@
 {{- if .Values.platformIdentity.registerPipelinesAsCode }}
 {{- $appNamespace := include "glidepath-app.namespace" . }}
-# ArgoCD PostSync hook - automates the one-time manual bootstrap step documented in
-# docs/archive/2026-08-18-pre-refactor/onboarding.md's old step 6 (`kubectl create -f -`
-# a PipelineRun by hand). Real structural gap this closes: `.tekton/onboarding-resync.yaml`
-# is the file whose PRESENCE is what lets Pipelines-as-Code catch a `cicd.yaml` push and
-# deliver the rest of `.tekton/` (deliver-onboarding-files.yaml) - but that file is itself
-# one of the things that same mechanism delivers. On a brand-new app repo neither exists
-# yet, so no push, past or future, can ever trigger it - PaC only matches against
-# `.tekton/*.yaml` files already committed at the pushed ref. Confirmed live 2026-08-24
-# onboarding order-api: installing the platform's GitHub App on the repo AFTER `cicd.yaml`
-# had already been pushed several times didn't matter either way - even with the App
-# installed from the first push, PaC still had nothing in `.tekton/` to match.
+# Argo CD Sync hook: delivers `.tekton/` to a brand-new app repo the first time.
+# `.tekton/onboarding-resync.yaml` is what lets Pipelines-as-Code catch a `cicd.yaml` push and deliver the rest
+# of `.tekton/` (deliver-onboarding-files.yaml), but it is itself one of the files that mechanism delivers, and PaC
+# only matches `.tekton/*.yaml` already committed at the pushed ref. So on a new repo nothing would ever start it.
 #
-# `Sync` phase, not `PostSync` - tried PostSync first and hit a real deadlock live
-# 2026-08-24 onboarding order-api: PostSync hooks wait for the WHOLE Application to
-# reach Healthy before firing, and this namespace's own `build-cache-order-api` PVC
-# (WaitForFirstConsumer, see templates/env/build-cache-pvc.yaml) never binds - stays
-# Progressing forever - until some Pod actually mounts it. For a genuinely new app
-# that Pod only exists once a real `build` PipelineRun has run, which needs
-# `.tekton/flow-ci.yaml`, which needs exactly this hook to have fired first. PostSync
-# made the one thing meant to unblock the first pipeline run wait on the first
-# pipeline run having already happened.
+# `Sync`, not `PostSync`: a PostSync hook waits for the whole Application to be Healthy, and the app's build-cache
+# PVC (WaitForFirstConsumer, templates/env/build-cache-pvc.yaml) stays Pending until a build mounts it, which needs
+# the files this hook delivers. It stays in the default wave with identity/pipeline-runner.yaml; the Job controller
+# retries pod creation until the ServiceAccount exists.
 #
-# `Sync` phase resources apply as part of the normal wave-ordered manifest set instead
-# of gating on overall app health, so they don't inherit that deadlock - confirmed live
-# (same order-api PVC, still Pending, no PostSync-style block). No explicit
-# `sync-wave` override: stays in the same (default, "0") wave as
-# `identity/pipeline-runner.yaml`'s ServiceAccount/Role/RoleBinding, which this Job's
-# Pod depends on (serviceAccountName below) - same-wave resources apply together in one
-# pass with no ordering between them, but a Job whose ServiceAccount doesn't exist yet
-# at the instant of creation just has the Job controller retry pod creation (standard,
-# well-tolerated Kubernetes behavior) until it appears a moment later in the same apply
-# batch - not a real race in practice.
-#
-# Same shape/precedent as charts/glidepath-pr-preview-notify's own hook Job (ephemeral-envs.yaml)
-# otherwise - "fire an action once this exact Application is real" - just Sync instead
-# of PostSync for the reason above.
-#
-# Deliberately does NOT replace the existing PaC-driven resync mechanism -
-# onboarding-mechanics.md documents that split (delivering files INTO the app/gitops
-# repos is a PaC concern, not an ArgoCD one) as a real, considered decision, not an
-# oversight. This hook only covers the one gap PaC structurally can't close itself: the
-# very first delivery. It fires on every sync of this Application, but is a no-op past
-# the first real one - see the existence check below - so it doesn't fight PaC's own
-# self-heal once `.tekton/onboarding-resync.yaml` is actually there.
+# PaC's own resync keeps owning `.tekton/` (onboarding-mechanics.md). This hook fires on every sync but is a no-op
+# once `.tekton/onboarding-resync.yaml` exists on the app repo (the existence check below).
 #
 # Runs as pipeline-trigger (identity/pipeline-runner.yaml), the one identity that may create
 # PipelineRuns; the run it creates still executes as pipeline-runner.

@@ -1,21 +1,10 @@
 # PR-based ephemeral environments
 
-Any PR against `nodejs-demo-app` labeled `preview` gets a real, running, isolated
-environment - its own namespace, a full `airframe-application`-chart-rendered workload
-(`Rollout`/`Service`/`ServiceAccount`/`NetworkPolicy`/`ServiceMonitor`/`RolloutWatch`),
-running the exact image that PR's own build produced - torn down within the TTL sweep's
-window after the PR closes or the label is removed. This is modeled on a real prior
-production pattern (ArgoCD ApplicationSet's `pullRequest` generator, `gitops-main/charts/
-cd-pipelines-user/templates/appset-ephemeral-envs-pr.yaml`, analyzed live), keeping the
-generator mechanism itself (it was sound) while fixing two things that mechanism's
-supporting pieces got wrong in production - see "What's different from the old system"
-below.
-
-**2026-08-24: moved off a raw Kustomize base (`k8s/ephemeral/`) onto the same
-`airframe` `airframe-application` chart every other tier (release, lower-env)
-deploys through** - see "Flow" and "Deploying through airframe-application, not raw Kustomize"
-below for the current mechanism. Sections describing the old Kustomize-specific
-mechanics have been removed; check this file's own git history if you need them.
+A PR labelled `preview` gets a running, isolated environment: its own namespace and a full
+`airframe-application` chart workload (`Rollout`/`Service`/`ServiceAccount`/`NetworkPolicy`/`ServiceMonitor`/`RolloutWatch`)
+running the image that PR's own build produced. It is torn down within the TTL sweep's window after the PR closes or
+the label is removed. The examples below use `nodejs-demo-app`. The mechanism is Argo CD's ApplicationSet `pullRequest`
+generator, rendering through the same chart as every other environment.
 
 ## Flow
 
@@ -122,33 +111,16 @@ since nothing else ever removed them). Once cascade-delete does the normal case 
 "namespace age" stops meaning "abandoned" and starts meaning "PR's been open a while" -
 see below.
 
-## What's different from the old system
+## Design rules
 
-Live analysis of the old system's `appset-ephemeral-envs-pr.yaml` and siblings found the
-ApplicationSet `pullRequest` generator itself sound and worth porting as-is, but two
-supporting pieces were real, confirmed failures in production, not just theoretical
-risk - fixed here rather than repeated:
-
-- **Cleanup was explicitly disabled.** Commit `c54ce8f5` in the old repo comments out the
-  finalizer that would have cascade-deleted a PR's namespace, while the comment directly
-  above it still describes the now-disabled behavior. Every PR-based ephemeral namespace
-  that system ever created was orphaned forever - there was no TTL backstop either (the
-  one that existed was gated to branch-based envs only). Here: the finalizer is verified
-  live (above) and there's a TTL backstop regardless (below) - not a single point of
-  failure this time.
-- **RBAC used `cluster-admin`** on the pipeline ServiceAccount managing ephemeral envs (a
-  narrower ClusterRole existed in the same chart but was dead code, never bound to
-  anything). Here: no Tekton pipeline ServiceAccount needs any new RBAC at all for this
-  feature - ArgoCD's own already-trusted `applicationset-controller` does all
-  namespace/Application creation. The only new RBAC is the token-refresher CronJob's
-  narrowly-scoped access to exactly one named Secret, in the app's own `-cicd` namespace
-  (see below - this used to be a cross-namespace grant into `argocd`, moved same-namespace
-  once the ApplicationSet itself moved there too).
-
-Also different: images are tagged per-PR-per-SHA (see "Image tagging: sha-only for PR
-builds" above), so the ApplicationSet template's `rollout.image.tag` valuesObject
-override points at a real, already-pushed image, not a shared mutable tag or a
-GitHub-Actions-workflow-file-commit trick like the old system used.
+- **Cleanup has two independent paths.** The Application's finalizer cascade-deletes a PR's namespace when the
+  generator drops it, and the TTL sweep (below) removes anything the finalizer missed. Neither is a single point
+  of failure.
+- **No pipeline account gets RBAC for this.** Argo CD's own `applicationset-controller` creates the namespaces and
+  Applications. The only grant is the token refresher CronJob's access to one named Secret in the app's own `-cicd`
+  namespace.
+- **Images are tagged per PR per commit** (see "Image tagging: sha-only for PR builds" above), so the template's
+  `rollout.image.tag` override always names an image that has already been pushed, never a shared mutable tag.
 
 ## Credential for the ApplicationSet generator
 

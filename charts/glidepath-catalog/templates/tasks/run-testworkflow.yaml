@@ -10,10 +10,8 @@
 # Where the workflow comes from, by role:
 #
 # - test / execute: the app repo's own glidepath/<name>.yaml, applied into Testkube CE's
-#   single shared `testkube` namespace (see gitops-cluster-dev/50-platform-cicd/testkube/
-#   application.yaml's own header for why it's one shared namespace, not one per tenant -
-#   executionNamespaces is a Testkube Pro/Enterprise-only feature, confirmed live + in
-#   source, so CE genuinely cannot run this inside the app's own -cicd namespace).
+#   single shared `testkube` namespace (Testkube CE cannot run workflows in other namespaces:
+#   executionNamespaces is a Pro/Enterprise feature, so it cannot run in the app's -cicd namespace).
 #   metadata.name is ALWAYS overwritten to "<app-name>-<test-name>" before applying,
 #   regardless of what's in the file - Testkube's shared namespace means TestWorkflow
 #   names must be unique across every onboarded Application, and app-name here comes
@@ -22,9 +20,8 @@
 #   With no such file, ./integration-test.sh (the phase 1 fallback, run in the app's own
 #   agent image) still works, but not in this Task: it is the repository's own code, so it runs
 #   in run-integration-script (test.yaml), as source-runner, with no Kubernetes credential and
-#   nothing of this Task's (app-secrets, the Testkube namespace); with neither, the step FAILS (2026-10-19 - it used to
-#   report `skipped` and succeed, which made a typo in test.name indistinguishable from
-#   a passed test). `skipped` now only ever means cicd.yaml's `test.enabled: false`.
+#   nothing of this Task's (app-secrets, the Testkube namespace); with neither, the step FAILS, so a typo in a
+#   test name is never mistaken for a pass. `skipped` only ever means cicd.yaml's `test.enabled: false`.
 #
 # - check-ride: the TestWorkflow <app-name>-<check-ride-name> that Argo CD synced into
 #   the testkube namespace from the shared check-rides repository (apps/<app>/

@@ -42,10 +42,10 @@ pipelines:
       - stage: test
         env: dev
         testName: smoke # overrides the top-level test.name for this step -
-        # platform/smoke.yaml is what actually runs
+        # glidepath/smoke.yaml is what actually runs
       - stage: test
         env: dev
-        testName: integration # a second, independent test step - platform/integration.yaml
+        testName: integration # a second, independent test step - glidepath/integration.yaml
       - stage: deploy
         env: dev
       - stage: test

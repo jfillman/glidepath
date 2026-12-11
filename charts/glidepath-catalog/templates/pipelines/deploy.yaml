@@ -4,7 +4,7 @@
 # test's testcaserun.finished event; deploys to dev via a direct commit to the app's own
 # repo (glidepath/envs/<env>.yaml), picked up by argocd-apps' selfHeal. Deliberately not
 # PR-gated like release.yaml's staging promotion - dev favors fast inner-loop feedback
-# over governance. See catalog/tasks/deploy-manifests.yaml and docs/release.md.
+# over governance. See catalog/tasks/deploy-manifests.yaml and docs/admin/release.md.
 #
 # Can also be git-rooted (e.g. a tag push deploying straight to prod with no build/test
 # in this run) - preflight's and resolve-image-ref's generate-or-pass-through behavior
@@ -32,7 +32,7 @@ spec:
     - name: is-flow-terminal
       type: string
       default: "false"
-      description: "true if this step is the LAST step in its flow's steps: list (computed at generation time - see deliver-onboarding-files.yaml/flow-triggers.yaml); this stage's finally block closes the flow-root span iff true. See docs/tracing.md."
+      description: "true if this step is the LAST step in its flow's steps: list (computed at generation time - see deliver-onboarding-files.yaml/flow-triggers.yaml); this stage's finally block closes the flow-root span iff true. See docs/admin/tracing.md."
     - name: git-url
       type: string
     - name: git-revision
@@ -65,7 +65,7 @@ spec:
       description: >-
         platformIdentity.type ("app"/"infra"/...) - used with app-name to construct the
         deploy-target namespace <app-type>-<app-name>-<env>, a peer of app-namespace
-        under the same flat pattern. See docs/concepts.md.
+        under the same flat pattern. See docs/admin/concepts.md.
     - name: flow-traceparent
       type: string
       default: ""
@@ -184,13 +184,10 @@ spec:
         - { name: app-type, value: $(params.app-type) }
         - { name: git-url, value: $(params.git-url) }
 
-    # Phase 6 (2026-10-03/04) - render-verified only, no cloud account in this
-    # environment to live-verify any of the three against. See each Task's own header
-    # for what it does and doesn't replicate from deploy-manifests.yaml. All three
-    # source config-json from resolve-deploy-target's OWN resolved result, not
-    # $(params.config-json) directly - that param is "{}" for a git-rooted deploy, the
-    # exact problem resolve-deploy-target already solved once; reusing its resolution
-    # here instead of re-deriving (and re-breaking) it per Task.
+    # The cloud targets. ECS and Lambda deploy through AWS web identity (docs/admin/cloud-deploy-identity.md)
+    # and have run end to end against a real AWS account; Azure Container Apps is render-verified only.
+    # All three read config-json from resolve-deploy-target's result, not $(params.config-json), which
+    # is "{}" for a git-rooted deploy.
     - name: deploy-aws-ecs
       runAfter: [resolve-image-ref, resolve-deploy-target]
       when:

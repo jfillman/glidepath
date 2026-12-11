@@ -1,14 +1,14 @@
 {{- if eq (include "glidepath-app.hasStage" (dict "ctx" . "name" "deploy")) "true" }}
 {{- $appNamespace := include "glidepath-app.namespace" . }}
-{{- /* Only same-cluster envs get local RBAC - a cluster-mapped entry has no local
-namespace to grant access into (docs/multi-cluster.md). */ -}}
+{{- /* Only same-cluster Flight environments are rendered here: Ground environments get this Role from
+charts/glidepath-env with their own Application, and a cluster-mapped entry has no local namespace to grant
+access into (docs/admin/multi-cluster.md). */ -}}
 {{- $envs := include "glidepath-app.localDeployEnvs" . | fromYamlArray }}
 {{- range $envs }}
 ---
 # One copy per declared deploy env, rendered only if cicd.yaml declares a "deploy" stage.
 #
-# Without this, deploy-manifests.yaml's `kubectl get rollout` (waiting for Healthy after
-# a glidepath/envs/<env>.yaml push) fails Forbidden - pipeline-runner's Role only grants
+# Without this, waiting for the Rollout to be Healthy after a release fails Forbidden - pipeline-runner's Role only grants
 # rights in the Application's own namespace, and the deploy namespace is a separate peer
 # under the flat <type>-<app-name>-<env> pattern.
 #

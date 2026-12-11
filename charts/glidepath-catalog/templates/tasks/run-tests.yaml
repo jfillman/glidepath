@@ -33,14 +33,14 @@ spec:
       description: Selects this app's own build-cache-<app-name> PVC (same as build-source.yaml's param) - not used for anything else in this Task.
     - name: flow-traceparent
       type: string
-      description: Root traceparent for the whole flow (from start-flow-root-span) - gives this Task's span its trace id.
+      description: Root traceparent for the whole flow (stage-preflight's traceparent) - gives this Task's span its trace id.
     - name: stage-span-id
       type: string
-      description: The current stage's own span id (from start-stage-span) - this Task's span is parented to it.
+      description: The current stage's own span id (from stage-preflight) - this Task's span is parented to it.
   results:
     - name: span-start-time
     - name: span-end-time
-      description: Now written unconditionally, including on a real test failure (2026-09-22 fix - previously lost on failure because `set -e` killed the script before this line ever ran; see the unit-test step's own set +e/set -e comment) - see emit-span's own header comment for why a failed unit-test still emits no OTEL span despite this.
+      description: Written unconditionally, including on a test failure. A failed unit test still emits no span (see emit-span's comment).
     - name: outcome
       description: "'passed'/'failed'/'skipped' - a real result, same outcome shape catalog/tasks/sast-scan.yaml and image-scan.yaml already use for the Release Record, not a new convention. Written unconditionally, including on a real test failure."
   steps:
@@ -56,13 +56,8 @@ spec:
         #!/usr/bin/env bash
         set -euo pipefail
         CFG='$(params.config-json)'
-        # NOT `.build.unitTest.enabled // true` - a real, previously-undiscovered bug
-        # found live (see docs/user-guide/cicd-yaml-reference.md's own writeup): jq's `//` operator
-        # treats `false` the same as `null`/missing and falls through to the default, so
-        # an explicit `unitTest.enabled: false` was silently ignored, always resolving to
-        # "true" - no Application has ever actually been able to disable unit tests via
-        # cicd.yaml. `if == false then false else true end` is the correct way to give a
-        # boolean field a true default while still respecting an explicit false.
+        # NOT `.build.unitTest.enabled // true`: jq's `//` treats `false` like a missing value, so an
+        # explicit `enabled: false` would resolve to true. `if == false` keeps the default true and respects false.
         ENABLED="$(jq -r 'if .build.unitTest.enabled == false then "false" else "true" end' <<< "${CFG}")"
         CMD="$(jq -r '.build.unitTest.command // "./test.sh"' <<< "${CFG}")"
         printf '%s' "${ENABLED}" > "$(step.results.enabled.path)"

@@ -1,49 +1,23 @@
 # catalog/tasks/deploy-manifests.yaml
 #
-# Phase 2: writes the app's own self-service `glidepath/envs/<env>.yaml` (idp/docs/
-# gitops-strategy.md §10) instead of patching a Deployment directly via kubectl. The
-# dev environment used to be a bare Deployment this Task owned outright
-# (`kubectl set image` + `rollout status`) - that's gone. It's now provisioned by
-# airframe's `airframe-application` chart (an Argo `Rollout`, not a Deployment)
-# via an ArgoCD Application (in the separate argocd-apps namespace/instance - see
-# idp/docs/gitops-strategy.md) that reads `glidepath/envs/<env>.yaml` straight out of
-# the app's own repo as a Helm values file, `automated.selfHeal: true`. A real, live
-# gap found running this Task against checkout-api: `kubectl set image deployment/...`
-# started failing with "deployments.apps \"checkout-api\" not found" once that old bare
-# Deployment was gone - there was never anything wrong with the Task, its whole target
-# had stopped existing.
+# Deploys a Ground environment by committing the new image to the app's own repo: the release file
+# `<folder>/envs/<env>.release.yaml` (ADR-0018; deploy.releaseFile may name that path, nothing else).
+# The Ground ApplicationSet renders the environment with airframe's `airframe-application` chart (an Argo
+# `Rollout`) from the app repo, automated with selfHeal, so the commit is the deploy. On an app's first deploy
+# the image moves out of `<folder>/envs/<env>.yaml` into the release file in the same commit.
 #
-# Still deliberately NOT GitOps/PR-gated (see deploy.yaml's own header) - a direct
-# commit to the app repo's main branch, no branch, no PR, matching glidepath/envs/
-# dev.yaml's own documented "a developer commits straight here" self-service
-# philosophy. This Task is just automating the same commit a developer would make by
-# hand. Contrast with catalog/tasks/open-release-pr.yaml, which promotes to an upper
-# env via a real PR against a SEPARATE gitops-<app-name> repo - dev has no gitops repo
-# involved at all. The commit is made through GitHub's Git Data API, not `git push`, so GitHub signs it for the App
-# (clearance-gate then recognises it as the platform's: docs/admin/clearance-gate.md, "Platform release-file commits").
+# Not PR-gated (see deploy.yaml's header): a Ground environment is the self-service one, and this Task makes the
+# commit a developer could make by hand. Flight environments are promoted through a reviewed PR on the gitops
+# repo instead (open-release-pr.yaml). The commit is made through GitHub's Git Data API, not `git push`, so GitHub
+# signs it for the App (clearance-gate then recognises it as the platform's: docs/admin/clearance-gate.md,
+# "Platform release-file commits").
 #
-# Same GitHub App installation-token broker pattern as open-release-pr.yaml/
-# deliver-onboarding-files.yaml (catalog/lib/github-app.sh) - a fresh,
-# single-repo-scoped token minted per run, nothing this Task holds could reach any repo
-# beyond the app's own. Token is scoped to the APP's own repo directly (not a
-# gitops-<app-name> repo - dev has none), repo name assumed == app-name, matching the
-# NodeJSApplication scaffold's own convention (airframe's
-# compositions/nodejsapplication/templates/render-github-resources/src-repo.yaml:
-# `repository: <<$xrName>>`).
+# The token comes from the broker (catalog/lib/github-app.sh), minted per run and scoped to the app's own repo
+# (repo name == app name, as the scaffolds create it).
 #
-# Waiting for rollout health: polls the Rollout's own `.status.phase` (Healthy/
-# Progressing/Degraded - Argo Rollouts' real, documented field, confirmed live against
-# checkout-api's own Rollout) via plain `kubectl get`, not the `kubectl-argo-rollouts`
-# plugin - not bundled in the toolbox image (catalog/toolbox/Dockerfile only carries
-# plain kubectl). Needs its own RBAC now (rollouts.argoproj.io, not apps/deployments) -
-# see charts/glidepath-app/templates/env/deploy-rbac.yaml's matching update.
-#
-# release.image lands in cicd.yaml's deploy.releaseFile path (D9/AF-5,
-# release-file-split.md) once an app sets that field - its own machine-owned file,
-# `glidepath/envs/<env>.yaml` left untouched. Unset (every live app today) falls back to
-# writing release.image straight into glidepath/envs/<env>.yaml, exactly as before -
-# changing that default would break Ground sync for every app until the
-# lower-envs ApplicationSet's own D9 step 3 change (3 valueFiles) lands too.
+# Waiting for rollout health: polls the Rollout's `.status.phase` (Healthy/Progressing/Degraded) with plain
+# `kubectl get` (the toolbox has no kubectl-argo-rollouts plugin). The Rollout-read Role it needs is rendered
+# by charts/glidepath-env with the environment's Application.
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -66,7 +40,7 @@ spec:
         - a PEER of the app-namespace (<app-type>-<app-name>-cicd) under the platform's
         flat <type>-<app-name>-<env> namespace pattern, not a suffix built on top of it
         (deploy namespaces have nothing to do with "cicd" conceptually - see
-        docs/concepts.md).
+        docs/admin/concepts.md).
     - name: app-name
       type: string
     - name: app-type
@@ -159,8 +133,7 @@ spec:
 
           # Release-file split (D9/AF-5, ADR-0018): release.image lives in a machine-owned
           # <folder>/envs/<env>.release.yaml beside the human env file, which the lower-envs
-          # ApplicationSet layers last. deploy.releaseFile overrides the path; unset means that
-          # default (since 2026-10-06; before, unset wrote into the env file itself).
+          # ApplicationSet layers last. deploy.releaseFile may only name that same path.
           release_file_template=""
           if [[ -f cicd.yaml ]]; then
             release_file_template="$(yq -r '.deploy.releaseFile // ""' cicd.yaml)"
