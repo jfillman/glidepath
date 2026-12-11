@@ -354,7 +354,8 @@ only: the label is still the only way to start or end a preview.
   should show `nodejs-demo-app-pr-<number>` (generated Applications land in the same
   namespace as their ApplicationSet - not `argocd`, see "Credential for the
   ApplicationSet generator" above), and `kubectl get ns app-nodejs-demo-app-pr-<number>`
-  should exist with a running pod on that PR's own uniquely-tagged image.
+  should exist with a running pod on the image tagged with the PR head's
+  12-character SHA in the app's `-pr` repository.
 - `kubectl port-forward` into it and confirm the PR's actual code is running (not just
   any deploy).
 - Close the PR (or remove the label) and confirm the `Application` is gone within the
