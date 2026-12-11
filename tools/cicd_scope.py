@@ -1,9 +1,8 @@
 """What an agent may change in a cicd.yaml: the GP-SCOPE rules (docs/admin/contract.md).
 
-Standard library only, and no import from this repo: Autopilot's Clearance vendors this file byte
-for byte (autopilot/src/clearance/vendor/cicd_scope.py, checked by a drift test there), so the
-gate an agent meets before it opens a pull request and the check that pull request then meets in
-CI are the same code. Change it here, then copy it there.
+Standard library only, and no import from this repo. Clearance does not copy this file: it reads
+the same scope from glidepath-api's GET /v1/contract, whose scope block gen_contract.py builds
+with this module.
 
     problems = scope_problems(base, head, contract["scope"])
     needs = needs_person(base, head, contract["scope"])   # what only a person's merge may land

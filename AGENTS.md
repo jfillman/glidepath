@@ -40,7 +40,6 @@ Glidepath is Hangar's CI/CD engine: Tekton and Pipelines-as-Code, driven by one 
   `charts/glidepath-catalog/values.yaml` (the image bakes the schema in), then regenerate the contract.
 - `schemas/cicd.meta.yaml`, `releaseGuardrails` or `api/openapi.yaml` changed: run
   `python3 tools/gen_contract.py` and commit the regenerated contract. CI runs it with `--check`.
-- `tools/cicd_scope.py` changed: copy it byte for byte to `autopilot/src/clearance/vendor/cicd_scope.py`.
 - Run `python3 tools/test_glidepath_validate.py` for any change under `tools/` or `schemas/`.
 - Render every Helm template you touch with `helm template` before you commit.
 - Work in a git worktree; never commit on someone else's checkout.
