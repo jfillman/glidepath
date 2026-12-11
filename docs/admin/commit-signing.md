@@ -1,4 +1,4 @@
-# Commit signing (Phase 3 item 2, sub-item 1 of SLSA/Sigstore/Tekton Chains)
+# Commit signing
 
 The release stage's `provenance` gate proves who is behind the app commit a release
 promotes. It accepts that commit in one of two ways:
@@ -13,7 +13,7 @@ Both read the **release-signing policy**, which platform admins own, never the a
 Task's results say which path verified the commit.
 
 It was the first of this platform's governance gates to do real work instead of being a
-structurally-loud stub (see `docs/governance-stubs.md`).
+structurally-loud stub (see `governance-stubs.md`).
 
 ## At a glance: the guardrails
 

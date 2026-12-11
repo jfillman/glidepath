@@ -4,7 +4,7 @@
 # the deploy Pipeline's dev.cdevents.service.deployed event (previously unconsumed).
 # Opens a PR against the Application's GitOps repo promoting the already-built image to
 # whichever upper env this release step declared (env:, e.g. "staging" - see
-# docs/multi-cluster.md) - see catalog/tasks/open-release-pr.yaml and docs/release.md
+# docs/admin/multi-cluster.md) - see catalog/tasks/open-release-pr.yaml and docs/admin/release.md
 # for the full GitOps-PR-promotion design, ported from a real prior production pattern.
 #
 # Deliberately does NOT deploy anything itself, and does NOT run governance checks
@@ -13,16 +13,16 @@
 # own .tekton/pull_request-*.yaml files, reusing the same governance-gate-stub Task).
 # ArgoCD is the only thing that ever touches that env's cluster for this tier, and only
 # once a human has approved the PR per that repo's branch protection rule - see
-# docs/release.md.
+# docs/admin/release.md.
 #
 # This is also where the flow-root span - covering the entire build->test->deploy->
 # release run - is finally sent (stage-debrief.yaml's end-flow step, gated on
 # is-flow-terminal) when release is the flow's last stage. Note this measures the AUTOMATED portion of the flow only
 # (through PR-open); the PR's own review/merge/ArgoCD-sync afterward is unbounded human-
 # process time, not pipeline execution time, and deliberately isn't part of this trace -
-# see docs/tracing.md.
+# see docs/admin/tracing.md.
 #
-# Performance note (see docs/release.md): the source workspace is only actually needed
+# Performance note (see docs/admin/release.md): the source workspace is only actually needed
 # for the git-rooted case - open-release-pr.yaml/mark-release-pending.yaml never touch
 # this Pipeline's own source workspace (open-release-pr does its own separate clone of
 # the GITOPS repo, a different repo entirely). It's `optional: true` and left unbound by
@@ -47,7 +47,7 @@ spec:
     - name: is-flow-terminal
       type: string
       default: "false"
-      description: "true if this step is the LAST step in its flow's steps: list (computed at generation time - see deliver-onboarding-files.yaml/flow-triggers.yaml); this stage's finally block closes the flow-root span iff true. See docs/tracing.md. NOT assumed true by default here any more - an event-chained release may have steps after it (e.g. release -> test), so release closing the flow-root span unconditionally would close it early."
+      description: "true if this step is the LAST step in its flow's steps: list (computed at generation time - see deliver-onboarding-files.yaml/flow-triggers.yaml); this stage's finally block closes the flow-root span iff true. See docs/admin/tracing.md. NOT assumed true by default here any more - an event-chained release may have steps after it (e.g. release -> test), so release closing the flow-root span unconditionally would close it early."
     - name: git-url
       type: string
     - name: git-revision
@@ -105,7 +105,7 @@ spec:
         env:, already validated against deploy.environments by validateFlows).
         Already threaded through unconditionally by flow-triggers.yaml/
         deliver-onboarding-files.yaml for every stage - this Pipeline just didn't
-        declare (or use) it before. See docs/multi-cluster.md.
+        declare (or use) it before. See docs/admin/multi-cluster.md.
     - name: initiator
       type: string
       default: ""
@@ -114,7 +114,7 @@ spec:
       type: string
       default: ""
       description: >-
-        Name of a cluster-registry entry (docs/multi-cluster.md), set only when env is
+        Name of a cluster-registry entry (docs/admin/multi-cluster.md), set only when env is
         mapped to a different physical cluster. Empty for the common same-cluster case.
     # ADR-0021 phase 4: a rollback is a release of an earlier image (rollback-release template).
     - name: release-kind
@@ -238,10 +238,8 @@ spec:
         - { name: git-revision, value: $(params.git-revision) }
         - { name: env, value: $(params.env) }
         - { name: cluster, value: $(params.cluster) }
-        # Threaded through so open-release-pr can write airframe-application's
-        # releaseTracking block (see that Task's own 2026-08-17 header note) - the
-        # same values notify/end-flow below already use, no new plumbing upstream of
-        # this Pipeline needed.
+        # Threaded through so open-release-pr can write the release record
+        # (release-tracking-<chain-id>); notify and end-flow below use the same values.
         - { name: chain-id, value: $(tasks.preflight.results.chain-id) }
         - { name: flow-start-time, value: $(tasks.preflight.results.start-time) }
         - { name: config-json, value: $(tasks.preflight.results.config-json) }
@@ -254,7 +252,7 @@ spec:
 
     # Hands off to the DORA exporter (glidepath/dora-exporter) - only runs if
     # open-release-pr actually succeeded (standard Tekton DAG failure propagation, no
-    # `when` guard needed). See docs/dora-metrics.md for the full mechanism: this stamps
+    # `when` guard needed). See docs/admin/dora-metrics.md for the full mechanism: this stamps
     # tracking annotations on the Application's own ArgoCD Application object that the exporter reads
     # back once ArgoCD confirms the sync succeeded or failed.
     - name: mark-release-pending

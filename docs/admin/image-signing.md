@@ -1,12 +1,12 @@
-# Image + provenance signing (Phase 3 item 2, sub-item 2 of SLSA/Sigstore/Tekton Chains)
+# Image + provenance signing
 
 Tekton Chains signs every `build` PipelineRun's image and SLSA provenance with a
 short-lived, identity-bound cert - the same keyless model as `gitsign` (sub-item 1,
-`docs/commit-signing.md`), but for a **cluster workload identity** instead of a human.
+`commit-signing.md`), but for a **cluster workload identity** instead of a human.
 No SPIFFE/SPIRE involved (see "Why not SPIFFE/SPIRE" below) - this platform's own
 Kubernetes ServiceAccount tokens are the identity source. Policy validation of the
 resulting provenance (Conforma/`ec`, sub-item 3) is documented separately in
-`docs/provenance-policy.md`.
+`provenance-policy.md`.
 
 ## Why self-hosted Fulcio, not the public instance
 
@@ -55,7 +55,7 @@ see `docs/admin/adr/0006-cluster-agnostic-bootstrap.md`'s "Update".
 
 **Also deployed as of 2026-09-05**: Rekor + Trillian + MySQL (`rekor-system`/
 `trillian-system`), after four earlier attempts destabilized the cluster under its earlier
-local runtime - see `docs/provenance-policy.md`'s full incident writeup for what
+local runtime - see `provenance-policy.md`'s full incident writeup for what
 those root causes turned out to actually be (largely artifacts of that runtime's emulation, not
 real capacity limits) and the real bugs found bringing it up for real on the
 arm64-native dev cluster. Tekton Chains now uploads to it
@@ -66,7 +66,7 @@ arm64-native dev cluster. Tekton Chains now uploads to it
 even Fulcio's own CI test signs with `cosign sign ... --upload=false`), and none of the
 gaps they'd close are currently blocking anything real on this platform - the cert-expiry
 problem CTLog/TSA would also have addressed is now solved by Rekor's own tlog timestamp
-instead (see `docs/provenance-policy.md`'s "Fulcio certs are short-lived" section).
+instead (see `provenance-policy.md`'s "Fulcio certs are short-lived" section).
 
 **Practical consequence of no CT log**: certs have no embedded SCT.
 `--insecure-ignore-sct` is still needed on `cosign` calls (see Verification below) - a
@@ -130,7 +130,7 @@ token's `iss`, so the switch is staged:
 Root CA: a one-time, manually-bootstrapped `fileca` (self-signed ed25519 root, matching
 Fulcio's own CI test recipe), stored as the `fulcio-secret` Secret in `fulcio-system`,
 never automated via a Job - same precedent as this platform's other one-time bootstrap
-secrets (e.g. the GitHub App credential copy in `docs/release.md`):
+secrets (e.g. the GitHub App credential copy in `release.md`):
 
 ```bash
 openssl req -x509 -newkey ed25519 -sha256 \
@@ -217,7 +217,7 @@ Three more things confirmed live, not assumed from docs:
 
 **2026-09-05: `transparency.enabled` is now `"true"`, `transparency.url` points at this
 cluster's own self-hosted `rekor-server` (not the public default)**, now that Rekor is
-deployed - see `docs/provenance-policy.md`. The config block above is left as written
+deployed - see `provenance-policy.md`. The config block above is left as written
 for historical accuracy; the live `chains-config` ConfigMap now differs only in that one
 value pair.
 

@@ -7,9 +7,11 @@
 # run's own namespace. The Pipelines are resolved from the catalog by the cluster resolver and the admission policy
 # (cicd-run-shape) refuses an inline pipelineSpec, so a .tekton file cannot drop or reorder this task.
 #
-# It asks glidepath-api (GET /v1/apps/{app}/ref-protection) whether the git host protects that ref so the commit could
-# only have arrived through review, and refuses the run unless the verdict is "protected". The API answers from the
-# host's rulesets and branch protection, per call, never cached; a failure to answer is a refusal (fail closed).
+# It asks glidepath-api (GET /v1/apps/{app}/ref-protection) whether the commit could only have arrived through review,
+# and refuses the run unless the verdict is "protected". The API answers from per-commit evidence: every commit since the
+# last verified release belongs to a pull request merged into the protected branch with an approval from someone other
+# than its author on its final head. The host's rulesets are reported for information only. Answers are per call, never
+# cached; a failure to answer is a refusal (fail closed).
 #
 # Settings: refProtection.mode (catalog values). required (default) asks. off asks nothing and records "ref protection:
 # Off here" in the result `ref-protection-summary`, which the release Pipeline writes into the release record: a host

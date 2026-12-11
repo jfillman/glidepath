@@ -2,7 +2,7 @@
 #
 # Opens a PR against the app's GitOps repo, promoting an already-built image to the
 # declared upper env (validated against deploy.environments - see
-# docs/multi-cluster.md). A surgical `yq` patch of the manifest's image field, not a full
+# docs/admin/multi-cluster.md). A surgical `yq` patch of the manifest's image field, not a full
 # re-render, then a plain GitHub REST PR creation call. ArgoCD does the actual deploy once
 # the PR merges - this Task never touches the cluster directly. Uses a fresh,
 # single-repo-scoped GitHub App installation token minted per-run (catalog/lib/
@@ -654,21 +654,9 @@ spec:
 
         token="$(github_app_installation_token "${owner}" "${gitops_repo}")"
 
-        # Deliberately NOT timestamped (unlike this Task's original version) - a
-        # deterministic branch name per (app, revision) is what makes the idempotency
-        # check below actually work. A retried run (Tekton task retry, or a re-triggered
-        # PipelineRun after a transient GitHub error) must compute the same branch name
-        # as the run it's retrying, or it can never find that run's still-open PR and
-        # just opens a duplicate release PR every time instead.
-        #
-        # ${ENV} is part of the branch name (not just ${GIT_REVISION}) because a single
-        # revision can release to MULTIPLE upper envs (e.g. cicd.yaml's release steps for
-        # both staging and prod off the same push) - without it, both envs computed the
-        # same branch name, so whichever release step ran second found the first env's PR
-        # already open on that branch and reused its URL instead of opening (or pushing
-        # to) its own, silently never promoting its own env. Real bug, live-confirmed on
-        # checkout-api (both staging and prod releases landed on one PR touching only
-        # whichever env ran first), fixed 2026-09-04.
+        # The branch name is deterministic per (env, revision): a retried run must find the PR the earlier run opened
+        # instead of opening a duplicate. ${ENV} is in it because one revision can release to several environments,
+        # each with its own PR.
         # A rollback gets its own branch: the image it restores was released once already, under
         # release-<env>-<sha8>, and that branch name must not find an old PR or be force-pushed over.
         # It still starts with release-: every gate's PaC trigger matches head.ref "release-*", and a

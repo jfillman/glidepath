@@ -1,12 +1,12 @@
-# Provenance policy validation (Phase 3 item 2, sub-item 3 of SLSA/Sigstore/Tekton Chains)
+# Provenance policy validation
 
 The last sub-item of SLSA/Sigstore/Tekton Chains: the release-guardrail gate covering
 this doc's territory - named `policy-check` when the events below happened, renamed
 `provenance` on 2026-08-23 (see docs/admin/release-guardrails.md) - gets a second,
 genuinely independent real gate alongside `verify` (gitsign commit signatures,
-`docs/commit-signing.md`). `verify-provenance` checks the *promoted image's* own
+`commit-signing.md`). `verify-provenance` checks the *promoted image's* own
 signature and SLSA provenance attestation (both produced by Tekton Chains,
-`docs/image-signing.md`) against Conforma's policy engine. See
+`image-signing.md`) against Conforma's policy engine. See
 `charts/glidepath-catalog/templates/tasks/verify-image-provenance.yaml` and
 `charts/glidepath-catalog/templates/pipelines/provenance-check.yaml`. The rest of
 this doc's "confirmed live" sections were written before the rename and quote the
@@ -270,7 +270,7 @@ Task). **Transition caveat:** an image built by the *old* pipeline shape, promot
 the catalog changed, fails this check - its provenance lists the old Task names and lacks
 the new ones. Rebuild (push to main) before releasing such an image.
 (`resolve-build-agent-image`/`extract-governance-flags` used to be two more entries here
-- both folded into `validate-cicd-config` as a performance pass, see docs/chaining.md's
+- both folded into `validate-cicd-config` as a performance pass, see chaining.md's
 Task-count note, so the live-derived list below is simply shorter now, no policy change
 needed) - the three `when:`-gated
 governance-stub tasks (`sast-scan`/`image-scan`/`generate-sbom`, all resolving to the same
@@ -384,7 +384,7 @@ TaskRun's step imageIDs, and a single unqualified one fails the *entire* Pipelin
 signing, not just that one material. Since the toolbox image is used by nearly every step
 in every pipeline, this broke signing for every real build.
 
-Fixed in two parts (see `docs/image-signing.md` for the full writeup and the updated
+Fixed in two parts (see `image-signing.md` for the full writeup and the updated
 `chains-config-patch.yaml`):
 
 1. The toolbox image is now actually `docker push`ed to
@@ -422,7 +422,7 @@ policy misconfiguration or a regression from the fix:
 - **`build_task_image_results_found`**: this rule looks for a Task whose own results are
   literally named `IMAGE_URL`/`IMAGE_DIGEST` (Tekton Chains' type-hinting convention at the
   **TaskRun** level). This platform only ever added that type hint at the **Pipeline**
-  level (`build.yaml`'s own `results:` block, see `docs/image-signing.md`) - deliberately,
+  level (`build.yaml`'s own `results:` block, see `image-signing.md`) - deliberately,
   since Chains only needed it there to sign at all. This rule wants the narrower,
   task-level convention too; not currently provided.
 - **The three source-correlation/materials findings**: Tekton Chains' own materials only
@@ -441,7 +441,7 @@ the platform's real, correct list.
 
 The real GitHub Check on the actual PR reflects the overall result honestly:
 `Pipelines as Code CI / policy-check: completed/failure` - genuinely blocking merge per
-the branch protection configured in `docs/release.md`, not just failing in isolation.
+the branch protection configured in `release.md`, not just failing in isolation.
 Choosing `@slsa3` (not `minimal`) deliberately surfaces this rather than hiding it; the
 documented, supported escape hatch if this proves too strict for real day-to-day use is
 `sources[].config.exclude` on specific rule codes, not a wrong architecture.

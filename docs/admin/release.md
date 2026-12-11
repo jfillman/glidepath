@@ -1,7 +1,7 @@
-# Release stage: GitOps PR promotion to staging
+# Release stage: GitOps PR promotion
 
 The release stage promotes the exact image that already passed test/deploy-to-dev
-(never rebuilt) to a `staging` environment, via a pull request against a dedicated
+(never rebuilt) to a Flight environment, via a pull request against a dedicated
 GitOps repo - gated by governance checks reported as independent GitHub Checks and a
 required-reviewer branch-protection rule. See [ADR-0004](adr/0004-gitops-only-release.md)
 for why release is built this way rather than a direct-deploy path.
@@ -15,7 +15,7 @@ deploy (dev) succeeds
   -> release opens a PR against gitops-<app-name>, bumping the image tag in
      <cluster>/<env>/values.yaml (charts/glidepath-catalog/templates/tasks/
      open-release-pr.yaml) - this is where the automated part of the flow ends; the
-     flow-root trace closes here (see docs/tracing.md)
+     flow-root trace closes here (see tracing.md)
   -> the release-guardrail GitHub Checks run on that PR, one per gate in
      .Values.releaseGuardrails (sast/image-scan/provenance/sbom/values/qa real, itsm real
      once a change tool is configured, policy-validation real since 2026-10-26 - see
@@ -43,49 +43,19 @@ deploy (dev) succeeds
      into <type>-<app-name>-staging - the release Pipeline never touches the cluster directly
 ```
 
-## Performance: no clone, no schema re-validation, for the common (event-chained) case
+## No clone and no re-validation for an event-chained release
 
-Neither `deploy.yaml` (`deploy-manifests.yaml` does its own separate clone of the *app*
-repo itself, via the GitHub App token broker, to commit `glidepath/envs/<env>.yaml`) nor
-`release.yaml` (`open-release-pr.yaml` does its own separate clone of the *gitops* repo,
-a different repo entirely) ever reads from the app repo's source tree through this
-Pipeline's own `source` workspace. Both used to
-unconditionally clone it and run full JSON-schema validation on `cicd.yaml` anyway,
-purely so `notify-slack`'s finally step could read two fields off it - a full clone plus
-a dynamically-provisioned PVC, on every single stage transition, for a workspace that
-was otherwise dead weight.
+`cicd.yaml`'s already-validated content travels stage to stage through the CDEvents chain
+(`customData.platform.config_json`, see [chaining.md](chaining.md)). `deploy.yaml` and `release.yaml` declare their
+`source` workspace `optional: true`, and `flow-triggers.yaml` binds none for an event-chained stage, so no PVC is
+provisioned and nothing is cloned. Their `preflight` Task (`stage-preflight.yaml`) passes the inherited config-json
+through; for a git-rooted deploy or release, where a workspace is bound, it clones and validates `cicd.yaml` with
+the schema and defaults like any other stage. `deploy-manifests.yaml` and `open-release-pr.yaml` clone the repos they
+commit to themselves, through the GitHub App token broker.
 
-> **2026-10-09:** the mechanism below is now the `clone`/`validate` steps of every
-> stage's single `preflight` Task (`stage-preflight.yaml`); `resolve-notify-config` and
-> the standalone `validate-config`/`clone-repo` tasks are gone. A git-rooted
-> deploy/release now gets full schema validation and defaults, not a best-effort read.
-
-Fixed: `cicd.yaml`'s already-validated content is now forwarded stage-to-stage through
-the CDEvents chain instead (`customData.platform.config_json` - see docs/chaining.md),
-ultimately sourced from `test`'s own `validate-config` (which always runs regardless,
-needed for `resolve-agent-image`/`integration-test`). `deploy.yaml`/`release.yaml`'s
-`source` workspace is `optional: true`, and `flow-triggers.yaml` skips binding it
-entirely for the common event-chained case, which is what actually avoids the PVC
-provisioning cost, not just a clone. `catalog/tasks/resolve-notify-config.yaml` is the
-arbiter: pass through the inherited value, or (only for a git-rooted deploy/release,
-where a real workspace is bound) clone and read `cicd.yaml` directly off it - there's no
-separate `clone-repo` task any more. That last point isn't a style choice: Tekton
-rejects a Pipeline at *admission* time if any task references an optional Pipeline
-workspace through its own *required* Task-level workspace, regardless of `when`-gating -
-confirmed live the hard way (the shared, hub-resolved `git-clone` catalog Task declares
-its workspace required, so it can never coexist with an optional Pipeline workspace, no
-matter how it's gated). See `resolve-notify-config.yaml`'s own header for the full story.
-
-**Tradeoff, deliberate**: that git-rooted fallback read is *not* schema-validated the way
-`validate-config` does it - `deploy.yaml`/`release.yaml` dropped `validate-config`
-entirely, since nothing else in either pipeline ever consumed its output. This relies on
-`cicd.yaml` having already been schema-validated earlier in the app's lifecycle
-(`onboarding-resync` validates it when generating the `.tekton/` files in the first
-place, and `build` validates it again for any flow that includes a `build` step) - a
-malformed `cicd.yaml` reaching a git-rooted `deploy`/`release` with no earlier validation
-in its own history is a real, if narrow, gap. Revisit if that ever proves to matter in
-practice (every real git-rooted deploy/release use case today is tag-triggered - see
-`resolve-image-ref.yaml`'s own header).
+Tekton rejects a Pipeline at admission if a task references an optional Pipeline workspace through a required
+Task-level workspace, whatever its `when`, so the clone lives inside `preflight` (whose workspace is optional) and
+not in a separate clone Task.
 
 ## How the GitHub App's private key stays out of Application namespaces
 
@@ -374,7 +344,7 @@ failing required check, and how it's made visible.
   enable "Allow specified actors to bypass required pull requests" (or the equivalent
   "Do not require approvals/status checks for administrators" toggle, depending on which
   GitHub plan/UI is in use) scoped to that team. Matches this platform's existing
-  precedent for branch protection itself (`docs/release.md`'s own "Evolving the approval
+  precedent for branch protection itself (`release.md`'s own "Evolving the approval
   requirement" section above) - a manual, out-of-band GitHub setting, not platform IaC.
 - **Audit**: GitHub's own merge/audit-log record is real and already visible on the PR,
   but a security-relevant bypass shouldn't depend on someone thinking to go check it -

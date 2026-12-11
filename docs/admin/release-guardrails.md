@@ -1,6 +1,6 @@
 # Release guardrails: adding and removing a gate
 
-The release stage's governance checks (docs/release.md) are the platform's release
+The release stage's governance checks (release.md) are the platform's release
 **guardrails** - independent, required GitHub Checks on every gitops-repo release PR.
 This doc covers the mechanism that makes a gate a one-file (or two-file) addition rather
 than a change scattered across half a dozen places, and the checklist for actually doing
@@ -502,7 +502,7 @@ runs.
 
 `provenance` and `policy-validation` are deliberately separate gates, not one - the
 former is about the *commit*'s signer identity and the *image*'s provenance attestation
-(docs/commit-signing.md, docs/provenance-policy.md), the latter is about the *rendered
+(commit-signing.md, provenance-policy.md), the latter is about the *rendered
 manifest*'s compliance with cluster admission policy. Different failure modes, different
 fixes, kept as independent required checks rather than folded together.
 
@@ -575,7 +575,7 @@ gate), remove those too once nothing else references them. Worked example: the
 > This section still describes classic branch protection. The ruleset is documented, and audited against a real export, in
 > [github-ruleset.md](github-ruleset.md); generate and apply it with `hack/apply-guardrail-ruleset.sh`. Read that first.
 
-Not IaC-managed by this platform (docs/release.md's own "Onboarding" section covers the
+Not IaC-managed by this platform (release.md's own "Onboarding" section covers the
 one-time per-repo setup) - `releaseGuardrails` and branch protection's required-status-
 checks list are two independent settings that must be kept in sync **by hand**. Adding a
 gate here without also adding it to branch protection means the check runs and reports,
@@ -611,7 +611,7 @@ issues leaf certs with a **10-minute validity window** (confirmed live: `openssl
 -noout -dates` on the real cert used in the failed check, `notBefore`/`notAfter` exactly
 10 minutes apart), and deliberately runs with Rekor/tlog verification disabled
 (`transparency.enabled=false`, `--insecure-ignore-tlog=true` - see
-docs/provenance-policy.md). Without a tlog entry to anchor "this cert was valid *at
+provenance-policy.md). Without a tlog entry to anchor "this cert was valid *at
 signing time*", cosign has no choice but to check the cert against wall-clock *now* -
 and by release-PR-check time it's routinely already expired. Confirmed with `openssl
 verify`, not just cosign's own terse error: `error 10 at 0 depth lookup: certificate has
@@ -647,5 +647,5 @@ the guardrails," and one of them was already tried and deliberately shelved:
 Until one of these is decided and built, treat `sast`/`provenance` failures on a real
 release PR as expected/known, not a signal something regressed - `/retest` will not help
 (the cert only gets *more* expired). Bypass sits behind existing break-glass tooling
-(`detect-bypass-merge.yaml`, docs/release.md's "Break-glass" section) if a real release
+(`detect-bypass-merge.yaml`, release.md's "Break-glass" section) if a real release
 needs to merge in the meantime.
