@@ -1,64 +1,22 @@
-// platform/dora-exporter/cmd/dora-exporter/main.go
+// dora-exporter counts the four DORA metrics from confirmed Argo CD sync outcomes (docs/admin/dora-metrics.md).
 //
-// Two input paths feeding the same four DORA metrics, not one:
+// Two input paths feed the same recordOutcome():
 //
-//  1. Same-cluster envs (no cluster: in deploy.upperEnvironments): watches ArgoCD
-//     Application objects directly (applications.argoproj.io, in the argocd
-//     namespace, filtered to hangar.io/dora-track=true) for confirmed terminal sync
-//     outcomes - unchanged since this service's original design. See
-//     docs/dora-metrics.md for the full mechanism and why this watches ArgoCD
-//     directly instead of subscribing to the CDEvents broker like the original
-//     architecture plan assumed.
-//  2. Cluster-mapped envs (Phase 3 item 4, docs/multi-cluster.md): a small HTTP
-//     endpoint (/argocd-outcome) that platform/broker/cmd/glidepath-relay calls
-//     directly once an upper cluster's ArgoCD confirms a real outcome - this service
-//     has no live API access to a remote cluster's Application object, so there's
-//     nothing to watch there. NOT a replacement for path 1 - same-cluster
-//     Applications still live in THIS cluster's argocd namespace and the informer is
-//     still the right tool for them.
+//  1. Same-cluster environments: an informer on Argo CD Application objects in this cluster's argocd namespace,
+//     filtered to hangar.io/dora-track=true, recording each terminal sync outcome. The last failure time (for time to
+//     restore) is kept as an annotation on that Application.
+//  2. Environments on other clusters: POST /argocd-outcome, called by release-outcome-notify's update-dora-metrics
+//     Task on this cluster once the remote Argo CD confirms an outcome. There is no local Application to annotate, so
+//     the last failure time is kept in a ConfigMap this service owns (clusterMappedStateCM, in platform-system).
 //
-// Both paths funnel into the same recordOutcome() - the actual metric-recording logic
-// doesn't care which path it came from. What's genuinely different is WHERE each path
-// persists "last failure time" for MTTR correlation: path 1 patches an annotation back
-// onto the live Application object it's already watching; path 2 has no such object on
-// this cluster to patch (same "no direct API access to a remote cluster" principle as
-// everywhere else in this feature - see mark-release-pending.yaml), so it persists the
-// same information into a ConfigMap this service owns instead
-// (clusterMappedStateCM, in this cluster's own platform-system namespace - see
-// getClusterMappedLastFailure/patchClusterMappedLastFailure). Originally a known,
-// deliberate gap (MTTR simply didn't work for cluster-mapped apps) - closed once
-// /argocd-outcome moved from the relay's own direct HTTP call to a Tekton Task
-// (release-outcome-notify.yaml's update-dora-metrics) that already runs on THIS
-// cluster, same as everything else this service reads.
+// The Prometheus collectors live in process memory and Prometheus only scrapes what the process holds, so every
+// observation is also mirrored into the dora-metrics-state ConfigMap (persistMetricsState) and replayed into the
+// collectors at start-up (primeMetricsFromState), before the informer or the HTTP server handles an event. A restart
+// resumes from the recorded totals instead of zero.
 //
-// Durable counters, not just in-memory ones (added after a live incident): the four
-// Prometheus metrics below (deploymentsTotal/leadTimeSeconds/releasesTotal/
-// timeToRestoreSecondsExperimental) are ordinary client_golang collectors - they only
-// ever lived in this process's memory, with nothing behind them but the informer replay
-// (path 1, and only for Applications still mid-flight when this process died) or
-// nothing at all (path 2). A routine pod replacement - a redeploy, a node drain, an
-// image update - zeroed every app's history with no warning: confirmed live 2026-08-22,
-// checkout-api had two real ArgoCD-confirmed releases earlier the same day, both
-// silently gone from the dashboard the moment this service's Deployment rolled a new
-// ReplicaSet, because Prometheus scrapes (pull, not push - see docs/dora-metrics.md)
-// only ever see whatever this process currently holds. Fixed the same way MTTR's own
-// cluster-mapped gap was fixed above: a second ConfigMap this service owns
-// (dora-metrics-state, primeMetricsFromState/persistMetricsState below) durably
-// mirrors every counter/histogram observation for BOTH paths, and gets replayed back
-// into the live Prometheus collectors once at startup, before either the informer or
-// the HTTP server can process a single live event - so a restart resumes from the last
-// recorded totals instead of zero.
-//
-// Correlation with a specific release attempt happens via the hangar.io/dora-*
-// annotations the release Pipeline stamps directly onto the Application object
-// (catalog/tasks/mark-release-pending.yaml for path 1, open-release-pr.yaml's
-// GitOps-committed manifest for path 2) - not a separate datastore, not image/revision
-// matching (status.summary.images is empty on this ArgoCD install - checked live
-// before this was designed, see docs/dora-metrics.md).
-//
-// Same dynamic-client + GVR pattern platform/broker/cmd/token-review-interceptor/main.go
-// already uses for the pipelinesascode.tekton.dev Repository CRD - proven in this exact
-// codebase, not a new one.
+// A release is correlated with its Application through the hangar.io/dora-* annotations the release stamps on it
+// (mark-release-pending.yaml for path 1, the manifest open-release-pr.yaml commits for path 2), not by matching images:
+// status.summary.images is empty on this Argo CD install.
 package main
 
 import (
@@ -476,7 +434,7 @@ func (s *server) persistMetricsState(ctx context.Context, appNamespace, appName,
 }
 
 // reconcile implements the annotation-based hand-off described in
-// catalog/tasks/mark-release-pending.yaml and docs/dora-metrics.md. It is safe to call
+// catalog/tasks/mark-release-pending.yaml and docs/admin/dora-metrics.md. It is safe to call
 // repeatedly for the same object state: once dora-pending is cleared (by this function's
 // own patch), the next informer event for that same change carries no dora-pending
 // annotation, so the early return below makes it a no-op - no separate dedup tracking
