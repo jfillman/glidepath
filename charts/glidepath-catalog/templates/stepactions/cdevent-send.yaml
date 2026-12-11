@@ -36,7 +36,7 @@ spec:
         artifact.published, "pipelineRun" for pipelinerun.started/finished, "testCaseRun"
         for testcaserun.finished. No default - every caller must be explicit, since
         getting this wrong silently mislabels the event's subject.type. See
-        docs/chaining.md.
+        docs/admin/chaining.md.
     - name: subject-content-json
       type: string
       default: "{}"
@@ -58,7 +58,7 @@ spec:
         status.conditions[].reason value is mapped to CDEvents' outcome enum
         (cdevents_map_outcome in cdevents.sh) and merged into subject-content-json as
         "outcome" before sending - callers that leave this empty are unaffected, no merge
-        happens. See docs/chaining.md.
+        happens. See docs/admin/chaining.md.
     - name: config-json
       type: string
       default: "{}"
@@ -97,7 +97,7 @@ spec:
         stage-debrief.yaml (Tekton has no per-step `when`). test's testcaserun.finished
         deliberately passes "false" - it fires pass or fail, with the outcome in its
         content, because flow-triggers.yaml's from-test transition is the one that
-        checks outcome itself (docs/chaining.md).
+        checks outcome itself (docs/admin/chaining.md).
     - name: status
       type: string
       default: ""

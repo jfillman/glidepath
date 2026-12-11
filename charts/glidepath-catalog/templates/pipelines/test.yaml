@@ -4,7 +4,7 @@
 # event (see glidepath/broker/), but can also be git-rooted directly (e.g. a
 # test-only flow on a scratch branch). preflight's generate-or-pass-through id minting
 # (stage-preflight.yaml) makes both cases uniform - every downstream task reads
-# preflight's results, never the incoming params directly. See docs/tracing.md.
+# preflight's results, never the incoming params directly. See docs/admin/tracing.md.
 apiVersion: tekton.dev/v1
 kind: Pipeline
 metadata:
@@ -21,7 +21,7 @@ spec:
     - name: is-flow-terminal
       type: string
       default: "false"
-      description: "true if this stage is the LAST step in its flow (computed at generation time - see flow-triggers.yaml); its finally block then closes the flow-root span. See docs/tracing.md."
+      description: "true if this stage is the LAST step in its flow (computed at generation time - see flow-triggers.yaml); its finally block then closes the flow-root span. See docs/admin/tracing.md."
     - name: git-url
       type: string
     - name: git-revision

@@ -3,13 +3,13 @@
 # Shared, platform-level CronJob (not per-Application) - detects a stage that completed
 # successfully but whose expected next-stage PipelineRun never appeared, meaning a
 # CDEvent was lost between a stage's `finally` block and the broker's Trigger firing
-# (see docs/stalled-pipeline-detector.md).
+# (see docs/admin/stalled-pipeline-detector.md).
 #
 # Not about CDEvents dedup (PipelineRun names are deterministic, see cdevents.sh, so
 # redelivery is a harmless no-op) - only about a stage finishing and nothing happening next.
 #
 # Detection uses hangar.io/flow + hangar.io/step-index labels plus the
-# is-flow-terminal Pipeline param (docs/tracing.md): a completed, non-terminal stage is a
+# is-flow-terminal Pipeline param (docs/admin/tracing.md): a completed, non-terminal stage is a
 # stall candidate unless a PipelineRun exists labeled with this flow + step-index+1.
 #
 # Real bug fixed: this used to reconstruct the expected successor's name via a

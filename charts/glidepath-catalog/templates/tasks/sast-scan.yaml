@@ -234,7 +234,7 @@ spec:
           else
             FINDINGS="$(cat /tekton/results/findings-summary 2>/dev/null || echo "")"
 
-            # Same docs/design-language.md conventions as notify-slack.yaml: one blue
+            # Same docs/admin/design-language.md conventions as notify-slack.yaml: one blue
             # accent, muted red only on failure, a single ⚠ on the header only when the
             # outcome isn't success.
             if [[ "${OUTCOME_VALUE}" == "passed" ]]; then

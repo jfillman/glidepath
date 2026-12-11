@@ -2,7 +2,7 @@
 #
 # First stage of every flow, always the flow root - the only stage triggered directly
 # by a git event (via PaC); every later stage is triggered by a CDEvent this stage's
-# `finally` block emits. See docs/tracing.md and docs/chaining.md. Referenced via
+# `finally` block emits. See docs/admin/tracing.md and docs/admin/chaining.md. Referenced via
 # Tekton's cluster resolver from each app's onboarding-generated .tekton/*.yaml.
 apiVersion: tekton.dev/v1
 kind: Pipeline
@@ -20,7 +20,7 @@ spec:
     - name: is-flow-terminal
       type: string
       default: "false"
-      description: "true if this step is the LAST step in its flow's steps: list (computed at generation time - see deliver-onboarding-files.yaml/flow-triggers.yaml); this stage's finally block closes the flow-root span iff true. See docs/tracing.md."
+      description: "true if this step is the LAST step in its flow's steps: list (computed at generation time - see deliver-onboarding-files.yaml/flow-triggers.yaml); this stage's finally block closes the flow-root span iff true. See docs/admin/tracing.md."
     - name: git-url
       type: string
     - name: git-revision
@@ -49,7 +49,7 @@ spec:
   # $(tasks.*.results.*) - a plain $(params.*) is rejected by Tekton's admission webhook,
   # which is why push-image.yaml carries a dedicated `image-repo` result just for this. They come from push-image, the task
   # that validated and pushed the image, never from build-image (whose results are untrusted: it runs the repository's code).
-  # See docs/image-signing.md and docs/provenance-policy.md.
+  # See docs/admin/image-signing.md and docs/admin/provenance-policy.md.
   results:
     - name: IMAGE_URL
       value: $(tasks.push-image.results.IMAGE_URL)

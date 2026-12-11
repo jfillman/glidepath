@@ -210,7 +210,7 @@ spec:
 
     # Only reached on success - `set -euo pipefail` above halts the TaskRun before this
     # runs if build.script fails, so a failed build-source gets no span (same documented
-    # gap as clone-repo not being instrumented, see docs/tracing.md). Tekton's own
+    # gap as clone-repo not being instrumented, see docs/admin/tracing.md). Tekton's own
     # TaskRun timestamps still show that a failure happened, just not as a Tempo span.
     - name: emit-span
       image: {{ .Values.toolboxImage }}

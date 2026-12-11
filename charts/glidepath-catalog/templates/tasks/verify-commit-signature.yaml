@@ -1,7 +1,7 @@
 # catalog/tasks/verify-commit-signature.yaml
 #
 # The real (not stub) `provenance` gate (renamed from `policy-check` 2026-08-23, see
-# docs/admin/release-guardrails.md), Phase 3 item 2 - see docs/commit-signing.md for
+# docs/admin/release-guardrails.md), Phase 3 item 2 - see docs/admin/commit-signing.md for
 # the full design. Deliberately a dedicated Task, not a new branch inside the shared
 # governance-gate-stub.yaml/governance-check.yaml - sast/image-scan/sbom stay honestly
 # fake, and "which gates are real" stays answerable just by looking at which catalog Task

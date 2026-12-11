@@ -70,7 +70,7 @@
         {
             "id": 6, "type": "text", "title": "",
             "gridPos": { "x": 0, "y": 30, "w": 24, "h": 3 },
-            "options": { "mode": "markdown", "content": "Methodology, bucket boundaries, and every caveat: `docs/dora-metrics.md`. Source: `platform/dora-exporter` watching `applications.argoproj.io` in the `argocd` namespace - see the Phase 2 Item 4 design in the platform's own build plan for why this reads ArgoCD status directly rather than the CDEvents stream." }
+            "options": { "mode": "markdown", "content": "Methodology, bucket boundaries, and every caveat: `docs/admin/dora-metrics.md`. Source: `platform/dora-exporter` watching `applications.argoproj.io` in the `argocd` namespace - see the Phase 2 Item 4 design in the platform's own build plan for why this reads ArgoCD status directly rather than the CDEvents stream." }
         }
     ]
 }

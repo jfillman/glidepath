@@ -5,13 +5,13 @@
 # opens a promotion PR - the hand-off mechanism the DORA exporter (glidepath/dora-exporter)
 # reads back to know a release is in flight, and to compute Deployment Frequency / Lead
 # Time / Change Failure Rate / MTTR once ArgoCD actually confirms the sync succeeded or
-# failed. See docs/dora-metrics.md for the full mechanism and why this is
+# failed. See docs/admin/dora-metrics.md for the full mechanism and why this is
 # annotation-based rather than a CDEvent the exporter subscribes to (status.summary.images,
 # the field that would have made image-based correlation possible, is empty on this
 # ArgoCD install - checked live, not assumed).
 #
 # Same-cluster envs only (no cluster: set on the deploy.environments entry, see
-# docs/multi-cluster.md) - this Task's direct kubectl patch assumes the Application
+# docs/admin/multi-cluster.md) - this Task's direct kubectl patch assumes the Application
 # object lives on THIS cluster, which is only true for the same-cluster case; a
 # cluster-mapped env's tracking annotations are set a different way instead (via the
 # GitOps-committed Application manifest itself, see open-release-pr.yaml once Phase D

@@ -9,7 +9,7 @@
 #     version from the git tag, short-sha the first 7 chars of git-revision. Must stay
 #     in sync with build-image.yaml's SHORT_SHA length, or this silently reconstructs a
 #     ref that was never pushed. Correct because PaC's tag-event revision is the same
-#     commit build-image.yaml originally built from. See docs/release.md.
+#     commit build-image.yaml originally built from. See docs/admin/release.md.
 #
 # Git-rooted-without-a-tag now fails loudly (2026-09-29) instead of guessing "0.0.0" -
 # it used to fall back to a fixed "0.0.0-<sha>" placeholder, but build-image.yaml never

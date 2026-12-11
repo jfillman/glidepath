@@ -4,7 +4,7 @@
 # "cdevents-broker-auth". RBAC is narrow: create TokenReviews (cluster-scoped by
 # necessity), and read-only list/get on PaC Repository CRs (to check a caller owns the
 # gitops repo it's requesting a GitHub token for, since this service also mints scoped
-# GitHub App installation tokens for release - see docs/release.md). No access to
+# GitHub App installation tokens for release - see docs/admin/release.md). No access to
 # PipelineRuns/Secrets/Repository writes in any Application namespace.
 #
 # github-app-creds holds the same two fields as PaC's own pipelines-as-code-secret,

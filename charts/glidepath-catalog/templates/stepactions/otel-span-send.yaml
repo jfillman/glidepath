@@ -8,7 +8,7 @@
 # live: every span sent through the old background-daemon path showed an exact 1.00s
 # duration and a `timeout` event, because the daemon self-closed on its own default
 # --timeout (1s) after the real "end" call - running in a different Task's Pod -
-# never reached it. See docs/tracing.md and otel.sh's file header.
+# never reached it. See docs/admin/tracing.md and otel.sh's file header.
 #
 # Used for BOTH stage-span sends (end-stage-span, span-id non-empty) and the single
 # flow-root-span send (end-flow-root-span, span-id left empty) - see otel_span_send
@@ -55,7 +55,7 @@ spec:
   # StepActions reject $(params.x) substitution directly inside `script:` (Tekton's
   # admission webhook: "param substitution in scripts is not allowed") - unlike Tasks,
   # where it's fine. Params have to come in as positional args instead and be read via
-  # $1/$2/... - see docs/tracing.md for this getting caught the hard way, against a
+  # $1/$2/... - see docs/admin/tracing.md for this getting caught the hard way, against a
   # real cluster, not in review.
   args:
     - "$(params.name)"

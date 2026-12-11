@@ -1,4 +1,4 @@
-# catalog/pipelines/release-outcome-notify.yaml (Phase 3 item 4, docs/multi-cluster.md)
+# catalog/pipelines/release-outcome-notify.yaml (Phase 3 item 4, docs/admin/multi-cluster.md)
 #
 # The downstream consumer of the environment.deployed CDEvent the glidepath-relay
 # forwards (glidepath/broker/cmd/glidepath-relay) once a cluster-mapped release

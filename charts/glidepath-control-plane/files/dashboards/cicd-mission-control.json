@@ -239,7 +239,7 @@
       "id": 20,
       "type": "table",
       "title": "Flow board - every build->test->deploy->release run, real time",
-      "description": "One row per flow trace, most recent first. 'Flow status' is a real signal, not a guess: the flow-root span is sent exactly once, from whichever stage's finally block is actually LAST in that specific flow's steps: list (any of build/test/deploy/release, per-flow - see docs/tracing.md's is-flow-terminal design) - so a trace still showing '<root span not yet received>' genuinely means that flow is either still running or stopped short (a stage failed) before reaching its declared last step. Fixed 2026-08-11: this used to assume release was always last, so any flow without a release step (or with steps after release) showed this status forever even after finishing successfully - see docs/tracing.md. Rows can shuffle between refreshes: Tempo's search is a scatter-gather across blocks that stops once it hits the row limit below, and which traces land closest to that limit isn't perfectly stable run to run - a real Tempo characteristic, not a bug in this query. Click a Trace ID link to load that flow's full waterfall in the panel below.",
+      "description": "One row per flow trace, most recent first. 'Flow status' is a real signal, not a guess: the flow-root span is sent exactly once, from whichever stage's finally block is actually LAST in that specific flow's steps: list (any of build/test/deploy/release, per-flow - see docs/admin/tracing.md's is-flow-terminal design) - so a trace still showing '<root span not yet received>' genuinely means that flow is either still running or stopped short (a stage failed) before reaching its declared last step. Fixed 2026-08-11: this used to assume release was always last, so any flow without a release step (or with steps after release) showed this status forever even after finishing successfully - see docs/admin/tracing.md. Rows can shuffle between refreshes: Tempo's search is a scatter-gather across blocks that stops once it hits the row limit below, and which traces land closest to that limit isn't perfectly stable run to run - a real Tempo characteristic, not a bug in this query. Click a Trace ID link to load that flow's full waterfall in the panel below.",
       "gridPos": {
         "x": 0,
         "y": 8,
@@ -442,7 +442,7 @@
       "id": 23,
       "type": "barchart",
       "title": "Selected flow - span durations (clean view)",
-      "description": "Every span in the selected trace, plain bars, no filter chrome - the same underlying Tempo data as the full waterfall below, just flattened for an at-a-glance read. Sorted by start order. Fixed 2026-08-11: unit was 'ns', displaying stage/task durations (seconds-to-minutes by design, see docs/tracing.md) as sub-millisecond noise - this query path's duration field is milliseconds, matching the Flow board panel's traceDuration field from the same Tempo datasource.",
+      "description": "Every span in the selected trace, plain bars, no filter chrome - the same underlying Tempo data as the full waterfall below, just flattened for an at-a-glance read. Sorted by start order. Fixed 2026-08-11: unit was 'ns', displaying stage/task durations (seconds-to-minutes by design, see docs/admin/tracing.md) as sub-millisecond noise - this query path's duration field is milliseconds, matching the Flow board panel's traceDuration field from the same Tempo datasource.",
       "gridPos": {
         "x": 0,
         "y": 19,
@@ -579,7 +579,7 @@
       "id": 21,
       "type": "traces",
       "title": "Selected flow waterfall - full detail (each bar is one span, width = real duration)",
-      "description": "The closest thing to a live 'progress bar' this platform's telemetry can honestly give: spans are only sent once a stage finishes (see docs/tracing.md - there is no true mid-stage percent-complete signal), so this waterfall shows real, completed stages as they land, not a simulated animation. Click a Trace ID above to load it here.",
+      "description": "The closest thing to a live 'progress bar' this platform's telemetry can honestly give: spans are only sent once a stage finishes (see docs/admin/tracing.md - there is no true mid-stage percent-complete signal), so this waterfall shows real, completed stages as they land, not a simulated animation. Click a Trace ID above to load it here.",
       "gridPos": {
         "x": 0,
         "y": 28,

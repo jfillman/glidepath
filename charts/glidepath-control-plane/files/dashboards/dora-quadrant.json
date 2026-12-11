@@ -51,7 +51,7 @@
         },
         {
             "id": 4, "type": "stat", "title": "MTTR (experimental)",
-            "description": "Best-effort: time between a confirmed failed release and the next confirmed success for the same app. Cannot see manual rollbacks outside this pipeline - see docs/dora-metrics.md.",
+            "description": "Best-effort: time between a confirmed failed release and the next confirmed success for the same app. Cannot see manual rollbacks outside this pipeline - see docs/admin/dora-metrics.md.",
             "gridPos": { "x": 12, "y": 13, "w": 12, "h": 10 },
             "datasource": { "type": "prometheus", "uid": "prometheus" },
             "options": { "graphMode": "area", "textMode": "value_and_name", "colorMode": "background" },

@@ -23,7 +23,7 @@
         {
             "id": 100, "type": "text", "title": "",
             "gridPos": { "x": 0, "y": 0, "w": 24, "h": 3 },
-            "options": { "mode": "markdown", "content": "**Gate reality check**: `sast-check` looks up a real, cryptographically-attested Semgrep result from SLSA provenance (no re-scan). `image-scan-check` re-runs Trivy for real (vuln DBs update continuously). `sbom-check` verifies a real cosign SBOM attestation. `policy-check` verifies a real gitsign commit signature. `bypass-merge-check` is a real break-glass audit trail, not a blocking gate. None of these are the old platform's `exit 0` stubs - see docs/governance-stubs.md and docs/provenance-policy.md for exactly what each one actually verifies." }
+            "options": { "mode": "markdown", "content": "**Gate reality check**: `sast-check` looks up a real, cryptographically-attested Semgrep result from SLSA provenance (no re-scan). `image-scan-check` re-runs Trivy for real (vuln DBs update continuously). `sbom-check` verifies a real cosign SBOM attestation. `policy-check` verifies a real gitsign commit signature. `bypass-merge-check` is a real break-glass audit trail, not a blocking gate. None of these are the old platform's `exit 0` stubs - see docs/admin/governance-stubs.md and docs/admin/provenance-policy.md for exactly what each one actually verifies." }
         },
         { "id": 101, "type": "row", "title": "Gate pass rate (7d)", "gridPos": { "x": 0, "y": 3, "w": 24, "h": 1 } },
         {
@@ -97,7 +97,7 @@
         { "id": 103, "type": "row", "title": "Build-time scan gates (shift-left)", "gridPos": { "x": 0, "y": 20, "w": 24, "h": 1 } },
         {
             "id": 9, "type": "bargauge", "title": "sast-scan / image-scan / generate-sbom outcomes in the build pipeline (7d)",
-            "description": "These run inside the build pipeline itself (before the release-time governance checks) and post real findings to Slack - see docs/design-language.md and the notifications.slack.scanResults toggle.",
+            "description": "These run inside the build pipeline itself (before the release-time governance checks) and post real findings to Slack - see docs/admin/design-language.md and the notifications.slack.scanResults toggle.",
             "gridPos": { "x": 0, "y": 21, "w": 24, "h": 8 },
             "datasource": { "type": "prometheus", "uid": "prometheus" },
             "options": { "displayMode": "gradient", "orientation": "horizontal", "reduceOptions": { "calcs": ["lastNotNull"] } },

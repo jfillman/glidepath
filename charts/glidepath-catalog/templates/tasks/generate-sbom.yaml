@@ -7,7 +7,7 @@
 #
 # Signs as pipeline-runner's own Kubernetes identity (not tekton-chains-controller's),
 # against the same self-hosted Fulcio - `type: kubernetes` issuer trusts any in-cluster
-# projected SA token, see docs/image-signing.md. Real Rekor upload, same as Chains'
+# projected SA token, see docs/admin/image-signing.md. Real Rekor upload, same as Chains'
 # own transparency.enabled=true - reverted once, 2026-09-05, when cosign attest's own
 # internal post-upload check failed against this self-hosted Rekor ("0 < 1 verified
 # log entries") even though the entry genuinely got created. Root-caused and re-enabled
@@ -109,7 +109,7 @@ spec:
         # duplicate/retried PRs against the same promoted commit (e.g. webhook
         # redelivery) were piling up a new attestation every check - one real image was
         # found with nine redundant SBOM attestations. That pileup also feeds
-        # docs/provenance-policy.md's "cosign 3.x bundle format" verification conflict:
+        # docs/admin/provenance-policy.md's "cosign 3.x bundle format" verification conflict:
         # `cosign verify-attestation` walks all OCI-referrer attestations even with
         # --type restricted, and fails closed before reaching the real provenance
         # attestation. This stops making that worse on every retry; the deeper
