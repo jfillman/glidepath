@@ -126,8 +126,11 @@ class ClearanceCA(unittest.TestCase):
                 def do_POST(self):
                     self.rfile.read(int(self.headers.get("Content-Length", 0)))
                     self.send_response(200)
+                    self.send_header("Content-Length", "2")
+                    self.send_header("Connection", "close")
                     self.end_headers()
                     self.wfile.write(b"{}")
+                    self.wfile.flush()
 
                 def log_message(self, *a):
                     pass
