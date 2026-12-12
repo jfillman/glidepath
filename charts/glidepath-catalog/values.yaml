@@ -270,6 +270,14 @@ agentGates:
   # on this cluster, so a PR that looks like an agent's (authored by agentLogins, or carrying Hangar-* trailers)
   # fails, and any other PR passes without asking.
   clearanceUrl: ""
+  # SEC-10: the CA that signed Clearance's certificate, for a https clearanceUrl. clearanceCAConfigMap names a ConfigMap that
+  # exists in every app's `-cicd` namespace (Apron's trust-manager Bundle is one, since it targets all namespaces);
+  # clearanceCAKey is the key in it that holds the PEM. When set, each Task step that calls clearanceUrl (clearance-gate,
+  # clearance-gate-fetch, agent-gates, agent-definitions, agent-release) mounts it read-only at /var/run/clearance-ca and
+  # passes the file to its Clearance curl calls with --cacert; calls to other hosts keep the system roots. Empty (the
+  # default): nothing is mounted and the rendered catalog is unchanged.
+  clearanceCAConfigMap: ""
+  clearanceCAKey: ca.crt
   audience: clearance
   # The GitHub logins agents open PRs as (the agents' GitHub App, Hangar D4).
   agentLogins: ["hangar-autopilot-agents[bot]"]

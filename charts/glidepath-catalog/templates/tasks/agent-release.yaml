@@ -42,12 +42,22 @@ spec:
           - serviceAccountToken: { path: github-token-broker-token, audience: github-installation-token, expirationSeconds: 600 }
           - serviceAccountToken: { path: clearance-token, audience: {{ .Values.agentGates.audience | quote }}, expirationSeconds: 600 }
           - serviceAccountToken: { path: agent-pin-token, audience: agent-pin, expirationSeconds: 600 }
+{{- if .Values.agentGates.clearanceCAConfigMap }}
+    - name: clearance-ca
+      configMap:
+        name: {{ .Values.agentGates.clearanceCAConfigMap | quote }}
+        items:
+          - { key: {{ include "glidepath-catalog.clearanceCAKey" . | quote }}, path: {{ include "glidepath-catalog.clearanceCAKey" . | quote }} }
+{{- end }}
   steps:
     - name: release
       image: {{ .Values.toolboxImage }}
       imagePullPolicy: IfNotPresent
       volumeMounts:
         - { name: tokens, mountPath: /var/run/secrets/platform, readOnly: true }
+{{- if .Values.agentGates.clearanceCAConfigMap }}
+        - { name: clearance-ca, mountPath: /var/run/clearance-ca, readOnly: true }
+{{- end }}
       env:
         - { name: GITHUB_TOKEN_BROKER_URL, value: "http://cdevents-broker-auth.platform-system.svc.cluster.local:8080/github-installation-token" }
         - { name: AGENT_PIN_URL, value: "http://cdevents-broker-auth.platform-system.svc.cluster.local:8080/agent-pin" }
@@ -89,7 +99,7 @@ spec:
           old="$(raw "${path}" "${BEFORE}")"
           group="$(jq -r '.owner // empty' <<<"${new}")"; [[ -n "${group}" ]] || group="$(jq -r '.owner // empty' <<<"${old}")"
           # 1. review
-          rev="$(curl --silent --max-time 20 -X POST -H "Authorization: Bearer $(ctok)" -H "Content-Type: application/json" \
+          rev="$(curl {{ if .Values.agentGates.clearanceCAConfigMap }}--cacert {{ include "glidepath-catalog.clearanceCAFile" . | quote }} {{ end }}--silent --max-time 20 -X POST -H "Authorization: Bearer $(ctok)" -H "Content-Type: application/json" \
                  --data "$(jq -nc --argjson doc "${new}" --argjson old "${old}" --arg path "${path}" --arg name "${name}" '{doc: $doc, old: $old, path: $path, name: $name}')" \
                  "${CLEARANCE_URL%/}/v1/definitions/review")"
           if ! jq -e '.ok' <<<"${rev}" >/dev/null 2>&1; then
@@ -118,7 +128,7 @@ spec:
                    '{app: $app, env: "agents", cluster: $cluster, repo: $repo, pr: $pr, head: $head, proposer: $proposer, proposerKind: $kind, owner: $owner,
                      treeDigest: $tree, paths: [$file], linesChanged: 0, objects: [], checks: {ci: "pass"},
                      definition: {name: $name, path: $path, old: $old, new: $new}}')"
-          out="$(curl --silent --max-time 30 -X POST -H "Authorization: Bearer $(ctok)" -H "Content-Type: application/json" --data "${change}" -w '\n%{http_code}' "${CLEARANCE_URL%/}/v1/clearances")"
+          out="$(curl {{ if .Values.agentGates.clearanceCAConfigMap }}--cacert {{ include "glidepath-catalog.clearanceCAFile" . | quote }} {{ end }}--silent --max-time 30 -X POST -H "Authorization: Bearer $(ctok)" -H "Content-Type: application/json" --data "${change}" -w '\n%{http_code}' "${CLEARANCE_URL%/}/v1/clearances")"
           code="$(tail -n1 <<<"${out}")"
           if [[ "${code}" == 200 ]]; then
             sed '$d' <<<"${out}" | jq -r --arg n "${name}" '"\($n): Clearance change \(.id): tier \(.tier), \(.state)\(if .requirement then ", needs " + (.requirement.owner|tostring) + " from " + .requirement.ownerGroup + (if .requirement.outside > 0 then " and " + (.requirement.outside|tostring) + " from " + (.requirement.outsideGroups|join(", ")) else "" end) else "" end)"'

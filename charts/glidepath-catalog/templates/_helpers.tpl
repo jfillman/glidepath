@@ -754,7 +754,24 @@ glidepath-catalog.releaseSourceLib: files/lib/release-source.sh (release_source_
 "Who proposed a release").
 */ -}}
 {{- define "glidepath-catalog.releaseSourceLib" -}}
-{{ .Files.Get "files/lib/release-source.sh" }}
+{{- $s := .Files.Get "files/lib/release-source.sh" -}}
+{{- if .Values.agentGates.clearanceCAConfigMap -}}
+{{- /* agentGates.clearanceCAConfigMap: the one curl call in the lib that reaches Clearance (POST /v1/provenance) trusts the named CA; the GitHub calls keep the system roots. */ -}}
+{{- $s = replace "curl --silent --show-error --max-time 20 --retry 2 --retry-connrefused -w" (printf "curl --cacert %s --silent --show-error --max-time 20 --retry 2 --retry-connrefused -w" (include "glidepath-catalog.clearanceCAFile" . | quote)) $s -}}
+{{- end -}}
+{{ $s }}
+{{- end -}}
+
+{{- /*
+agentGates.clearanceCAConfigMap (SEC-10): the ConfigMap (in the run's namespace) whose key `agentGates.clearanceCAKey` holds the CA
+that signed Clearance's certificate. A step that calls agentGates.clearanceUrl mounts it at /var/run/clearance-ca and passes the file to
+its Clearance curl calls with --cacert; calls to other hosts keep the system roots. Unset: nothing is rendered.
+*/ -}}
+{{- define "glidepath-catalog.clearanceCAKey" -}}
+{{- .Values.agentGates.clearanceCAKey | default "ca.crt" -}}
+{{- end -}}
+{{- define "glidepath-catalog.clearanceCAFile" -}}
+{{- printf "/var/run/clearance-ca/%s" (include "glidepath-catalog.clearanceCAKey" .) -}}
 {{- end -}}
 
 {{- /*

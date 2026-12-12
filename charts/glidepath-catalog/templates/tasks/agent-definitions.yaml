@@ -37,6 +37,13 @@ spec:
           - serviceAccountToken: { path: clearance-token, audience: {{ .Values.agentGates.audience | quote }}, expirationSeconds: 600 }
     - name: work
       emptyDir: {}
+{{- if .Values.agentGates.clearanceCAConfigMap }}
+    - name: clearance-ca
+      configMap:
+        name: {{ .Values.agentGates.clearanceCAConfigMap | quote }}
+        items:
+          - { key: {{ include "glidepath-catalog.clearanceCAKey" . | quote }}, path: {{ include "glidepath-catalog.clearanceCAKey" . | quote }} }
+{{- end }}
   steps:
     - name: review
       image: {{ .Values.toolboxImage }}
@@ -44,6 +51,9 @@ spec:
       volumeMounts:
         - { name: tokens, mountPath: /var/run/secrets/platform, readOnly: true }
         - { name: work, mountPath: /work }
+{{- if .Values.agentGates.clearanceCAConfigMap }}
+        - { name: clearance-ca, mountPath: /var/run/clearance-ca, readOnly: true }
+{{- end }}
       env:
         - { name: GITHUB_TOKEN_BROKER_URL, value: "http://cdevents-broker-auth.platform-system.svc.cluster.local:8080/github-installation-token" }
         - { name: REPO_URL, value: $(params.repo-url) }
@@ -83,7 +93,7 @@ spec:
           new=null; [[ "${status}" != removed ]] && new="$(raw "${path}" "${REVISION}")"
           old="$(raw "${prev}" "${base}")"
           body="$(jq -nc --argjson doc "${new}" --argjson old "${old}" --arg path "${path}" '{doc: $doc, old: $old, path: $path}')"
-          out="$(curl --silent --show-error --max-time 20 --retry 2 --retry-connrefused -w '\n%{http_code}' -H "Authorization: Bearer $(cat /var/run/secrets/platform/clearance-token)" \
+          out="$(curl {{ if .Values.agentGates.clearanceCAConfigMap }}--cacert {{ include "glidepath-catalog.clearanceCAFile" . | quote }} {{ end }}--silent --show-error --max-time 20 --retry 2 --retry-connrefused -w '\n%{http_code}' -H "Authorization: Bearer $(cat /var/run/secrets/platform/clearance-token)" \
                  -H "Content-Type: application/json" --data "${body}" "${CLEARANCE_URL%/}/v1/definitions/review" || true)"
           code="$(tail -n1 <<<"${out}")"; ans="$(sed '$d' <<<"${out}")"
           if [[ "${code}" != 200 ]]; then
