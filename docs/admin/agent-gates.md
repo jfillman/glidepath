@@ -90,7 +90,23 @@ agentGates:
   agentLogins: ["hangar-autopilot-agents[bot]"]
   clearanceChecks: true        # C-7: the Clearance App reports the agent checks; false keeps agent-gates-
   clearanceAppId: "<id>"       # the Clearance GitHub App's id, for the rulesets' integration_id
+  clearanceCAConfigMap: ""     # SEC-10: a ConfigMap holding the CA that signed Clearance's certificate (see below)
+  clearanceCAKey: ca.crt       # the key in that ConfigMap that holds the PEM
 ```
+
+### Trusting a private CA for Clearance's URL (SEC-10)
+
+When `clearanceUrl` is `https://` and Clearance's certificate is signed by a CA the toolbox image does not carry,
+set `agentGates.clearanceCAConfigMap` to the name of a ConfigMap that exists in every app's `-cicd` namespace, and
+`agentGates.clearanceCAKey` to the key in it that holds the PEM (default `ca.crt`). A trust-manager Bundle is such a
+ConfigMap, because it targets all namespaces.
+
+When the ConfigMap is set, each catalog step that calls Clearance (`clearance-gate` register, `clearance-gate-fetch`
+fetch, `agent-gates` verify, `agent-definitions` review, `agent-release` release) mounts it read-only at
+`/var/run/clearance-ca` and passes the file to its Clearance `curl` calls with `--cacert`. That file replaces the system
+roots for those calls only; calls to GitHub and other hosts keep the system roots. A pod whose namespace has no such
+ConfigMap does not start, so create it before turning the value on. Empty (the default): nothing is mounted and the
+rendered catalog is unchanged.
 
 Verifiers are Clearance's own: its core decides who may call `POST /v1/provenance` (`clearance.verifiers` in apron's
 `55-clearance`). Clearance's ingress

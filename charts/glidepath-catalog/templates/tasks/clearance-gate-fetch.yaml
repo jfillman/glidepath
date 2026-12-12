@@ -120,6 +120,13 @@ spec:
               expirationSeconds: 600
     - name: work
       emptyDir: {}
+{{- if .Values.agentGates.clearanceCAConfigMap }}
+    - name: clearance-ca
+      configMap:
+        name: {{ .Values.agentGates.clearanceCAConfigMap | quote }}
+        items:
+          - { key: {{ include "glidepath-catalog.clearanceCAKey" . | quote }}, path: {{ include "glidepath-catalog.clearanceCAKey" . | quote }} }
+{{- end }}
   # The run's whole workspace volume: publish writes inputs/ (for the render task) and trusted/ (for the decide task) and makes rendered/.
   workspaces:
     - name: publish
@@ -140,6 +147,9 @@ spec:
         - { name: clearance-token, mountPath: /var/run/secrets/clearance, readOnly: true }
         - { name: policy-bundle-token, mountPath: /var/run/secrets/policy-bundle, readOnly: true }
         - { name: work, mountPath: /work }
+{{- if .Values.agentGates.clearanceCAConfigMap }}
+        - { name: clearance-ca, mountPath: /var/run/clearance-ca, readOnly: true }
+{{- end }}
       env:
         {{- include "glidepath-catalog.applicabilityEnv" . | nindent 8 }}
         - name: GITHUB_TOKEN_BROKER_URL
@@ -559,7 +569,7 @@ spec:
           body="$(jq -nc --arg repo "${owner}/${repo}" --argjson pr "${PR_NUMBER}" --arg head "${REVISION}" \
                   --arg author "${author}" --argjson paths "${paths}" --argjson trailers "${trailers}" \
                   '{repo: $repo, pr: $pr, head: $head, author: $author, paths: $paths, trailers: $trailers}')"
-          out="$(curl --silent --show-error --max-time 20 --retry 2 --retry-connrefused -w '\n%{http_code}' \
+          out="$(curl {{ if .Values.agentGates.clearanceCAConfigMap }}--cacert {{ include "glidepath-catalog.clearanceCAFile" . | quote }} {{ end }}--silent --show-error --max-time 20 --retry 2 --retry-connrefused -w '\n%{http_code}' \
                    -H "Authorization: Bearer $(cat /var/run/secrets/clearance/clearance-token)" \
                    -H "Content-Type: application/json" --data "${body}" "${CLEARANCE_URL%/}/v1/provenance" || true)"
           code="$(tail -n1 <<<"${out}")"

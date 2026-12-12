@@ -140,6 +140,8 @@ jobs:
       - run: python3 charts/glidepath-catalog/tests/release_reissue_test.py
       - run: python3 charts/glidepath-catalog/tests/release_record_survives_test.py
       - run: python3 charts/glidepath-catalog/tests/empty_env_value_test.py
+      # SEC-10: agentGates.clearanceCAConfigMap mounts a named CA into exactly the Tasks that call Clearance; a real https curl needs the file.
+      - run: python3 charts/glidepath-catalog/tests/clearance_ca_test.py
 
   # The promotion fan-in (ADR-0029 phase 3): comment-pr-check-result's promotion-ready step.
   promotion-fan-in:

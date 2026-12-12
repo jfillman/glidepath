@@ -4,6 +4,11 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### catalog: `agentGates.clearanceCAConfigMap` trusts a named CA for Clearance's URL (SEC-10)
+
+- **Public contract change (chart values).** New `agentGates.clearanceCAConfigMap` (default `""`) and `agentGates.clearanceCAKey` (default `ca.crt`). The ConfigMap must exist in every app's `-cicd` namespace. Set, the steps that call `agentGates.clearanceUrl` (`clearance-gate`, `clearance-gate-fetch`, `agent-gates`, `agent-definitions`, `agent-release`, and the release-source lib the fetch step carries) mount it read-only at `/var/run/clearance-ca` and pass the file to their Clearance `curl` calls with `--cacert`; other hosts keep the system roots. **The value that restores the old behaviour is the default, `agentGates.clearanceCAConfigMap: ""`: the rendered catalog is then byte-identical to before.**
+- Tests: new `clearance_ca_test.py` (unset leaves no trace; set mounts exactly the Clearance callers; one rendered Clearance curl call against an https server with a throwaway CA succeeds only with the file). Docs: `docs/admin/agent-gates.md`.
+
 ### clearance-gate: plans a head pin and a base pin per environment (glidepath#322, W-25 step 1b)
 
 - **Needs a catalog that already contains step 1a** (the `render-manifests` change that reads `plan.version` and a fifth plan column). Against an older render task a five-column plan is read wrongly and the environment is not rendered. Release 1a first.

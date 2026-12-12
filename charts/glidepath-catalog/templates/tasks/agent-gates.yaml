@@ -43,6 +43,13 @@ spec:
               path: clearance-token
               audience: {{ .Values.agentGates.audience | quote }}
               expirationSeconds: 600
+{{- if .Values.agentGates.clearanceCAConfigMap }}
+    - name: clearance-ca
+      configMap:
+        name: {{ .Values.agentGates.clearanceCAConfigMap | quote }}
+        items:
+          - { key: {{ include "glidepath-catalog.clearanceCAKey" . | quote }}, path: {{ include "glidepath-catalog.clearanceCAKey" . | quote }} }
+{{- end }}
   steps:
     - name: verify
       image: {{ .Values.toolboxImage }}
@@ -50,6 +57,9 @@ spec:
       volumeMounts:
         - { name: tokens, mountPath: /var/run/secrets/platform, readOnly: true }
         - { name: work, mountPath: /work }
+{{- if .Values.agentGates.clearanceCAConfigMap }}
+        - { name: clearance-ca, mountPath: /var/run/clearance-ca, readOnly: true }
+{{- end }}
       env:
         - name: GITHUB_TOKEN_BROKER_URL
           value: http://cdevents-broker-auth.platform-system.svc.cluster.local:8080/github-installation-token
@@ -99,7 +109,7 @@ spec:
           body="$(jq -nc --arg repo "${owner}/${repo}" --argjson pr "${PR_NUMBER}" --arg head "${head}" \
                   --arg author "${author}" --argjson paths "${paths}" --argjson trailers "${trailers}" \
                   '{repo: $repo, pr: $pr, head: $head, author: $author, paths: $paths, trailers: $trailers}')"
-          out="$(curl --silent --show-error --max-time 20 --retry 2 --retry-connrefused -w '\n%{http_code}' \
+          out="$(curl {{ if .Values.agentGates.clearanceCAConfigMap }}--cacert {{ include "glidepath-catalog.clearanceCAFile" . | quote }} {{ end }}--silent --show-error --max-time 20 --retry 2 --retry-connrefused -w '\n%{http_code}' \
                    -H "Authorization: Bearer $(cat /var/run/secrets/platform/clearance-token)" \
                    -H "Content-Type: application/json" --data "${body}" "${CLEARANCE_URL%/}/v1/provenance" || true)"
           code="$(tail -n1 <<<"${out}")"

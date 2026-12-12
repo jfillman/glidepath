@@ -116,6 +116,13 @@ spec:
               expirationSeconds: 1200
     - name: work
       emptyDir: {}
+{{- if .Values.agentGates.clearanceCAConfigMap }}
+    - name: clearance-ca
+      configMap:
+        name: {{ .Values.agentGates.clearanceCAConfigMap | quote }}
+        items:
+          - { key: {{ include "glidepath-catalog.clearanceCAKey" . | quote }}, path: {{ include "glidepath-catalog.clearanceCAKey" . | quote }} }
+{{- end }}
   # The run's workspace, in two read-only bindings (the Pipeline's subPaths): `trusted` (what clearance-gate-fetch published for this gate)
   # and `rendered` (what render-manifests wrote).
   workspaces:
@@ -385,6 +392,9 @@ spec:
       volumeMounts:
         - { name: clearance-token, mountPath: /var/run/secrets/clearance, readOnly: true }
         - { name: work, mountPath: /work }
+{{- if .Values.agentGates.clearanceCAConfigMap }}
+        - { name: clearance-ca, mountPath: /var/run/clearance-ca, readOnly: true }
+{{- end }}
       env:
         - name: APP_NAME
           value: $(params.app-name)
@@ -494,7 +504,7 @@ spec:
             echo "  WARNING: the Application pins a chart other than the one cicd.yaml names ($(jq -c '.applicationChart' "${rin}") vs $(jq -c '.cicdChart' "${rin}")): the gate rendered the pin; cicd.yaml disagrees with it"
           fi
           jq -r '.objects[] | "  \(.digest) \(.op) \(.apiVersion)/\(.kind)/\(.namespace)/\(.name)"' "${f}"
-          out="$(curl --silent --show-error --max-time 30 --retry 2 --retry-connrefused -w '\n%{http_code}' \
+          out="$(curl {{ if .Values.agentGates.clearanceCAConfigMap }}--cacert {{ include "glidepath-catalog.clearanceCAFile" . | quote }} {{ end }}--silent --show-error --max-time 30 --retry 2 --retry-connrefused -w '\n%{http_code}' \
                    -H "Authorization: Bearer $(cat /var/run/secrets/clearance/clearance-token)" \
                    -H "Content-Type: application/json" --data @"${f}" "${CLEARANCE_URL%/}/v1/clearances" || true)"
           code="$(tail -n1 <<<"${out}")"; body="$(sed '$d' <<<"${out}")"
@@ -520,7 +530,7 @@ spec:
               break
             fi
             jq "${filter}" "${cur}" > "${f}.try${attempt}"; cur="${f}.try${attempt}"
-            out="$(curl --silent --show-error --max-time 30 --retry 2 --retry-connrefused -w '\n%{http_code}' \
+            out="$(curl {{ if .Values.agentGates.clearanceCAConfigMap }}--cacert {{ include "glidepath-catalog.clearanceCAFile" . | quote }} {{ end }}--silent --show-error --max-time 30 --retry 2 --retry-connrefused -w '\n%{http_code}' \
                      -H "Authorization: Bearer $(cat /var/run/secrets/clearance/clearance-token)" \
                      -H "Content-Type: application/json" --data @"${cur}" "${CLEARANCE_URL%/}/v1/clearances" || true)"
             code="$(tail -n1 <<<"${out}")"; body="$(sed '$d' <<<"${out}")"
