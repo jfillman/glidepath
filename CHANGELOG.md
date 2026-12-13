@@ -8,9 +8,16 @@ Notable changes to Glidepath. Newest first.
 
 The first versioned release. Until now Glidepath was consumed from `main`; from this release Apron pins a tag by
 default (`versions.glidepath`), and a cluster that wants to track `main` sets it in its own `cluster.yaml`. The tag is
-a git tag only: Apron reads the control-plane chart, the catalog and the Rekor values from the repository at the tag,
-and those pin their images by digest. No image, chart package or GitHub Release is built from the tag. The entries
-below are everything recorded since the changelog began; they are the baseline of this version.
+a git tag only: Apron reads the control-plane chart, the catalog and the Rekor values from the repository at the tag.
+No image, chart package or GitHub Release is built from the tag.
+
+What the tag fixes: Glidepath's code, charts and values. What it does not: image content. Glidepath's own images are
+referenced by tag, not by digest: `sha-<commit>` tags that CI writes (the API, validator, interceptor, relay and DORA
+exporter images) and a dated tag for the catalog's toolbox image (`toolboxImage`). A registry tag can be pushed again,
+so the same release could pull different image bytes; only the Rekor values pin images by digest. Digest pins are
+follow-up work.
+
+The entries below are everything recorded since the changelog began; they are the baseline of this version.
 
 ### catalog: `agentGates.clearanceCAConfigMap` trusts a named CA for Clearance's URL (SEC-10)
 
