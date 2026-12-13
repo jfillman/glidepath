@@ -41,6 +41,8 @@ jobs:
       - run: python3 charts/glidepath-catalog/tests/chart_safety_test.py
       - run: python3 charts/glidepath-catalog/tests/testworkflow_policy_test.py
       - run: python3 charts/glidepath-catalog/tests/image_push_split_test.py
+      # doraExporterImage and tektonResultsRelayImage are written as sha-<short>@sha256:<digest> (A-35 b): the chart renders them unchanged
+      - run: charts/glidepath-control-plane/tests/platform_images_pin_test.sh
       # Rendering is not done where the credentials are: the render task holds nothing, the gates read its output as data (real helm).
       - run: python3 charts/glidepath-catalog/tests/tokenless_render_test.py
       # no repository string becomes part of a yq/jq program or chooses where a credentialed fetch goes
