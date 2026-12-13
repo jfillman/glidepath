@@ -4,6 +4,21 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+## v0.1.0 (2026-12-13)
+
+The first versioned release. Until now Glidepath was consumed from `main`; from this release Apron pins a tag by
+default (`versions.glidepath`), and a cluster that wants to track `main` sets it in its own `cluster.yaml`. The tag is
+a git tag only: Apron reads the control-plane chart, the catalog and the Rekor values from the repository at the tag.
+No image, chart package or GitHub Release is built from the tag.
+
+What the tag fixes: Glidepath's code, charts and values. What it does not: image content. Glidepath's own images are
+referenced by tag, not by digest: `sha-<commit>` tags that CI writes (the API, validator, interceptor, relay and DORA
+exporter images) and a dated tag for the catalog's toolbox image (`toolboxImage`). A registry tag can be pushed again,
+so the same release could pull different image bytes; only the Rekor values pin images by digest. Digest pins are
+follow-up work.
+
+The entries below are everything recorded since the changelog began; they are the baseline of this version.
+
 ### catalog: `agentGates.clearanceCAConfigMap` trusts a named CA for Clearance's URL (SEC-10)
 
 - **Public contract change (chart values).** New `agentGates.clearanceCAConfigMap` (default `""`) and `agentGates.clearanceCAKey` (default `ca.crt`). The ConfigMap must exist in every app's `-cicd` namespace. Set, the steps that call `agentGates.clearanceUrl` (`clearance-gate`, `clearance-gate-fetch`, `agent-gates`, `agent-definitions`, `agent-release`, and the release-source lib the fetch step carries) mount it read-only at `/var/run/clearance-ca` and pass the file to their Clearance `curl` calls with `--cacert`; other hosts keep the system roots. **The value that restores the old behaviour is the default, `agentGates.clearanceCAConfigMap: ""`: the rendered catalog is then byte-identical to before.**
