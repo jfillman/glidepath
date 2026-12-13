@@ -4,6 +4,13 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### broker image: `interceptorImage` is pinned by digest (A-35 b, 3/4)
+
+- `broker-image-ci` now writes `interceptorImage` as `ghcr.io/<owner>/glidepath-token-review-interceptor:sha-<short>@sha256:<digest>`
+  (the digest of the pushed multi-arch manifest list, read back from the registry) in the control plane's
+  `values.yaml`. The chart uses the value as a whole `image:` string. The existing value, with no digest, stays valid
+  until the next push to main rewrites it.
+
 ### api image: `apiImage` is pinned by digest (A-35 b, 2/4)
 
 - `api-ci` now writes `apiImage` as `ghcr.io/<owner>/glidepath-api:sha-<short>@sha256:<digest>` (the digest of the

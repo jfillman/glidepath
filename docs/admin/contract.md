@@ -210,7 +210,7 @@ a broken `cicd.yaml` was only caught by `stage-preflight`, on the first build af
 The validator runs from the `glidepath-validate` image (`tools/validate.Containerfile`: the validator,
 `cicd_scope.py`, the schema and the contract of one commit; `validate-image-ci` publishes
 `ghcr.io/<owner>/glidepath-validate:sha-<short>` on every change and sets `cicdValidatorImage` in the
-catalog and control-plane values as `sha-<short>@sha256:<digest>`, so the image bytes are fixed by the values; the control plane's `apiImage` takes the same form). The toolbox image stays bash-only. The check blocks a merge only as a required status
+catalog and control-plane values as `sha-<short>@sha256:<digest>`, so the image bytes are fixed by the values; the control plane's `apiImage` and `interceptorImage` take the same form). The toolbox image stays bash-only. The check blocks a merge only as a required status
 check: `hack/apply-agent-gates-ruleset.sh [-f <values>] <owner>/<repo>` adds it to the app repo's ruleset, once the
 repo has the `.tekton` file (a required check nothing reports would block every PR).
 
