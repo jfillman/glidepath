@@ -13,6 +13,9 @@ on:
       - "glidepath/broker/internal/**"
       - "glidepath/broker/go.mod"
       - "glidepath/broker/go.sum"
+  # By hand: rebuild and re-pin the interceptor without a source change (for example to prove a change to this
+  # workflow, which a push to it alone does not trigger).
+  workflow_dispatch:
 
 jobs:
   build-and-deploy:
@@ -64,6 +67,7 @@ jobs:
             charts/glidepath-control-plane/values.yaml
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+          git diff --quiet charts/glidepath-control-plane/values.yaml && { echo "interceptorImage already pinned"; exit 0; }
           git add charts/glidepath-control-plane/values.yaml
           git commit -m "Bump cdevents-broker-auth image to ${{ steps.image.outputs.image }}"
           git push
