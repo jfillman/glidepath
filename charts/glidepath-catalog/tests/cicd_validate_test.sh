@@ -18,6 +18,16 @@ helm template t charts/glidepath-catalog -f "$V" --show-only templates/pipelines
 image="$(yq '.spec.steps[] | select(.name == "validate") | .image' "$d/task.yaml")"
 want="$(yq '.cicdValidatorImage' charts/glidepath-catalog/values.yaml)"
 [[ "$image" == "$want" && -n "$want" ]] && echo "ok   validate runs cicdValidatorImage ($image)" || { echo "FAIL validate image: '$image' (values: '$want')"; fail=1; }
+# The value CI writes is <repo>:sha-<short>@sha256:<digest>: it must render unchanged, as a valid tag-and-digest reference.
+pinned="ghcr.io/example/glidepath-validate:sha-0123abc@sha256:$(printf 'a%.0s' {1..64})"
+got="$(helm template t charts/glidepath-catalog -f "$V" --set "cicdValidatorImage=$pinned" --show-only templates/tasks/cicd-validate.yaml | yq '.spec.steps[] | select(.name == "validate") | .image')"
+[[ "$got" == "$pinned" ]] && echo "ok   a tag@digest cicdValidatorImage renders unchanged" || { echo "FAIL tag@digest image: '$got'"; fail=1; }
+[[ "$want" =~ ^[^@]+:sha-[0-9a-f]+(@sha256:[0-9a-f]{64})?$ ]] && echo "ok   cicdValidatorImage is sha-<short>[@sha256:<digest>]" || { echo "FAIL cicdValidatorImage form: '$want'"; fail=1; }
+# The idempotency parse in validate-image-ci reads the commit out of either form.
+for v in "x/y:sha-0123abc" "$pinned"; do
+  c="$(printf 'cicdValidatorImage: %s\n' "$v" | sed -n 's|^cicdValidatorImage: .*:sha-||p' | sed 's|@.*||')"
+  [[ "$c" == 0123abc ]] && echo "ok   commit parsed from $v" || { echo "FAIL commit parse of $v: '$c'"; fail=1; }
+done
 [[ "$(yq '.spec.finally[0].params[] | select(.name == "post-comment") | .value' "$d/pipeline.yaml")" == '$(tasks.cicd-validate.results.changed)' ]] \
   && echo "ok   the PR comment follows the changed result" || { echo "FAIL post-comment wiring"; fail=1; }
 
