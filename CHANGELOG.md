@@ -4,6 +4,14 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### platform images: `doraExporterImage` and `tektonResultsRelayImage` are pinned by digest (A-35 b, 4/4)
+
+- `platform-images-ci` now writes `doraExporterImage` and `tektonResultsRelayImage` as
+  `ghcr.io/<owner>/glidepath-<name>:sha-<short>@sha256:<digest>` (the digest of each pushed multi-arch manifest
+  list, read back from the registry) in the control plane's `values.yaml`, and its post-write check compares the
+  whole line as a fixed string. The charts use the values as whole `image:` strings. The existing values, with no
+  digest, stay valid until the next push that rebuilds them.
+
 ### broker image: `interceptorImage` is pinned by digest (A-35 b, 3/4)
 
 - `broker-image-ci` now writes `interceptorImage` as `ghcr.io/<owner>/glidepath-token-review-interceptor:sha-<short>@sha256:<digest>`

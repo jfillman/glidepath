@@ -1,13 +1,13 @@
 name: platform-images-ci
 
-# Builds dora-exporter and tekton-results-relay for both arches and pins them by tag, the way broker-image-ci.yaml
-# does for the token-review interceptor. Both were hand-built on an arm64 Mac and published as `:latest` only, so the
+# Builds dora-exporter and tekton-results-relay for both arches and pins them by tag and digest (sha-<short>@sha256:
+# <digest>), the way broker-image-ci.yaml does for the token-review interceptor. Both were hand-built on an arm64 Mac and published as `:latest` only, so the
 # first amd64 cluster (eks-dev, the AWS install, 2026-11-26) could not pull either: "no match for platform in
 # manifest". The values.yaml lines this bumps were `:latest`, which also left a cached old digest running after a
 # re-push (interceptorImage's comment has that history).
 #
 # Runs on a push to main that touches either image's source or this file, and by hand. Each image is built only when
-# its own source changed (or on a manual run), then the new `sha-<short>` tags are committed back to
+# its own source changed (or on a manual run), then the new `sha-<short>@sha256:<digest>` pins are committed back to
 # charts/glidepath-control-plane/values.yaml in one commit, so the two never race on the same file.
 
 on:
@@ -68,7 +68,11 @@ jobs:
               | jq -r '[.manifests[].platform.architecture | select(. != "unknown")] | sort | join(",")')
             echo "pushed ${image} for ${archs}"
             [ "${archs}" = "amd64,arm64" ] || { echo "expected amd64,arm64, got ${archs}"; exit 1; }
-            echo "${key} ${image}" >> "${RUNNER_TEMP}/pins"
+            # The digest of the pushed manifest list, read back from the registry, not from the local build.
+            digest="$(docker buildx imagetools inspect "${image}" --format '{{json .Manifest}}' | jq -r '.digest')"
+            [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no usable digest for ${image}: '${digest}'"; exit 1; }
+            echo "pinned ${image}@${digest}"
+            echo "${key} ${image}@${digest}" >> "${RUNNER_TEMP}/pins"
           done <<'EOF'
           dora-exporter glidepath/dora-exporter cmd/dora-exporter/Dockerfile doraExporterImage
           tekton-results-relay glidepath/tekton-results-relay cmd/tekton-results-relay/Dockerfile tektonResultsRelayImage
@@ -76,7 +80,7 @@ jobs:
 
       # A plain commit to main, as broker-image-ci.yaml does: the platform's own control-plane component, with the
       # per-run GITHUB_TOKEN only.
-      - name: Pin the new tags in glidepath-control-plane's values.yaml
+      - name: Pin the new tags and digests in glidepath-control-plane's values.yaml
         run: |
           set -euo pipefail
           [ -s "${RUNNER_TEMP}/pins" ] || { echo "nothing to pin"; exit 0; }
@@ -86,7 +90,7 @@ jobs:
           git checkout -B main FETCH_HEAD
           while read -r key image; do
             sed -i "s|^${key}: .*|${key}: ${image}|" charts/glidepath-control-plane/values.yaml
-            grep -q "^${key}: ${image}$" charts/glidepath-control-plane/values.yaml || { echo "${key} not found in values.yaml"; exit 1; }
+            grep -qxF "${key}: ${image}" charts/glidepath-control-plane/values.yaml || { echo "${key} not found in values.yaml"; exit 1; }
           done < "${RUNNER_TEMP}/pins"
           git diff --quiet charts/glidepath-control-plane/values.yaml && { echo "already pinned"; exit 0; }
           git config user.name "github-actions[bot]"
