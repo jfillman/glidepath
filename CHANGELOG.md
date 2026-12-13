@@ -4,6 +4,13 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### validate image: `cicdValidatorImage` is pinned by digest (A-35 b, 1/N)
+
+- `validate-image-ci` now writes `cicdValidatorImage` as `ghcr.io/<owner>/glidepath-validate:sha-<short>@sha256:<digest>`
+  (the digest of the pushed multi-arch manifest list) in the catalog's and the control plane's `values.yaml`. Both
+  charts use the value as a whole `image:` string, which Kubernetes resolves by digest. The existing value, with no
+  digest, stays valid until the next push to main rewrites it. Other images follow in later changes.
+
 ## v0.1.0 (2026-12-13)
 
 The first versioned release. Until now Glidepath was consumed from `main`; from this release Apron pins a tag by

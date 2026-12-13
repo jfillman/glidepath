@@ -2,7 +2,8 @@ name: validate-image-ci
 # The glidepath-validate image (tools/validate.Containerfile): `glidepath validate` for the cicd-validate check on
 # app-repo pull requests (docs/admin/contract.md). On a pull request: build it and run it against the examples. On
 # main: build and push a multi-arch image, then set cicdValidatorImage in glidepath-catalog's values.yaml to its
-# immutable sha- tag, so the catalog Application's own Argo CD sync rolls it out - the same loop api-ci.yaml uses.
+# immutable sha- tag plus its digest (sha-<short>@sha256:<digest>, so a git tag of Glidepath fixes the image bytes), so
+# the catalog Application's own Argo CD sync rolls it out - the same loop api-ci.yaml uses.
 # After the FIRST push, set the package's visibility to public (GitHub has no API for it): the check's pods pull it
 # without credentials, like the toolbox image.
 on:
@@ -60,7 +61,11 @@ jobs:
           archs=$(docker buildx imagetools inspect "${image}" --format '{{json .Manifest}}' | jq -r '[.manifests[].platform.architecture | select(. != "unknown")] | sort | join(",")')
           echo "pushed ${image} for ${archs}"
           [ "${archs}" = "amd64,arm64" ] || { echo "expected amd64,arm64, got ${archs}"; exit 1; }
-          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          # The digest of the pushed manifest list, read back from the registry, not from the local build.
+          digest="$(docker buildx imagetools inspect "${image}" --format '{{json .Manifest}}' | jq -r '.digest')"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no usable digest for ${image}: '${digest}'"; exit 1; }
+          echo "pinned ${image}@${digest}"
+          echo "image=${image}@${digest}" >> "$GITHUB_OUTPUT"
       # Applied to main as it is now, not to this run's commit, and never backwards: see api-ci.yaml's own step. Both
       # charts run this image (the catalog's cicd-validate check, the control plane's API sidecar); a values.yaml
       # without the key is left alone.
@@ -77,7 +82,8 @@ jobs:
             git fetch -q origin main
             git checkout -q -B bump origin/main
             for values in ${files}; do
-              current="$(sed -n 's|^cicdValidatorImage: .*:sha-||p' "${values}")"
+              # The commit of the pinned sha- tag, with or without the @sha256:<digest> that follows it.
+              current="$(sed -n 's|^cicdValidatorImage: .*:sha-||p' "${values}" | sed 's|@.*||')"
               if [[ -n "${current}" ]] && git cat-file -e "${current}^{commit}" 2>/dev/null \
                 && ! git merge-base --is-ancestor "${current}" "${mine}"; then
                 echo "${values} already runs sha-${current}, which this run's commit does not contain; leaving it alone"
