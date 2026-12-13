@@ -73,8 +73,8 @@ compared its own answers against these field for field.
 `charts/glidepath-control-plane/templates/api/glidepath-api.yaml`: two replicas in
 `platform-system` on the control-plane cluster, Service `glidepath-api:8080`. It renders nothing
 until `apiImage` is set; `api-ci.yaml` builds a multi-arch image on every merge to main that
-touches the API or the contract and sets `apiImage` to its `sha-` tag, the same loop the broker
-images use. The contract is baked into the image, so `GET /v1/contract` always matches the code.
+touches the API or the contract and sets `apiImage` to its `sha-` tag plus its digest
+(`sha-<short>@sha256:<digest>`, so the values fix the image bytes), the same loop the broker images use. The contract is baked into the image, so `GET /v1/contract` always matches the code.
 
 **A red `api-ci` run on a push to main means no image.** The `image` job needs the `test` job, so when tests
 fail on main no image is built, `apiImage` is not bumped, and the lab keeps running the previous
