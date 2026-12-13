@@ -1,9 +1,10 @@
 name: broker-image-ci
 
 # GitHub-hosted runners cannot reach the clusters, so this workflow builds and pushes the interceptor image to
-# ghcr.io and commits its tag to charts/glidepath-control-plane/values.yaml (interceptorImage); Argo CD's sync of the
-# glidepath-control-plane Application rolls the Deployment. Tags are the commit's short SHA, never "latest": a
-# floating tag with IfNotPresent keeps serving a node's cached image.
+# ghcr.io and commits its tag and digest (sha-<short>@sha256:<digest>) to charts/glidepath-control-plane/values.yaml
+# (interceptorImage); Argo CD's sync of the glidepath-control-plane Application rolls the Deployment. Tags are the
+# commit's short SHA, never "latest": a floating tag with IfNotPresent keeps serving a node's cached image. The digest
+# fixes the image bytes, so a git tag of Glidepath does too.
 on:
   push:
     branches: [main]
@@ -45,7 +46,11 @@ jobs:
           echo "pushed ${image} for ${archs}"
           [ "${archs}" = "amd64,arm64" ] || { echo "expected amd64,arm64, got ${archs}"; exit 1; }
 
-          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          # The digest of the pushed manifest list, read back from the registry, not from the local build.
+          digest="$(docker buildx imagetools inspect "${image}" --format '{{json .Manifest}}' | jq -r '.digest')"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no usable digest for ${image}: '${digest}'"; exit 1; }
+          echo "pinned ${image}@${digest}"
+          echo "image=${image}@${digest}" >> "$GITHUB_OUTPUT"
 
       # Deliberately a plain commit straight to main, not a PR - this is the platform's
       # own control-plane component, not a tenant app going through the release-PR
