@@ -76,7 +76,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           for attempt in 1 2 3 4 5; do
-            git fetch -q origin main
+            if ! git fetch -q origin main; then
+              sleep $((attempt * 5))
+              continue
+            fi
             git checkout -q -B bump origin/main
             current="$(sed -n 's|^interceptorImage: .*:sha-||p' "${values}" | sed 's|@.*||')"
             if [[ -n "${current}" ]] && git cat-file -e "${current}^{commit}" 2>/dev/null \
