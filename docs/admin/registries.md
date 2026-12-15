@@ -56,13 +56,31 @@ Never in `cicd.yaml` or Tower settings. With the defaults, every release renders
 |---|---|---|
 | `promote` Pipeline + Task | glidepath-catalog, run in `platform-catalog` as `glidepath-promoter` | reads the PR and release file, applies the rules, opens and concludes the `Glidepath / image-promotion-` check run |
 | `promote-image` StepAction | glidepath-catalog | starts the workflow, finds its run by request id, waits, verifies Flight (digest, `.sig`, `.att`, and a promotion attestation for this request signed by the workflow identity) |
-| `/promoter-token` | the broker (`cdevents-broker-auth`, `promoter.go`) | for `glidepath-promoter` only: `dispatch` = the promoter App, `actions: write` on the promoter repo; `release-pr` = the platform App, `checks: write` + `pull_requests: write` (the PR comment) + `contents: read` on a `gitops-<app>` repo |
+| `/promoter-token` | the broker (`cdevents-broker-auth`, `promoter.go`) | `dispatch` and `release-pr` for `glidepath-promoter` only: `dispatch` = the promoter App, `actions: write` on the promoter repo; `release-pr` = the platform App, `checks: write` + `pull_requests: write` (the PR comment) + `contents: read` on a `gitops-<app>` repo; `gate-checks` (below) is not the promoter's |
 | `promote.yaml` workflow | the promoter repo (lab: `riley-roooo/flight-promoter`) | checks the source is signed and attested, copies by digest with every referrer, keeps Flight's own referrers, signs the promotion attestation |
 
 The check run carries the same name and App as a Pipelines as Code gate, so the registry, `detect-bypass-merge` and
 the PR's gate table read it unchanged. The report step also leaves the gate comment (marker
 `<!-- glidepath:gate:image-promotion -->`, edited in place on the next attempt): what was promoted, or why not and how
 to retry.
+
+### `/promoter-token` purposes
+
+Every purpose mints a single-repository installation token with the permissions below and nothing else. The caller is
+authenticated by TokenReview with the audience `glidepath-promoter`.
+
+| Purpose | Who may ask | App | Repository | Permissions |
+|---|---|---|---|---|
+| `dispatch` | `glidepath-promoter` (`promoter.caller`) | the promoter App | the promoter repo (`promoter.dispatchRepo`) | `actions: write` |
+| `release-pr` | `glidepath-promoter` (`promoter.caller`) | the platform App | the `gitops-<app>` repo in the request | `checks: write`, `pull_requests: write`, `contents: read` |
+| `gate-checks` | a ServiceAccount named `gate-orchestrator` in an app's CI namespace, `^(app\|infra)-[a-z0-9-]{1,62}-cicd$` (the orchestrated gate run) | the platform App | the caller's own gitops repo: the one PaC Repository CR `gitops-<app>` beside a CR `<app>` in the caller's namespace, owner and repo read from its `spec.url` | `checks: write`, `pull_requests: read` |
+
+`gate-checks` is for the orchestrated gate mode, which posts and patches every
+gate's `Glidepath / <gate>-` check run as the platform App. It does not depend on `promoter.enabled`. The request needs
+only `{"purpose":"gate-checks"}`; an `owner` or `repo` in it must name the same repository, or the request is refused.
+Any other ServiceAccount is refused (403), the promoter's and the namespace's `pipeline-runner` included. So is a
+`gate-orchestrator` outside an app's CI namespace, and a namespace with no app gitops Repository CR, or more than one. A repository added through `extraGitopsRepos` (no app CR
+beside it) is never chosen.
 
 ## The fan-in (phase 3)
 

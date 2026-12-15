@@ -4,6 +4,15 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### broker: `gate-checks` purpose on `/promoter-token` (gate orchestration GO-2)
+
+- `/promoter-token` serves a new purpose, `gate-checks`: a platform App installation token with `checks: write` and
+  `pull_requests: read` only, on the one gitops repository of the caller's namespace (the PaC Repository CR
+  `gitops-<app>` beside `<app>`, owner and repo from its `spec.url`, never from the request). Only a ServiceAccount
+  named `gate-orchestrator` in an app's CI namespace (`^(app|infra)-[a-z0-9-]{1,62}-cicd$`) may ask; every other
+  caller gets 403. It works with `promoter.enabled` off. Nothing calls
+  it until the orchestrated gate mode ships (docs/admin/registries.md).
+
 ### clearance-gate registers only after every other gate has finished (OPS-7, #335)
 
 - The register step of `clearance-gate` registers a change with Clearance only when `clearance-gate-fetch`'s `wait-checks` ended `complete`, so the first registration of a change carries CI's final `ci` value. Before, a wait that ended `stalled`, `timeout` or `incomplete` registered `ci: pending`; Clearance held the change at tier 2, and a later `/retest` re-registered the same change id at the same tier (#335). Now any other end (or no recorded wait) registers nothing, writes no join, and fails the check: the PR comment and the check's summary name the checks still pending and say to comment `/retest clearance-gate-` once they finish.
