@@ -32,6 +32,15 @@ var audiencesSeen []string
 // for it.
 func (f fakeReviewer) TokenReviewAudiences(_ context.Context, token string, aud []string) (*authenticationv1.TokenReviewStatus, error) {
 	audiencesSeen = aud
+	if strings.HasPrefix(token, "orch-") && len(aud) == 1 && aud[0] == gateverdict.OrchestratorAudience {
+		return &authenticationv1.TokenReviewStatus{Authenticated: true, Audiences: aud, User: authenticationv1.UserInfo{
+			Username: token[5:],
+			Extra: map[string]authenticationv1.ExtraValue{
+				auth.ExtraPodName: {"gates-abcde-run-gates-pod"},
+				auth.ExtraPodUID:  {"rg-pod-uid"},
+			},
+		}}, nil
+	}
 	if !strings.HasPrefix(token, "pod-") || len(aud) != 1 || aud[0] != gateverdict.Audience {
 		return &authenticationv1.TokenReviewStatus{Authenticated: false, Error: "token audiences do not match"}, nil
 	}

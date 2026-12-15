@@ -138,6 +138,16 @@ func (s *Server) Handler() http.Handler {
 		func(r *http.Request) (*auth.Caller, error) {
 			return s.Auth.AuthenticateAudience(r, gateverdict.Audience)
 		}, s.recordGateVerdict))
+	// Orchestrated gates (GO-1): only the run-gates (children) or plan (gate-plan) pod of the gates- run {name}, with a token for
+	// audience glidepath-gate-orchestrator (internal/gateverdict/children.go).
+	mux.Handle("POST /v1/apps/{app}/pipelineruns/{name}/children", s.wrapWith(op{"registerGateChild", "T1", "", "", "", false},
+		func(r *http.Request) (*auth.Caller, error) {
+			return s.Auth.AuthenticateAudience(r, gateverdict.OrchestratorAudience)
+		}, s.registerGateChild))
+	mux.Handle("POST /v1/apps/{app}/pipelineruns/{name}/gate-plan", s.wrapWith(op{"recordGatePlan", "T1", "", "", "", false},
+		func(r *http.Request) (*auth.Caller, error) {
+			return s.Auth.AuthenticateAudience(r, gateverdict.OrchestratorAudience)
+		}, s.recordGatePlan))
 	// The change kind of a gitops pull request's head, computed once and stored write-once (internal/changekind). POST stores on the
 	// first ask; a gate's task account (and nothing a reader holds) may ask for that with create.
 	mux.Handle("POST /v1/apps/{app}/pulls/{n}/classification", s.wrap(op{"classifyPullRequest", "T0", "classifications", "", "create", false}, s.classifyPullRequest))
@@ -204,6 +214,8 @@ func classify(err error) (int, apiError) {
 		gvNF   gateverdict.NotFound
 		gvRef  gateverdict.Refused
 		gvNot  gateverdict.NotGate
+		gvInv  gateverdict.Invalid
+		gvConf gateverdict.Conflict
 		ckInv  changekind.Invalid
 		ckNF   changekind.NotFound
 		ckRef  changekind.Refused
@@ -219,7 +231,11 @@ func classify(err error) (int, apiError) {
 	case errors.As(err, &ckRef):
 		return http.StatusUnprocessableEntity, apiError{err.Error(), "GP-API-422", ckRef.Hint}
 	case errors.As(err, &gvRef):
-		return http.StatusForbidden, apiError{err.Error(), "GP-GV-403", "only the comment-pr task of the gate's own run asks, with the token its Task mounts (docs/admin/api.md, Gate verdicts)"}
+		return http.StatusForbidden, apiError{err.Error(), "GP-GV-403", "only the one pod the route names asks (gate-verdict: the comment-pr task of the gate's own run; children and gate-plan: the run-gates and plan tasks of the gates- run), with the token its Task mounts (docs/admin/api.md, Gate verdicts)"}
+	case errors.As(err, &gvInv):
+		return http.StatusBadRequest, apiError{err.Error(), "GP-API-400", ""}
+	case errors.As(err, &gvConf):
+		return http.StatusConflict, apiError{err.Error(), "GP-GV-409", "a registration never changes; register the child under its own name and uid"}
 	case errors.As(err, &gvNot):
 		return http.StatusUnprocessableEntity, apiError{err.Error(), "GP-GV-422", "nothing is recorded for this run; retrying won't help"}
 	case errors.As(err, &gvNF):

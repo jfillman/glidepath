@@ -325,6 +325,13 @@ What each part does.
   of a stored key, so a task account cannot rewrite a head's kind; `gate-ledger-writes` lets glidepath-api add `changeKind.<sha12>`
   to a release record once. A delete is not policed (the sweeper and namespace deletion need it): a store deleted early is
   computed again on the next ask, with the rollback-eligibility answer of that moment.
+  GO-1 (orchestrated gates) uses the same `create` and `patch` for the gate child registration stores `gate-children-<gates-run>`
+  (api.md, [Orchestrated gates](api.md#orchestrated-gates-child-runs-and-the-gate-plan)): a child run's verdict is accepted only
+  for a name and uid its gates- run registered, so the store is the proof. The control plane's `gate-children-writes` policy (Deny
+  from the start, `cicdRunAdmission.gateChildrenActions`) admits a create or update of such a ConfigMap only from glidepath-api,
+  named for and owned by exactly one gates- run, with `<uid> <gate>` values, never changing or removing a key. The one other
+  update it admits, from anyone, only removes the owner (the garbage collector orphaning it), which can only make the store stop
+  counting. `gate-ledger-writes` does not match these stores.
 
   The last two ConfigMap writes of `pipeline-runner` are the gate reports of `api-compat-gate` and `policy-validation-gate`
   (`gate-report-<run>`, the full report, too big for a Task result, that `comment-pr-check-result` posts on the PR). With the catalog's

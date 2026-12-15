@@ -1,0 +1,137 @@
+{{- if .Values.apiImage }}
+{{- $c := .Values.cicdRunAdmission }}
+# Orchestrated gates, GO-1 (hangar specs/glidepath-gate-orchestration/spec.md, S-2 a): glidepath-api keeps the children each gates- run
+# registered (POST /v1/apps/{app}/pipelineruns/{name}/children, docs/admin/api.md "Orchestrated gates") write-once in the ConfigMap
+# gate-children-<gates-run> of the app's -cicd namespace, one key per child name, value "<child uid> <gate>", as
+# platform-system/glidepath-api with the configmaps create and patch it already holds there (glidepath-app identity/
+# glidepath-api-change-kind.yaml, glidepath-api-gate-ledger.yaml). A child's verdict is accepted only for a registered name and uid,
+# so the store is the proof, and RBAC cannot narrow either verb to a name or to keys, and any account granted configmaps writes in the
+# namespace later must not be able to forge one. This policy does: a CREATE or UPDATE of a ConfigMap named gate-children-* in a -cicd namespace must be glidepath-api's,
+# named gate-children-gates-<...>, labelled hangar.io/subcomponent=gate-children and glidepath.io/gates-run=<that gates- run>, owned
+# by exactly that PipelineRun (one ownerReference, not a controller, not blocking its deletion), hold at most 64 keys that are
+# PipelineRun names with "<uid> <gate>" values, and on an UPDATE keep every key it had with the value it had, its labels, owners and
+# the rest of the object as they were.
+#
+# The one other UPDATE admitted, from anyone, removes the ownerReference and changes nothing else: Kubernetes' garbage collector does
+# that when the gates- run is deleted with orphan propagation, and refusing it would leave that deletion stuck. A store without its
+# owner is no longer that run's (glidepath-api checks the owner's uid), so the removal can only refuse a verdict, never admit one.
+# DELETE is not matched: the garbage collector deletes the store with its gates- run, and a namespace being deleted deletes it too.
+#
+# Deny from the start (cicdRunAdmission.gateChildrenActions): nothing wrote these ConfigMaps before the route. Every expression is
+# has()-guarded and the matchCondition cannot raise, so a CEL error cannot refuse a request beyond these ConfigMaps
+# (failurePolicy Fail). object is null on DELETE and oldObject on CREATE: each is read only for an operation that has it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gate-children-writes
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "admission"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["configmaps"]
+  matchConditions:
+    - name: a-gate-children-store-in-a-cicd-namespace
+      expression: >-
+        has(request.namespace) && request.namespace.matches(r'^(app|infra)-[a-z0-9-]+-cicd$') &&
+        ((request.operation != 'DELETE' && has(object.metadata) && has(object.metadata.name) &&
+          type(object.metadata.name) == string && object.metadata.name.startsWith('gate-children-')) ||
+         (request.operation == 'UPDATE' && has(oldObject.metadata) && has(oldObject.metadata.name) &&
+          type(oldObject.metadata.name) == string && oldObject.metadata.name.startsWith('gate-children-')))
+  variables:
+    - name: user
+      expression: "has(request.userInfo) && has(request.userInfo.username) ? request.userInfo.username : ''"
+    - name: name
+      expression: >-
+        has(object.metadata) && has(object.metadata.name) && type(object.metadata.name) == string ? object.metadata.name : ''
+    - name: newData
+      expression: "has(object.data) ? object.data : {}"
+    - name: oldData
+      expression: "request.operation == 'UPDATE' && has(oldObject.data) ? oldObject.data : {}"
+    - name: newLabels
+      expression: "has(object.metadata) && has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: oldLabels
+      expression: "request.operation == 'UPDATE' && has(oldObject.metadata) && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
+    - name: newImmutable
+      expression: "has(object.immutable) && object.immutable == true"
+    - name: newBinary
+      expression: "has(object.binaryData) ? object.binaryData : {}"
+    - name: newAnnotations
+      expression: "has(object.metadata) && has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: newOwners
+      expression: "has(object.metadata) && has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []"
+    - name: newFinalizers
+      expression: "has(object.metadata) && has(object.metadata.finalizers) ? object.metadata.finalizers : []"
+    - name: oldImmutable
+      expression: "request.operation == 'UPDATE' && has(oldObject.immutable) && oldObject.immutable == true"
+    - name: oldBinary
+      expression: "request.operation == 'UPDATE' && has(oldObject.binaryData) ? oldObject.binaryData : {}"
+    - name: oldAnnotations
+      expression: "request.operation == 'UPDATE' && has(oldObject.metadata) && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: oldOwners
+      expression: "request.operation == 'UPDATE' && has(oldObject.metadata) && has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []"
+    - name: oldFinalizers
+      expression: "request.operation == 'UPDATE' && has(oldObject.metadata) && has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []"
+    # Everything but the ownerReferences is as it was, and the owner is gone: the garbage collector orphaning the store.
+    - name: orphaning
+      expression: >-
+        request.operation == 'UPDATE' && size(variables.newOwners) == 0 && size(variables.oldOwners) > 0 &&
+        variables.oldData == variables.newData && variables.oldLabels == variables.newLabels &&
+        variables.oldImmutable == variables.newImmutable && variables.oldBinary == variables.newBinary &&
+        variables.oldAnnotations == variables.newAnnotations && variables.oldFinalizers == variables.newFinalizers
+    - name: gatesRun
+      expression: >-
+        'glidepath.io/gates-run' in variables.newLabels ? variables.newLabels['glidepath.io/gates-run'] : ''
+  validations:
+    - expression: "variables.orphaning || variables.user == 'system:serviceaccount:platform-system:glidepath-api'"
+      message: "only glidepath-api writes a gate child registration store (gate-children-*): POST /v1/apps/{app}/pipelineruns/{name}/children registers a gates- run's children."
+    - expression: >-
+        variables.orphaning ||
+        (variables.name.matches(r'^gate-children-gates-[a-z0-9]([-a-z0-9]*[a-z0-9])?$') &&
+         variables.name == 'gate-children-' + variables.gatesRun &&
+         'hangar.io/subcomponent' in variables.newLabels && variables.newLabels['hangar.io/subcomponent'] == 'gate-children')
+      message: "a gate child registration store is named gate-children-<gates- run>, labelled hangar.io/subcomponent=gate-children and glidepath.io/gates-run=<that run>."
+    - expression: >-
+        variables.orphaning ||
+        (size(variables.newOwners) == 1 && variables.newOwners.all(o,
+          has(o.kind) && o.kind == 'PipelineRun' && has(o.apiVersion) && o.apiVersion.startsWith('tekton.dev/') &&
+          has(o.name) && o.name == variables.gatesRun && has(o.uid) && size(o.uid) > 0 &&
+          !(has(o.controller) && o.controller == true) && !(has(o.blockOwnerDeletion) && o.blockOwnerDeletion == true)))
+      message: "a gate child registration store has exactly one owner, the gates- run it is named for (not a controller, not blocking its deletion)."
+    - expression: >-
+        variables.orphaning ||
+        (size(variables.newData) <= 64 &&
+         variables.newData.all(k, k.matches(r'^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$') &&
+           variables.newData[k].matches(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} [a-z0-9][a-z0-9-]{0,62}$')))
+      message: "a gate child registration store holds at most 64 keys, each a PipelineRun name with the value '<uid> <gate>'."
+    - expression: "variables.orphaning || variables.oldData.all(k, k in variables.newData && variables.newData[k] == variables.oldData[k])"
+      message: "a gate child registration is write-once: no key is changed or removed."
+    - expression: >-
+        variables.orphaning ||
+        (request.operation == 'UPDATE' ?
+          (variables.oldLabels == variables.newLabels && variables.oldOwners == variables.newOwners &&
+           variables.oldImmutable == variables.newImmutable && variables.oldBinary == variables.newBinary &&
+           variables.oldAnnotations == variables.newAnnotations && variables.oldFinalizers == variables.newFinalizers) :
+          (!variables.newImmutable && size(variables.newBinary) == 0 && size(variables.newAnnotations) == 0 && size(variables.newFinalizers) == 0))
+      message: "a gate child registration store has no binaryData, annotations or finalizers, is not immutable, and keeps its labels, owner and the rest of the object as they were."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gate-children-writes
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "admission"
+  {{- if not (has "Deny" $c.gateChildrenActions) }}
+  annotations:
+    glidepath.io/enforcement: "NOT ENFORCING: gateChildrenActions has no Deny (docs/admin/security.md, 'Pipeline identities')."
+  {{- end }}
+spec:
+  policyName: gate-children-writes
+  validationActions: {{ $c.gateChildrenActions | toJson }}
+{{- end }}

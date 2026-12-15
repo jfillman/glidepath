@@ -160,7 +160,11 @@ func (m *matrix) applicability(gate string, c *changekind.Classification) string
 // check turns a success into n/a when the run claims it and the stored classification and the matrix agree, and into a failure with
 // MismatchReason when they do not. A run that claims nothing is n/a-free: the verdict stays as derived.
 func (s *Service) check(ctx context.Context, ns string, a *Answer, run map[string]any, trs []map[string]any) (string, string) {
-	cs := claims(run, trs)
+	return s.checkClaims(ctx, ns, a, claims(run, trs))
+}
+
+// checkClaims is check for claims cs, wherever they were read from (a run's TaskRuns, or a gates- run's plan: GatePlan).
+func (s *Service) checkClaims(ctx context.Context, ns string, a *Answer, cs []claim) (string, string) {
 	if !slices.ContainsFunc(cs, func(c claim) bool { return c.applicability == NA }) {
 		return a.Verdict, a.Reason
 	}

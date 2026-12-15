@@ -9,7 +9,8 @@
 # gateRun.<sha12>.<gate>, and adds changeKind.<sha12> once (CG-1: the pull request head's change classification, copied onto its
 # release record by POST /v1/apps/{app}/pulls/{n}/classification; never changed or removed after). No create, no delete (this
 # refuses them). glidepath-api's own change classification store, change-kind-pr-<n>, is not a release record: this policy does
-# not match it, and change-kind-writes.yaml governs it.
+# not match it, and change-kind-writes.yaml governs it. Nor does it match the gate child registration stores, gate-children-<gates-run>
+# (orchestrated gates, GO-1): gate-children-writes.yaml governs them.
 #
 # Deny from the start (cicdRunAdmission.gateLedgerActions): glidepath-api wrote no ConfigMap before this route. Every other
 # account is not matched. Every expression is has()-guarded and the matchCondition cannot raise, so a CEL error cannot refuse a
@@ -41,6 +42,12 @@ spec:
            type(object.metadata.name) == string && object.metadata.name.startsWith('change-kind-pr-')) ||
           (request.operation != 'CREATE' && has(oldObject.metadata) && has(oldObject.metadata.name) &&
            type(oldObject.metadata.name) == string && oldObject.metadata.name.startsWith('change-kind-pr-')))
+    - name: not-a-gate-children-store
+      expression: >-
+        !((request.operation != 'DELETE' && has(object.metadata) && has(object.metadata.name) &&
+           type(object.metadata.name) == string && object.metadata.name.startsWith('gate-children-')) ||
+          (request.operation != 'CREATE' && has(oldObject.metadata) && has(oldObject.metadata.name) &&
+           type(oldObject.metadata.name) == string && oldObject.metadata.name.startsWith('gate-children-')))
   variables:
     - name: ledgerKey
       expression: "r'^(gate|gateRun)\\.[0-9a-f]{12}\\.[a-z0-9][a-z0-9-]{0,62}$'"

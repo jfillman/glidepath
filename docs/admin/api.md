@@ -807,6 +807,48 @@ record, so no task account needs a ConfigMap write for the ledger. It is not for
 - **Answer.** `{outcome, gate, sha, pullRequest, prUrl, verdict, record, key, reason, ledger}`, `ledger` being this commit's
   `gate.<sha12>.*` entries after the call.
 
+### Orchestrated gates: child runs and the gate plan
+
+In orchestrated mode (hangar `specs/glidepath-gate-orchestration/spec.md`, GO-1) one Pipelines-as-Code run per pull request, a `gates-`
+run of the catalog Pipeline `gate-orchestrator`, classifies the head once, records n/a for the gates that do not apply, and starts each
+applicable gate as a **child** PipelineRun with an ownerReference to it. An ownerReference is set by whoever creates the object and
+Kubernetes does not authenticate it, so it is never the proof: the gates- run registers each child with glidepath-api first, and a
+child's verdict is accepted only for a registered name and uid. API 0.18.0. Fanout mode (one PaC run per gate) is unchanged.
+
+- **Who.** Both routes take only a projected ServiceAccount token for audience `glidepath-gate-orchestrator` (a `glidepath-gate-verdict`
+  token, a default token or any other is 401). The user must be one of `api.gateOrchestrator.serviceAccounts` (default
+  `gate-orchestrator`) of the app's own namespace, and the token's pod (`pod-name`, `pod-uid`) must be the named task's pod of the run
+  `{name}`, with a TaskRun that run owns, as for gate verdicts. `{name}` must be a `gates-` run Pipelines-as-Code started for a pull
+  request (its `pull-request` label, `sha` and `repo-url` annotations), else 422 `GP-GV-422`. Anything else is 403 `GP-GV-403`.
+- **`POST /v1/apps/{app}/pipelineruns/{name}/children`** (`registerGateChild`, T1). Called by the `run-gates` pod (labels
+  `tekton.dev/pipelineTask=run-gates`, `tekton.dev/task=gate-orchestrator-run-gates`, `tekton.dev/memberOf=tasks`) for each child it
+  created, before the child can report. Body `{"name": "<child>", "uid": "<child uid>", "gate": "<gate>"}` (unknown fields: 400).
+  The gate must be in the `release-guardrails` matrix, and the child must exist with that uid and exactly one controlling
+  ownerReference, to `{name}` with its uid (422 otherwise; no such child: 404). The registration is written once to the ConfigMap
+  `gate-children-<name>` of the app's namespace, labelled `hangar.io/subcomponent=gate-children`, key the child's name, value
+  `<uid> <gate>`, at most 64 children. Its only owner is the gates- run, so Kubernetes deletes it with that run (PaC prunes old runs);
+  a later gates- run has its own. Answer `{outcome, parent, child, uid, gate, store}`: `registered`, or `already-registered` for the
+  same registration again; the same name with another uid or gate is 409 `GP-GV-409`.
+- **A child's verdict** is the same `POST .../pipelineruns/{child}/gate-verdict` call from its `comment-pr` pod, with every rule
+  above (token, pod binding, verdict rule, once per run, superseded). A run with a PipelineRun ownerReference is a child; it is
+  accepted only when its one controlling ownerReference names a gates- run that exists with that uid, that run's store registered
+  the child's name with the child's uid, and that run was started by PaC. The gate comes from the registration; the pull request,
+  commit and repository from the parent's PaC labels and annotations; nothing is read from the child's labels or params. A run
+  without such an owner that carries a gates- run's PaC labels (`original-prname`), or whose name a gates- run registered, is 403:
+  copied labels never make a gate run.
+- **`POST /v1/apps/{app}/pipelineruns/{name}/gate-plan`** (`recordGatePlan`, T1). Called by the `plan` pod (labels
+  `tekton.dev/pipelineTask=plan`, `tekton.dev/task=gate-orchestrator-plan`, `tekton.dev/memberOf=tasks`). Body
+  `{"changeKind": "config", "classificationSource": "api", "notApplicable": ["sast", "sbom"]}`; every listed gate must be in the
+  matrix (422). Each n/a claim is checked as a fanout run's classify step is: `n/a` only when glidepath-api's own stored
+  classification of the head and the matrix agree (and the plan's classification came from glidepath-api), otherwise `failure`
+  with "classification mismatch: ...". Each gate is written as above (`gateRun` stamped with the gates- run; once per run; never
+  over a later run). Answer `{sha, pullRequest, prUrl, verdicts: [<gate-verdict answer>...], ledger}`.
+- **Store and policy.** glidepath-api writes the registration store as its own account, with the `configmaps` `create` and `patch` it
+  already holds in each app's namespace (`glidepath-api-change-kind`, `glidepath-api-gate-ledger`). The control plane's
+  `gate-children-writes` policy (Deny, `cicdRunAdmission.gateChildrenActions`) lets only glidepath-api create or add a key to a
+  `gate-children-*` ConfigMap, never change or remove one, and requires the name, label, one owner (the gates- run it is named
+  for) and `<uid> <gate>` values; `gate-ledger-writes` does not match these stores.
+
 ## Change classification
 
 `POST /v1/apps/{app}/pulls/{n}/classification?head=<sha>` (tier T0, API 0.15.0; `fileClasses` 0.16.0) says what kind of change gitops pull request
@@ -1189,8 +1231,9 @@ Every refusal or failure is JSON with a stable `rule` and, where there is one, a
 | `GP-API-404` | 404 | No such app, run, PipelineRun, release record, test report or gitops pull request, or no stored change classification for that head |
 | `GP-API-409` | 409 | The name a write's key derives is held by something that isn't that write's run; send a new key |
 | `GP-API-422` | 422 | The write can't be done as asked: out of order, a Ground target, an ineligible rollback target, nothing recorded to promote, no TriggerTemplate, or the cluster refused it (an admission policy or glidepath-api's RBAC); or a change classification asked for a commit that is not one of the pull request's. The `hint` says what would work; don't retry as is |
-| `GP-GV-403` | 403 | Gate verdicts: the caller is not the comment-pr pod of that run, as an allowed task account of the app's namespace |
-| `GP-GV-422` | 422 | Gate verdicts: the run is not a gate run of a pull request (no pull request or commit recorded, not a gitops repository, no gate name) |
+| `GP-GV-403` | 403 | Gate verdicts: the caller is not the comment-pr pod of that run (gate-verdict), or the run-gates or plan pod of that gates- run (children, gate-plan), as an allowed task account of the app's namespace; or a child run that was not registered by its gates- run, was registered with another uid, or whose owner PaC did not start |
+| `GP-GV-409` | 409 | Gate children: that child name is registered already with another uid or gate (a registration never changes) |
+| `GP-GV-422` | 422 | Gate verdicts: the run is not a gate run of a pull request (no pull request or commit recorded, not a gitops repository, no gate name); children and gate-plan: not a PaC-started gates- run, a gate not in the matrix, or a child that is not that run's (uid, ownerReference) |
 | `GP-LIVE-404` | 404 | The live TaskRun or its pod is gone (Tekton deleted the finished run), or the TaskRun has no pod yet; read the archived log |
 | `GP-LOG-404` | 404 | The run exists, but Results archived no log for that TaskRun ([tekton-results.md](tekton-results.md#when-a-runs-logs-are-missing)) |
 | `GP-API-503` | 503 | This replica already serves its maximum number of event streams (retry, or read `GET /v1/events/recent`) or live streams (poll `GET /v1/apps/{app}/live`) |

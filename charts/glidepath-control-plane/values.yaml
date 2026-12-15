@@ -51,6 +51,11 @@ cicdRunAdmission:
   # change classification store of POST /v1/apps/{app}/pulls/{n}/classification) is written only by glidepath-api, only by adding
   # <sha12> keys: never changed. Deny from the start: nothing wrote these ConfigMaps before the route.
   changeKindActions: [Deny]
+  # gate-children-writes (templates/admission/gate-children-writes.yaml): a gate-children-<gates-run> ConfigMap in a -cicd namespace
+  # (orchestrated gates, GO-1: the children a gates- run registered through POST /v1/apps/{app}/pipelineruns/{name}/children) is
+  # written only by glidepath-api, only by adding "<uid> <gate>" keys, and is owned by that gates- run alone. Deny from the start:
+  # nothing wrote these ConfigMaps before the route.
+  gateChildrenActions: [Deny]
   # The storage classes a .tekton file's workspace volumeClaimTemplate may name (it may also leave it unset, which is what the onboarding
   # templates do). Everything else about the template is fixed: ReadWriteOnce, 1 to 20Gi, no dataSource, volumeName or selector.
   workspaceStorageClassNames: []
@@ -258,6 +263,10 @@ api:
   # limited by the gate-ledger-writes admission policy below.
   gateVerdict:
     serviceAccounts: [pipeline-runner]
+  # POST /v1/apps/{app}/pipelineruns/{name}/children and .../gate-plan (docs/admin/api.md, Orchestrated gates; GO-1): the task
+  # accounts (in an app's own -cicd namespace) whose gates- run pods (run-gates, plan) may register child runs and record a gate plan.
+  gateOrchestrator:
+    serviceAccounts: [gate-orchestrator]
   # GET /v1/apps/{app}/live/stream: how many live streams one replica serves at once (a full replica answers 503 and
   # Tower polls instead). GlidepathApiLiveStreamsNearLimit fires at 90%.
   liveMaxStreams: 200

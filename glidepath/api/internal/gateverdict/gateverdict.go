@@ -114,6 +114,12 @@ type Service struct {
 	Classifications Classifications
 	Matrix          Guardrails
 	Now             func() time.Time
+	// Children keeps the gate child registrations of orchestrated mode (children.go). Nil: no registration is possible, a run
+	// with a PipelineRun owner is refused, and the fanout path is as before.
+	Children ChildStore
+	// OrchestratorAccounts are the task accounts (names in the app's own -cicd namespace) whose gates- run pods may register
+	// children and record a gate plan.
+	OrchestratorAccounts []string
 }
 
 // Answer is what the route returns.
@@ -137,7 +143,14 @@ func (s *Service) Record(ctx context.Context, c *auth.Caller, ns, name string, d
 	if err != nil {
 		return nil, err
 	}
-	a, err := derive(run, tr)
+	// A run with a PipelineRun owner is a child of a gates- run (orchestrated mode, children.go): its gate, pull request and
+	// commit come from its registration and that parent, never from the child. A run without one is a gate run PaC started.
+	var a *Answer
+	if owner, ok := runOwner(run); ok {
+		a, err = s.deriveChild(ctx, ns, run, owner)
+	} else {
+		a, err = s.deriveFanout(ctx, ns, run, tr)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -168,16 +181,35 @@ func (s *Service) Record(ctx context.Context, c *auth.Caller, ns, name string, d
 
 // authorize returns the caller's own comment-pr TaskRun and the PipelineRun, or Refused.
 func (s *Service) authorize(ctx context.Context, c *auth.Caller, ns, name string) (map[string]any, map[string]any, error) {
+	return s.callerTask(ctx, c, ns, name, callerRule{
+		accounts: s.ServiceAccounts, pipelineTask: CallerPipelineTask, task: CallerTask, memberOf: "finally",
+		what: "record a gate verdict", who: "the comment-pr task of the gate's own run",
+		token: "the projected token the comment-pr-check-result Task mounts",
+	})
+}
+
+// callerRule names the one pod of a run that may call a route: its account (one of accounts, in the run's own namespace), its
+// pipeline task, Task and memberOf ("tasks" or "finally").
+type callerRule struct {
+	accounts                     []string
+	pipelineTask, task, memberOf string
+	what, who, token             string // for the refusals: what it may do, who may, what token to send
+}
+
+// callerTask returns the caller's own TaskRun and the PipelineRun name, or Refused: the token's account is one of rule.accounts of
+// ns, the token is bound to a pod (pod-name and pod-uid claims), that pod exists with that uid, its labels name run name and the
+// rule's pipeline task, Task and memberOf, and its TaskRun is owned by that run (uid) and ran in that pod.
+func (s *Service) callerTask(ctx context.Context, c *auth.Caller, ns, name string, rule callerRule) (map[string]any, map[string]any, error) {
 	ok := false
-	for _, sa := range s.ServiceAccounts {
+	for _, sa := range rule.accounts {
 		ok = ok || c.User == "system:serviceaccount:"+ns+":"+sa
 	}
 	if !ok {
-		return nil, nil, Refused{fmt.Sprintf("%s may not record a gate verdict in %s: only %s of that namespace may (the comment-pr task of the gate's own run)",
-			c.User, ns, strings.Join(s.ServiceAccounts, ", "))}
+		return nil, nil, Refused{fmt.Sprintf("%s may not %s in %s: only %s of that namespace may (%s)",
+			c.User, rule.what, ns, strings.Join(rule.accounts, ", "), rule.who)}
 	}
 	if c.PodName == "" || c.PodUID == "" {
-		return nil, nil, Refused{"the token is not bound to a pod: send the projected token the comment-pr-check-result Task mounts"}
+		return nil, nil, Refused{"the token is not bound to a pod: send " + rule.token}
 	}
 	pod, err := s.Store.Pod(ctx, ns, c.PodName)
 	var nf NotFound
@@ -192,9 +224,9 @@ func (s *Service) authorize(ctx context.Context, c *auth.Caller, ns, name string
 	case string(pod.UID) != c.PodUID:
 		return nil, nil, Refused{"the token's pod " + c.PodName + " is not the pod it was minted for"}
 	case l[labelPipelineRun] != name:
-		return nil, nil, Refused{fmt.Sprintf("the token's pod %s belongs to run %q, not %s: a run's verdict is asked for by its own comment-pr task", c.PodName, l[labelPipelineRun], name)}
-	case l[labelPipelineTask] != CallerPipelineTask || l[labelTask] != CallerTask || l[labelMemberOf] != "finally" || l[labelTaskRun] == "":
-		return nil, nil, Refused{fmt.Sprintf("the token's pod %s is the %q task, not the finally task %s (%s)", c.PodName, l[labelPipelineTask], CallerPipelineTask, CallerTask)}
+		return nil, nil, Refused{fmt.Sprintf("the token's pod %s belongs to run %q, not %s: only %s may", c.PodName, l[labelPipelineRun], name, rule.who)}
+	case l[labelPipelineTask] != rule.pipelineTask || l[labelTask] != rule.task || l[labelMemberOf] != rule.memberOf || l[labelTaskRun] == "":
+		return nil, nil, Refused{fmt.Sprintf("the token's pod %s is the %q task, not the %s task %s (%s)", c.PodName, l[labelPipelineTask], rule.memberOf, rule.pipelineTask, rule.task)}
 	}
 	tr, err := s.Store.TaskRun(ctx, ns, l[labelTaskRun])
 	if errors.As(err, &nf) {
@@ -213,8 +245,28 @@ func (s *Service) authorize(ctx context.Context, c *auth.Caller, ns, name string
 	return tr, run, nil
 }
 
-// derive reads the pull request, commit and gate.
+// derive reads the pull request, commit and gate of a gate run PaC started (fanout mode).
 func derive(run, tr map[string]any) (*Answer, error) {
+	a, err := derivePR(run)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range list(tr, "spec", "params") {
+		pm, _ := p.(map[string]any)
+		if pm["name"] == "gate-name" {
+			a.Gate, _ = pm["value"].(string)
+		}
+	}
+	if !gateRE.MatchString(a.Gate) {
+		return nil, NotGate{fmt.Sprintf("the comment-pr task's gate-name %q is not a gate name", a.Gate)}
+	}
+	a.Key = "gate." + a.Sha[:12] + "." + a.Gate
+	return a, nil
+}
+
+// derivePR reads the pull request, commit and pull request URL from the labels and annotations Pipelines-as-Code puts on a run it
+// started: NotGate when the run has none of them.
+func derivePR(run map[string]any) (*Answer, error) {
 	a := &Answer{Ledger: map[string]string{}}
 	pr := mapOf(run, "metadata", "labels")[pacPullRequest]
 	if !numberRE.MatchString(pr) {
@@ -234,16 +286,6 @@ func derive(run, tr map[string]any) (*Answer, error) {
 		return nil, NotGate{fmt.Sprintf("the run's repository %q is not a github.com gitops-<app> repository: not a release", ann[pacRepoURL])}
 	}
 	a.PrURL = fmt.Sprintf("https://github.com/%s/%s/pull/%d", m[1], m[2], a.PullRequest)
-	for _, p := range list(tr, "spec", "params") {
-		pm, _ := p.(map[string]any)
-		if pm["name"] == "gate-name" {
-			a.Gate, _ = pm["value"].(string)
-		}
-	}
-	if !gateRE.MatchString(a.Gate) {
-		return nil, NotGate{fmt.Sprintf("the comment-pr task's gate-name %q is not a gate name", a.Gate)}
-	}
-	a.Key = "gate." + a.Sha[:12] + "." + a.Gate
 	return a, nil
 }
 
