@@ -167,7 +167,7 @@ chain() {
   printf 'replicas: 1\n' > "$P/repo/hangar-prod/prod/values.yaml"; cp "$P/repo/hangar-prod/prod/values.yaml" "$P/base/hangar-prod/prod/"
   jq -n '{owner: "acme", repo: "gitops-x", pr: 48, head: ("a" * 40), base: ("b" * 40), author: "glidepath[bot]",
     files: [{filename: "hangar-prod/prod/release.yaml", status: "modified", additions: 1, deletions: 1}], looksAgent: false,
-    provenance: null, checkRuns: [], policyCommit: ""}' > "$P/meta.json"
+    provenance: null, checkRuns: [], checksWait: {outcome: "complete"}, policyCommit: ""}' > "$P/meta.json"
   grep '^hangar-prod|prod|' "${pd}/plan.txt" > "$P/plan.txt"; grep '^hangar-prod|prod|' "${pd}/declared.txt" > "$P/declared.txt"
   echo 2 > "$P/plan.version"
   gate_chain "$d/task.yaml" "$d/rtask.yaml" clearance-gate "$WORK" "$app"

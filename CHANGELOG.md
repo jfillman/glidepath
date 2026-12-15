@@ -4,6 +4,13 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### clearance-gate registers only after every other gate has finished (OPS-7, #335)
+
+- The register step of `clearance-gate` registers a change with Clearance only when `clearance-gate-fetch`'s `wait-checks` ended `complete`, so the first registration of a change carries CI's final `ci` value. Before, a wait that ended `stalled`, `timeout` or `incomplete` registered `ci: pending`; Clearance held the change at tier 2, and a later `/retest` re-registered the same change id at the same tier (#335). Now any other end (or no recorded wait) registers nothing, writes no join, and fails the check: the PR comment and the check's summary name the checks still pending and say to comment `/retest clearance-gate-` once they finish.
+- **`wait-checks` no longer stops for queued checks.** A queued check (a Pipelines-as-Code `concurrency_limit` holding the other gates behind this run) is waited for up to the limit. The wait ends `stalled` only when a check that has started (`in_progress`) shows no change (status, start time, its output's title and sizes) for `clearanceGate.checksWait.stallSeconds`, now 600 (was 120, the queued-only window); `0` never stops early.
+- `timeoutSeconds: 0`, or a tasks budget the step cannot read, still means no wait; the gate then registers only when the other checks had already completed.
+- Tests: `clearance_gate_checks_wait_test.sh` (complete registers; stalled, timeout, incomplete and no recorded wait do not, and fail with the reason; a queued check does not trip stalled; a started check's changing output resets the window). The other gate tests' fixtures record a complete wait. Docs: `clearance-gate.md` ("CI's state").
+
 ### platform images: `doraExporterImage` and `tektonResultsRelayImage` are pinned by digest (A-35 b, 4/4)
 
 - `platform-images-ci` now writes `doraExporterImage` and `tektonResultsRelayImage` as

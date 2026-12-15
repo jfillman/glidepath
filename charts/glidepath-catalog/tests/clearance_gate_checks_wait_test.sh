@@ -5,10 +5,14 @@
 # program) on what the wait left, then the real register step against a stub Clearance, and holds:
 #   - wait, then pass: a check in progress at the first read and completed at the next gives checks.ci = pass
 #   - timeout: a check still open at the wait's limit gives checks.ci = pending, and the wait says timeout
-#   - stalled: checks that are all queued (a concurrency limit behind this gate) end the wait early
+#   - OPS-7: queued checks (a concurrency limit behind this gate) never end the wait early: it waits for them up to the limit;
+#     only a started (in_progress) check showing no change for the stall window ends it, stalled; a change in its output resets it
 #   - the run's tasks timeout caps the wait (a repo on an older, shorter .tekton file never times out red)
 #   - this gate's own check runs and image-promotion's (the fan-in starts it after the gates) are never waited for, nor counted
-#   - the PR comment states each escalation reason in plain words ("raised to tier 2: ci was pending when the gate ran (...)")
+#   - the PR comment states each escalation reason in plain words ("raised to tier 2: ci was failing when the gate ran (...)")
+#   - OPS-7 (glidepath#335): the register step registers only after a wait that ended complete; stalled, timeout, incomplete
+#     (and no recorded wait) register nothing, write no join, fail the check and name the checks still pending with the
+#     `/retest clearance-gate-` instruction; the report step then exits 1
 # Needs helm, yq, jq, python3 + pyyaml. Usage: charts/glidepath-catalog/tests/clearance_gate_checks_wait_test.sh
 set -u
 cd "$(dirname "$0")/../../.."
@@ -62,8 +66,9 @@ chmod +x "$d/bin/"*
 sstep "$d/ftask.yaml" wait-checks > "$d/wait.tpl"
 [[ -s "$d/wait.tpl" ]] || { echo "FAIL: no wait-checks step rendered"; exit 1; }
 
-cr() { # <gate> <status> [conclusion]: one check run named as Pipelines-as-Code names a gate's
-  jq -nc --arg g "$1" --arg s "$2" --arg c "${3:-}" '{name: ("Glidepath / " + $g + "-"), status: $s, conclusion: (if $c == "" then null else $c end)}'
+cr() { # <gate> <status> [conclusion] [output summary]: one check run named as Pipelines-as-Code names a gate's
+  jq -nc --arg g "$1" --arg s "$2" --arg c "${3:-}" --arg o "${4:-}" '{name: ("Glidepath / " + $g + "-"), status: $s, conclusion: (if $c == "" then null else $c end)}
+    + (if $s == "queued" then {} else {started_at: "2026-01-01T00:00:00Z"} end) + (if $o == "" then {} else {output: {title: "running", summary: $o}} end)'
 }
 answer() { # <n> <check run>...: the n-th read of the check runs
   local n="$1"; shift
@@ -119,7 +124,7 @@ expect "no-wait: checks.ci = pending" "$(ci)" pending
 scenario timeout "$(cr clearance-gate in_progress)" "$(cr sbom in_progress)"
 answer 1 "$(cr clearance-gate in_progress)" "$(cr sbom in_progress)"
 wait_step WAIT_TIMEOUT=60
-expect "timeout: the step exits 0 (the gate still registers)" "$(cat "$FX/wait.rc")" 0
+expect "timeout: the step exits 0 (the register step decides)" "$(cat "$FX/wait.rc")" 0
 expect "timeout: the wait ends timeout" "$(waitout)" timeout
 expect "timeout: it slept up to the limit, not past it" "$(awk '{s+=$1} END {print s}' "$FX/sleeps")" 60
 expect "timeout: the open check is named" "$(jq -r '.checksWait.open | map(.name) | join(",")' "$FX/w/meta.json")" "Glidepath / sbom-"
@@ -136,14 +141,47 @@ decide
 expect "failed: checks.ci = fail" "$(ci)" fail
 expect "failed: the detail names it" "$(jq -r '.failed | join(",")' "$FX/w/checks-detail.json")" "Glidepath / sbom-"
 
-# ---- stalled: every open check queued (a concurrency limit of 1: they wait for this run's slot), none in progress.
-scenario stalled "$(cr clearance-gate in_progress)" "$(cr sbom queued)" "$(cr values queued)"
+# ---- OPS-7: queued only (a concurrency limit of 1: they wait for this run's slot), none started. Not a stall: the wait goes on to
+# its limit, and ends timeout (which the register step does not register).
+scenario queued "$(cr clearance-gate in_progress)" "$(cr sbom queued)" "$(cr values queued)"
 answer 1 "$(cr clearance-gate in_progress)" "$(cr sbom queued)" "$(cr values queued)"
+wait_step WAIT_STALL=45 WAIT_TIMEOUT=120
+expect "queued: a queued check does not trip stalled; the wait ends timeout" "$(waitout)" timeout
+expect "queued: it waited to the limit, past the stall window" "$(awk '{s+=$1} END {print s}' "$FX/sleeps")" 120
+expect "queued: both queued checks are named open" "$(jq -r '.checksWait.open | map(.name) | join(",")' "$FX/w/meta.json")" "Glidepath / sbom-,Glidepath / values-"
+decide
+expect "queued: checks.ci = pending" "$(ci)" pending
+# queued past the stall window, then started as a slot frees, then done: complete
+scenario queued-starts "$(cr sbom queued)" "$(cr values queued)"
+answer 1 "$(cr sbom queued)" "$(cr values queued)"
+answer 4 "$(cr sbom in_progress)" "$(cr values queued)"
+answer 5 "$(cr sbom completed success)" "$(cr values in_progress)"
+answer 7 "$(cr sbom completed success)" "$(cr values completed success)"
+wait_step WAIT_STALL=45
+expect "queued-starts: queued for longer than the stall window, then started: complete" "$(waitout)" complete
+decide
+expect "queued-starts: checks.ci = pass" "$(ci)" pass
+
+# ---- stalled: a started check that shows no change for the stall window ends the wait early.
+scenario stalled "$(cr clearance-gate in_progress)" "$(cr sbom in_progress "" "step 1")" "$(cr values queued)"
+answer 1 "$(cr clearance-gate in_progress)" "$(cr sbom in_progress "" "step 1")" "$(cr values queued)"
 wait_step WAIT_STALL=45
 expect "stalled: the wait ends stalled" "$(waitout)" stalled
-expect "stalled: it stopped at the stall window, well before the timeout" "$(awk '{s+=$1} END {print s}' "$FX/sleeps")" 45
+# The window starts at the first re-read (the fetch step's read carries no output to compare): 15s, then 45s with no change.
+expect "stalled: it stopped at the stall window, well before the timeout" "$(awk '{s+=$1} END {print s}' "$FX/sleeps")" 60
+expect "stalled: the detail names the started check, not the queued one" "$(jq -r .checksWait.detail "$FX/w/meta.json")" "a started check showed no change for 45s: Glidepath / sbom-"
+expect "stalled: every open check is named" "$(jq -r '.checksWait.open | map(.name) | join(",")' "$FX/w/meta.json")" "Glidepath / sbom-,Glidepath / values-"
+expect "stalled: the published check runs carry no progress fingerprint" "$(jq '[.checkRuns[] | has("seen")] | any' "$FX/w/meta.json")" false
 decide
 expect "stalled: checks.ci = pending" "$(ci)" pending
+# a started check whose output changes is progressing: the window starts again at each change
+scenario progress "$(cr sbom in_progress "" "step 1")"
+answer 1 "$(cr sbom in_progress "" "step 1")"
+answer 3 "$(cr sbom in_progress "" "step 2 of 3")"
+answer 5 "$(cr sbom in_progress "" "step 3 of 3, nearly")"
+answer 7 "$(cr sbom completed success)"
+wait_step WAIT_STALL=45
+expect "progress: a changing output is not a stall; complete" "$(waitout)" complete
 
 # ---- the run's tasks timeout caps the wait: started 12m ago with a 14m budget, a 6m reserve leaves nothing to wait.
 scenario budget "$(cr sbom in_progress)"
@@ -171,7 +209,7 @@ expect "no-budget: limit 0" "$(jq -r .checksWait.limit "$FX/w/meta.json")" 0
 expect "no-budget: no poll" "$(cat "$FX/polls" 2>/dev/null || echo 0)" 0
 grep -q "could not be read" "$FX/wait.log" || { echo "FAIL no-budget: not reported"; fail=1; }
 
-# ---- the stall window runs only while every open check is queued: one waiting for approval keeps the wait going.
+# ---- a check waiting for approval has not started: never a stall.
 scenario waiting "$(cr sbom waiting)" "$(cr values queued)"
 answer 1 "$(cr sbom waiting)" "$(cr values queued)"
 answer 4 "$(cr sbom completed success)" "$(cr values completed success)"
@@ -277,18 +315,22 @@ expect "mint-again: timeout, no read" "$(waitout)/$(cat "$FX/polls" 2>/dev/null 
 
 # ---- the register step: the PR comment says each escalation reason in plain words, beside the table.
 sstep "$d/task.yaml" register > "$d/register.tpl"
+sstep "$d/task.yaml" report > "$d/report.tpl"
 cat > "$d/bin/curl" <<'STUB'
 #!/usr/bin/env bash
+echo "$*" >> "$FX/clearance-calls"
 printf '%s\n200' "$(cat "$FX/clearance.json")"
 STUB
 chmod +x "$d/bin/curl"
 reg() { # <scenario> <reasons json> <ci> <checks-detail json>: the report; non-zero when the register step failed (callers: || fail=1)
   FX="$d/reg-$1"; export FX; mkdir -p "$FX/w/eval/x" "$FX/secret"; echo tok > "$FX/secret/clearance-token"; echo plan > "$FX/w/plan.txt"
+  rm -f "$FX/clearance-calls"
   jq -nc --arg ci "$3" '{cluster: "hangar-prod", env: "prod", pr: 7, linesChanged: 640, treeDigest: "t",
     checks: {ci: $ci, provenance: "not-agent", render: "ok", admission: "pass"}}' > "$FX/w/eval/x/change.json"
   echo "$4" > "$FX/w/checks-detail.json"
-  jq -nc --argjson r "$2" '{id: "ch-1", state: "holding", tier: ($r | map(.tier) | max), tree_digest: "t", reasons: $r,
-    requirement: {owner: 1, ownerGroup: "shop-owners", outside: 0, outsideGroups: []}, approvals: [], cleared_by: null, deny_reason: null}' > "$FX/clearance.json"
+  # Clearance's answer: tier 0-1 cleared by policy, above that holding for people.
+  jq -nc --argjson r "$2" '($r | map(.tier) | max) as $t | {id: "ch-1", state: (if $t <= 1 then "cleared" else "holding" end), tier: $t, tree_digest: "t", reasons: $r,
+    requirement: {owner: 1, ownerGroup: "shop-owners", outside: 0, outsideGroups: []}, approvals: [], cleared_by: (if $t <= 1 then "policy" else null end), deny_reason: null}' > "$FX/clearance.json"
   sed -e "s|/work|$FX/w|g" -e "s|\$(results.outcome.path)|$FX/outcome|" -e "s|\$(results.findings-summary.path)|$FX/summary|" \
       -e "s|\$(results.change-ids.path)|$FX/ids|" -e "s|\$(results.joins.path)|$FX/joins|" -e "s|/var/run/secrets/clearance|$FX/secret|" \
       "$d/register.tpl" > "$FX/register.sh"
@@ -297,29 +339,68 @@ reg() { # <scenario> <reasons json> <ci> <checks-detail json>: the report; non-z
   local rc=$?
   cat "$FX/w/report.md"
   (( rc == 0 )) || { echo "FAIL reg-$1: register exited ${rc}: $(cat "$FX/out")" >&2; return 1; }
+  sed "s|/work|$FX/w|g" "$d/report.tpl" > "$FX/report.sh"
+  bash "$FX/report.sh" > "$FX/report.out" 2>&1; echo $? > "$FX/report.rc"
 }
+run_reg() { # <scenario> ...: reg, with $FX and $r set here (reg runs in a subshell)
+  FX="$d/reg-$1"; export FX; r="$(reg "$@")" || fail=1
+}
+calls() { if [[ -f "$FX/clearance-calls" ]]; then wc -l < "$FX/clearance-calls" | tr -d ' '; else echo 0; fi; }
 has() { # <name> <report> <text>
   if grep -qF -- "$3" <<<"$2"; then echo "ok   $1"; else echo "FAIL $1: the report lacks: $3"; echo "$2" | sed 's/^/    /'; fail=1; fi
 }
 checks_ci='[{"subject":"Deployment/app-shop-prod/shop","rule":"image-bump","tier":1},{"subject":"the checks","rule":"checks:ci","tier":2}]'
-r="$(reg pending "${checks_ci}" pending '{"ci":"pending","total":3,"open":["Glidepath / sbom-"],"failed":[],"wait":{"outcome":"timeout","waited":1200,"limit":1200}}')" || fail=1
-has "pending: plain words, the open check and the wait" "$r" \
-  '- `hangar-prod/prod`: raised to tier 2: ci was pending when the gate ran (another check had not finished: `Glidepath / sbom-`; the gate waited 20m 0s, its limit, for it)'
-has "pending: the table is kept" "$r" "| | Environment | Tier | State | Admission | Why | Needs | Cleared by |"
-has "pending: the Why column keeps the rule" "$r" "checks:ci (the checks)"
-r="$(reg stalled "${checks_ci}" pending '{"ci":"pending","total":2,"open":["Glidepath / sbom-","Glidepath / values-"],"failed":[],"wait":{"outcome":"stalled","waited":120,"limit":1200}}')" || fail=1
-has "stalled: says it was queued behind the gate" "$r" "another check had not finished: \`Glidepath / sbom-\`, \`Glidepath / values-\`; it was queued behind this gate (a concurrency limit)"
-r="$(reg failed "${checks_ci}" fail '{"ci":"fail","total":2,"open":[],"failed":["Glidepath / sbom-"],"wait":{"outcome":"complete","waited":30,"limit":1200}}')" || fail=1
+image_bump='[{"subject":"Deployment/app-shop-prod/shop","rule":"image-bump","tier":1}]'
+complete='{"outcome":"complete","waited":30,"limit":1200}'
+
+# ---- OPS-7: complete registers (one call to Clearance per environment), and the result carries the change id and the join.
+run_reg complete "${image_bump}" pass "{\"ci\":\"pass\",\"total\":3,\"open\":[],\"failed\":[],\"wait\":${complete}}"
+expect "complete: registered with Clearance" "$(calls)" 1
+expect "complete: outcome cleared" "$(cat "$FX/outcome")" cleared
+expect "complete: the change id is a result" "$(cat "$FX/ids")" ch-1
+expect "complete: the join is written" "$(jq -r '.[0].id' "$FX/joins")" ch-1
+expect "complete: the report step passes" "$(cat "$FX/report.rc")" 0
+
+# ---- OPS-7: stalled, timeout, incomplete and no recorded wait register nothing and fail, naming what is pending and the /retest.
+not_registered() { # <scenario> <checks-detail json> <text the reason must hold>
+  run_reg "$1" "${checks_ci}" pending "$2"
+  expect "$1: not registered with Clearance" "$(calls)" 0
+  expect "$1: outcome fail" "$(cat "$FX/outcome")" fail
+  expect "$1: no change id" "$(cat "$FX/ids")" ""
+  expect "$1: no join" "$(cat "$FX/joins")" "[]"
+  expect "$1: the check fails (report step exits 1)" "$(cat "$FX/report.rc")" 1
+  has "$1: the comment says it was not registered" "$r" '`clearance-gate`: not registered, other checks have not finished'
+  has "$1: the comment says why" "$r" "$3"
+  has "$1: the comment says to /retest once they finish" "$r" 'Once they have finished, comment `/retest clearance-gate-` here'
+  has "$1: the summary names the /retest" "$(cat "$FX/summary")" "comment /retest clearance-gate- once they finish"
+  has "$1: the log names the /retest" "$(cat "$FX/report.out")" "Comment /retest clearance-gate- once they finish"
+  [[ "$r" != *"| Environment | Tier |"* ]] && echo "ok   $1: no tier table (nothing was classified)" || { echo "FAIL $1: a tier table for an unregistered change"; fail=1; }
+}
+not_registered stalled '{"ci":"pending","total":2,"open":["Glidepath / sbom-","Glidepath / values-"],"failed":[],"wait":{"outcome":"stalled","detail":"a started check showed no change for 600s: Glidepath / sbom-","waited":600,"limit":1200}}' \
+  "a started check showed no change for 600s: Glidepath / sbom-"
+has "stalled: names every pending check" "$(cat "$d/reg-stalled/w/report.md")" '**Still pending (2):** `Glidepath / sbom-`, `Glidepath / values-`'
+has "stalled: the summary names the pending checks" "$(cat "$d/reg-stalled/summary")" '(stalled): `Glidepath / sbom-`, `Glidepath / values-`'
+not_registered timeout '{"ci":"pending","total":3,"open":["Glidepath / sbom-"],"failed":[],"wait":{"outcome":"timeout","waited":1200,"limit":1200}}' \
+  "the gate waited 20m 0s, its limit, and they had not finished"
+has "timeout: names the pending check" "$(cat "$d/reg-timeout/w/report.md")" '**Still pending (1):** `Glidepath / sbom-`'
+not_registered incomplete '{"ci":"pending","total":100,"open":[],"failed":[],"wait":{"outcome":"incomplete","waited":30,"limit":1200}}' \
+  "the check runs could not all be read from GitHub"
+has "incomplete: says the pending set is not known" "$(cat "$d/reg-incomplete/w/report.md")" "**Still pending:** not known"
+not_registered no-wait '{"ci":"pending","total":1,"open":["Glidepath / sbom-"],"failed":[]}' "the wait for the other checks did not record how it ended"
+not_registered no-detail '{}' "the wait for the other checks did not record how it ended"
+
+# ---- after a complete wait, the escalation reasons in plain words.
+run_reg failed "${checks_ci}" fail "{\"ci\":\"fail\",\"total\":2,\"open\":[],\"failed\":[\"Glidepath / sbom-\"],\"wait\":${complete}}"
 has "failed: names the failed check" "$r" 'raised to tier 2: ci was failing when the gate ran (`Glidepath / sbom-` failed)'
-r="$(reg several '[{"subject":"the checks","rule":"checks:ci,render","tier":2},{"subject":"the diff","rule":"lines>500","tier":2}]' pending '{"ci":"pending","total":0,"open":[],"failed":[],"wait":{"outcome":"complete","waited":0,"limit":1200}}')" || fail=1
+has "failed: the table is kept" "$r" "| | Environment | Tier | State | Admission | Why | Needs | Cleared by |"
+has "failed: the Why column keeps the rule" "$r" "checks:ci (the checks)"
+run_reg several '[{"subject":"the checks","rule":"checks:ci,render","tier":2},{"subject":"the diff","rule":"lines>500","tier":2}]' pending "{\"ci\":\"pending\",\"total\":0,\"open\":[],\"failed\":[],\"wait\":${complete}}"
 has "several: one line per named check (ci)" "$r" "raised to tier 2: ci was pending when the gate ran (no other check run had reported on this commit)"
 has "several: one line per named check (render)" "$r" 'raised to tier 2: render was `ok`, not ok'
 has "several: the lines reason" "$r" "raised to tier 2: the diff changes 640 lines, more than the 500 a tier-1 change may"
-r="$(reg incomplete "${checks_ci}" pending '{"ci":"pending","total":100,"open":[],"failed":[],"wait":{"outcome":"incomplete","waited":30,"limit":1200}}')" || fail=1
-has "incomplete: says the check runs could not all be read" "$r" "raised to tier 2: ci was pending when the gate ran (the check runs could not all be read from GitHub, so CI was not known to be done)"
-r="$(reg tier3 '[{"subject":"Secret/app-shop-prod/db","rule":"kind:Secret","tier":3}]' pass '{}')" || fail=1
+run_reg tier3 '[{"subject":"Secret/app-shop-prod/db","rule":"kind:Secret","tier":3}]' pass "{\"wait\":${complete}}"
 has "tier3: a kind" "$r" "raised to tier 3: Secret/app-shop-prod/db is a Secret, a kind the policy puts at tier 3"
-r="$(reg cleared '[{"subject":"Deployment/app-shop-prod/shop","rule":"image-bump","tier":1}]' pass '{}')" || fail=1
+run_reg cleared "${image_bump}" pass "{\"wait\":${complete}}"
 [[ "$r" != *"Why it is above tier 1"* ]] && echo "ok   cleared: no reasons section at tier 1" || { echo "FAIL cleared: a tier-1 change got a reasons section"; fail=1; }
 
 [ $fail -eq 0 ] && echo ok || exit 1

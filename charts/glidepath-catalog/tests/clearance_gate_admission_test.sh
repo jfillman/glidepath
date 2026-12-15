@@ -88,7 +88,7 @@ run() {
   echo '{"ttlDays": 3}' > "$P/clearance.json"
   jq -n --arg pc "${policy_commit}" '{owner: "acme", repo: "gitops-x", pr: 7, head: ("a" * 40), base: ("b" * 40), author: "dana",
     files: [{filename: "hangar-prod/prod/values.yaml", status: "modified", additions: 2, deletions: 1}], looksAgent: false,
-    provenance: null, checkRuns: [], policyCommit: $pc}' > "$P/meta.json"
+    provenance: null, checkRuns: [], checksWait: {outcome: "complete"}, policyCommit: $pc}' > "$P/meta.json"
   echo "hangar-prod|prod|default|true" > "$P/plan.txt"
   gate_chain "$d/task.yaml" "$d/rtask.yaml" clearance-gate "$WORK" "$app"
   cp "$WORK/chain.log" "$WORK/render.log"; cp "$WORK/ingest.rc" "$WORK/render.rc"
