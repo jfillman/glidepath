@@ -4,6 +4,16 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### control-plane: only PaC may set Pipelines-as-Code metadata on PipelineRuns (GO-3, S-2 c)
+
+- New admission policy `cicd-pac-metadata` (Deny, `cicdRunAdmission.pacMetadataActions`): in a -cicd namespace a PipelineRun
+  carrying a `pipelinesascode.tekton.dev/` label or annotation is created only by the PaC controller, and on update such a key is
+  added, changed or removed only by the PaC controller, the PaC watcher or the Tekton pipelines controller (new values
+  `pacWatcherUser`, `tektonControllerUser`; `pacControllerUser` is reused). Updates that leave those keys as they were (cancel,
+  finalizers, status, labels of other prefixes) pass for every identity. Closes the gap where `pipeline-trigger`, which the cdevents
+  broker can impersonate, could create a run with PaC labels that no policy checked and get its gate verdict accepted through the
+  comment-pr path. Tests: `pac_metadata_policy_test.py` (14), in `pipeline-identities-ci`; compiled by `vap-compile-ci`.
+
 ### broker-image-ci: the image bump survives a concurrent push to main
 
 - The bump of `interceptorImage` is applied to main as it is now and retried, as `api-ci` does for `apiImage`. A merge

@@ -57,6 +57,13 @@ cicdRunAdmission:
   # garbage collector, the namespace controller or glidepath-api. Deny from the start:
   # nothing wrote these ConfigMaps before the route.
   gateChildrenActions: [Deny]
+  # cicd-pac-metadata (templates/admission/cicd-pac-metadata.yaml; GO-3, S-2 c): a pipelinesascode.tekton.dev/ label or annotation on a
+  # PipelineRun in a -cicd namespace is added, changed or removed only by Pipelines-as-Code: created by pacControllerUser; on an update,
+  # by pacControllerUser, pacWatcherUser (the queue state) or tektonControllerUser. An update that leaves those keys as they were is
+  # not judged. Deny from the start: no platform identity but PaC sets these keys (docs/admin/security.md, "Pipeline identities").
+  pacMetadataActions: [Deny]
+  pacWatcherUser: system:serviceaccount:tekton-pipelines:pipelines-as-code-watcher
+  tektonControllerUser: system:serviceaccount:tekton-pipelines:tekton-pipelines-controller
   # The storage classes a .tekton file's workspace volumeClaimTemplate may name (it may also leave it unset, which is what the onboarding
   # templates do). Everything else about the template is fixed: ReadWriteOnce, 1 to 20Gi, no dataSource, volumeName or selector.
   workspaceStorageClassNames: []
