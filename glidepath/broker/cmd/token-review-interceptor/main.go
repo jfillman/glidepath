@@ -122,7 +122,7 @@ func main() {
 	mux.HandleFunc("/", handle(clientset))
 	mux.HandleFunc("/github-installation-token", handleGitHubInstallationToken(clientset, dynClient, appCreds))
 	mux.HandleFunc("/policy-bundle", handlePolicyBundle(clientset, dynClient, appCreds, policySrc))
-	mux.HandleFunc("/promoter-token", handlePromoterToken(clientset, appCreds, loadPromoter()))
+	mux.HandleFunc("/promoter-token", handlePromoterToken(clientset, dynClient, appCreds, loadPromoter()))
 	mux.HandleFunc("/github-read-token", handleGitHubReadToken(clientset, dynClient, appCreds, loadGitHubReadCallers()))
 	mux.HandleFunc("/agent-installation-token", handleAgentInstallationToken(clientset, dynClient, loadAgentTokenCallers()))
 	mux.HandleFunc("/agent-pin", handleAgentPin(clientset, dynClient, appCreds))

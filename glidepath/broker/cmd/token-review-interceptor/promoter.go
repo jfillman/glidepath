@@ -1,7 +1,8 @@
 package main
 
 // /promoter-token (ADR-0029 phase 2): the GitHub tokens Glidepath's promote pipeline needs, for that pipeline's
-// ServiceAccount only. Two purposes, each a single-repo token with the fewest permissions that do the job:
+// ServiceAccount only, plus one for the gate orchestrator. Three purposes, each a single-repo token with the fewest
+// permissions that do the job:
 //
 //   - dispatch: the Flight promoter App (a second App, owned by the Flight registry's account) on its one
 //     workflow repo, actions: write. Starting that workflow is the only way anything writes Flight: GHCR refuses App
@@ -10,9 +11,16 @@ package main
 //     check run and PR comment. The caller's namespace owns no Repository CR, so /github-installation-token's ownership rule
 //     cannot apply; this endpoint trusts exactly one ServiceAccount instead, configured, never a namespace.
 //
+//   - gate-checks (gate orchestration GO-2): the platform App on the gitops-<app> repo of the calling run, checks: write
+//     and pull_requests: read, for the gate-orchestrator Pipeline that posts and patches every gate's check run. Unlike
+//     the two above it is not for the promoter: only a ServiceAccount named gate-orchestrator may ask, in the app's own
+//     -cicd namespace, and the repo comes from that namespace's PaC Repository CRs, never from the request
+//     (gateChecksScope).
+//
 // The promoter App's key is mounted here, next to the platform App's, so no Task pod ever holds either key.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -24,6 +32,9 @@ import (
 
 	"github.com/glidepath/broker/token-review-interceptor/internal/githubapp"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -83,8 +94,83 @@ func scopeFor(cfg promoterConfig, caller string, req promoterTokenRequest) (prom
 		}
 		return promoterScope{Owner: req.Owner, Repo: req.Repo,
 			Permissions: map[string]string{"checks": "write", "contents": "read", "pull_requests": "write"}}, http.StatusOK, nil
+	case purposeGateChecks:
+		// Never reached through the handler, which sends gate-checks to gateChecksScope: the promoter is not its caller.
+		return promoterScope{}, http.StatusForbidden, fmt.Errorf("gate-checks tokens are for the %s ServiceAccount only", gateOrchestratorSA)
 	default:
-		return promoterScope{}, http.StatusBadRequest, fmt.Errorf("purpose must be dispatch or release-pr, not %q", req.Purpose)
+		return promoterScope{}, http.StatusBadRequest, fmt.Errorf("purpose must be dispatch, release-pr or gate-checks, not %q", req.Purpose)
+	}
+}
+
+const (
+	purposeGateChecks = "gate-checks"
+	// gateOrchestratorSA is the ServiceAccount the gate-orchestrator Pipeline runs as, in each app's -cicd namespace.
+	gateOrchestratorSA = "gate-orchestrator"
+)
+
+// gateChecksPermissions is the whole permission set of a gate-checks token: post and patch check runs, read the PR.
+func gateChecksPermissions() map[string]string {
+	return map[string]string{"checks": "write", "pull_requests": "read"}
+}
+
+// repoLister lists the PaC Repository CRs in one namespace.
+type repoLister func(namespace string) ([]unstructured.Unstructured, error)
+
+// gateChecksScope is the whole gate-checks decision, pure but for the lister so it is tested as a table.
+//
+//   - The caller is a ServiceAccount named gate-orchestrator (TokenReview's system:serviceaccount:<ns>:gate-orchestrator).
+//     Any other ServiceAccount, the promoter's included, is refused.
+//   - The repo is the app's own gitops repo in the caller's namespace: the one Repository CR named gitops-<name> beside a
+//     Repository CR named <name> (the pair glidepath-app renders for an app with a gitops repo). An extraGitopsRepos CR
+//     (a shared gitops-cluster-* repo, no app CR beside it) is not the run's repo and is never chosen. None, or more
+//     than one, is refused.
+//   - Owner and repo come from that CR's spec.url. The request's owner and repo are optional; if given, they must name
+//     the same repo, so a caller that asks for another repo is refused, never silently handed this one.
+func gateChecksScope(caller string, list repoLister, req promoterTokenRequest) (promoterScope, int, error) {
+	parts := strings.Split(caller, ":")
+	if len(parts) != 4 || parts[0] != "system" || parts[1] != "serviceaccount" || parts[2] == "" || parts[3] != gateOrchestratorSA {
+		return promoterScope{}, http.StatusForbidden, fmt.Errorf("%s may not ask for gate-checks tokens (only a %s ServiceAccount may)", caller, gateOrchestratorSA)
+	}
+	namespace := parts[2]
+	items, err := list(namespace)
+	if err != nil {
+		return promoterScope{}, http.StatusBadGateway, fmt.Errorf("listing Repository CRs in %s: %w", namespace, err)
+	}
+	urls := map[string]string{}
+	for _, item := range items {
+		url, _, _ := unstructured.NestedString(item.Object, "spec", "url")
+		urls[item.GetName()] = url
+	}
+	var found []string
+	for name := range urls {
+		if app, ok := strings.CutPrefix(name, "gitops-"); ok && gitopsRepoPattern.MatchString(name) {
+			if _, hasApp := urls[app]; hasApp {
+				found = append(found, name)
+			}
+		}
+	}
+	if len(found) != 1 {
+		return promoterScope{}, http.StatusForbidden, fmt.Errorf("namespace %s must have exactly one app gitops Repository CR (gitops-<app> beside <app>), found %d", namespace, len(found))
+	}
+	m := githubRepoRE.FindStringSubmatch(urls[found[0]])
+	if m == nil || !ownerPattern.MatchString(m[1]) || !strings.EqualFold(m[2], found[0]) {
+		return promoterScope{}, http.StatusForbidden, fmt.Errorf("Repository CR %s/%s has no GitHub URL for that repo", namespace, found[0])
+	}
+	owner, repo := m[1], m[2]
+	if (req.Owner != "" && !strings.EqualFold(req.Owner, owner)) || (req.Repo != "" && !strings.EqualFold(req.Repo, repo)) {
+		return promoterScope{}, http.StatusForbidden, fmt.Errorf("gate-checks tokens are only for this run's own gitops repo, %s/%s, not %s/%s", owner, repo, req.Owner, req.Repo)
+	}
+	return promoterScope{Owner: owner, Repo: repo, Permissions: gateChecksPermissions()}, http.StatusOK, nil
+}
+
+// namespaceRepos lists the Repository CRs in one namespace, read-only (the broker's existing list RBAC).
+func namespaceRepos(dynClient dynamic.Interface) repoLister {
+	return func(namespace string) ([]unstructured.Unstructured, error) {
+		list, err := dynClient.Resource(repositoryGVR).Namespace(namespace).List(context.Background(), metav1.ListOptions{})
+		if err != nil {
+			return nil, err
+		}
+		return list.Items, nil
 	}
 }
 
@@ -124,7 +210,7 @@ type promoterLoader struct {
 	cfg promoterConfig
 }
 
-func handlePromoterToken(clientset kubernetes.Interface, platformApp *githubapp.Creds, startup promoterConfig) http.HandlerFunc {
+func handlePromoterToken(clientset kubernetes.Interface, dynClient dynamic.Interface, platformApp *githubapp.Creds, startup promoterConfig) http.HandlerFunc {
 	loader := &promoterLoader{cfg: startup}
 	return func(w http.ResponseWriter, r *http.Request) {
 		cfg := loader.withApp()
@@ -150,7 +236,15 @@ func handlePromoterToken(clientset kubernetes.Interface, platformApp *githubapp.
 			fail(http.StatusBadRequest, "request body must be {\"purpose\":..., \"owner\":..., \"repo\":...}")
 			return
 		}
-		scope, code, err := scopeFor(cfg, caller, req)
+		var scope promoterScope
+		var code int
+		var err error
+		if req.Purpose == purposeGateChecks {
+			// Served whether or not the promoter is configured: it is the platform App's, for another caller.
+			scope, code, err = gateChecksScope(caller, namespaceRepos(dynClient), req)
+		} else {
+			scope, code, err = scopeFor(cfg, caller, req)
+		}
 		if err != nil {
 			fail(code, err.Error())
 			return
@@ -175,7 +269,7 @@ func handlePromoterToken(clientset kubernetes.Interface, platformApp *githubapp.
 			fail(http.StatusBadGateway, err.Error())
 			return
 		}
-		log.Printf("promoter token: %s for %s/%s (%v)", req.Purpose, scope.Owner, scope.Repo, scope.Permissions)
+		log.Printf("promoter token: %s for %s on %s/%s (%v)", req.Purpose, caller, scope.Owner, scope.Repo, scope.Permissions)
 		_ = json.NewEncoder(w).Encode(githubInstallationTokenResponse{Token: instToken, ExpiresAt: expiresAt})
 	}
 }

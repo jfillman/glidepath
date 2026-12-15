@@ -4,6 +4,14 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### broker: `gate-checks` purpose on `/promoter-token` (gate orchestration GO-2)
+
+- `/promoter-token` serves a new purpose, `gate-checks`: a platform App installation token with `checks: write` and
+  `pull_requests: read` only, on the one gitops repository of the caller's namespace (the PaC Repository CR
+  `gitops-<app>` beside `<app>`, owner and repo from its `spec.url`, never from the request). Only a ServiceAccount
+  named `gate-orchestrator` may ask; every other caller gets 403. It works with `promoter.enabled` off. Nothing calls
+  it until the orchestrated gate mode ships (docs/admin/registries.md).
+
 ### platform images: `doraExporterImage` and `tektonResultsRelayImage` are pinned by digest (A-35 b, 4/4)
 
 - `platform-images-ci` now writes `doraExporterImage` and `tektonResultsRelayImage` as
