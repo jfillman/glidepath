@@ -35,6 +35,11 @@ func TestTheCheckerRefusesWhatTheAPIServerRefuses(t *testing.T) {
 		{"a regex escape in an ordinary string", `validations: [{expression: "'refs/tags/v1.2.3'.matches('^refs/tags/v[0-9]+\\.[0-9]+$')"}]`, 1},
 		{"the same regex as a raw string", `validations: [{expression: "'refs/tags/v1.2.3'.matches(r'^refs/tags/v[0-9]+\\.[0-9]+$')"}]`, 0},
 		{"an expression that is not a bool", `validations: [{expression: "1 + 1"}]`, 1},
+		// 2026-12-15: cicd-gate-orchestrator-workloads, refused by the API server for a name over the limit
+		{"a matchCondition name over 63 bytes", `matchConditions: [{name: ` + strings.Repeat("a", 64) + `, expression: "true"}]`, 1},
+		{"a matchCondition name of 63 bytes", `matchConditions: [{name: ` + strings.Repeat("a", 63) + `, expression: "true"}]`, 0},
+		{"two matchConditions with one name", `matchConditions: [{name: a, expression: "true"}, {name: a, expression: "true"}]`, 1},
+		{"an auditAnnotations key that is not a name", `auditAnnotations: [{key: "a b", valueExpression: "'x'"}]`, 1},
 	}
 	for _, c := range cases {
 		p := policyFrom(t, "kind: ValidatingAdmissionPolicy\nmetadata: {name: t}\nspec:\n  "+c.spec+"\n")

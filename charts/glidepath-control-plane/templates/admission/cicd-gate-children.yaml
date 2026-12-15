@@ -294,7 +294,7 @@ spec:
         operations: ["CREATE"]
         resources: ["pods"]
   matchConditions:
-    - name: a-taskrun-or-pod-that-names-gate-orchestrator-in-a-cicd-namespace
+    - name: a-workload-that-names-gate-orchestrator-in-a-cicd-namespace
       expression: >-
         has(request.namespace) && request.namespace.matches('^(app|infra)-[a-z0-9-]+-cicd$') && has(object.spec) &&
         ((has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'gate-orchestrator') ||

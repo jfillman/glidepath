@@ -37,7 +37,7 @@ spec:
       description: At most this many gate child runs at once (clearance-gate runs alone, last).
   tasks:
     - name: plan
-      timeout: "10m"
+      timeout: "10m0s"
       taskRef:
         resolver: cluster
         params:
@@ -50,7 +50,7 @@ spec:
         - { name: pr-number, value: $(params.pr-number) }
         - { name: pipeline-run-name, value: $(context.pipelineRun.name) }
     - name: run-gates
-      timeout: "1h50m"
+      timeout: "1h50m0s"
       runAfter: [plan]
       taskRef:
         resolver: cluster

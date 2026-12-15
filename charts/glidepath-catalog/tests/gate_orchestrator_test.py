@@ -764,6 +764,23 @@ class OrchestratorTest(unittest.TestCase):
         self.assertLess(time.time() - t, 15)
         self.assertEqual([x for x in self.w.events_list() if x["t"] == "start"], [])
 
+    def test_every_pipeline_timeout_is_written_as_tekton_stores_it(self):
+        # Tekton's webhook rewrites a duration ("10m" -> "10m0s"), and Argo CD then shows the Pipeline OutOfSync for ever
+        canonical = r"^(([1-9][0-9]*h([0-9]|[1-5][0-9])m|([1-9]|[1-5][0-9])m)?([0-9]|[1-5][0-9])s)$"
+        for good in ("10m0s", "1h50m0s", "1h0m0s", "45s"):
+            self.assertRegex(good, canonical)
+        for bad in ("10m", "1h50m", "60m0s", "1h00m0s", "01s", "90s", "0m5s"):
+            self.assertNotRegex(bad, canonical)
+        seen = 0
+        for d in helm():
+            if d["kind"] != "Pipeline":
+                continue
+            for t in d["spec"].get("tasks", []) + d["spec"].get("finally", []):
+                if "timeout" in t:
+                    seen += 1
+                    self.assertRegex(t["timeout"], canonical, "%s/%s" % (d["metadata"]["name"], t["name"]))
+        self.assertGreater(seen, 0)
+
     def test_run_gates_refuses_a_plan_for_another_commit_or_a_parent_with_another_uid(self):
         p, plan = self.run_plan()
         rc, out = self.run_gates(dict(plan, head=NEWSHA))
