@@ -739,6 +739,31 @@ class OrchestratorTest(unittest.TestCase):
         ev = [e["t"] for e in self.w.events_list() if e["t"] in ("create", "start", "cancel")]
         self.assertEqual(ev, ["create", "cancel"])
 
+    def test_a_child_registered_as_the_budget_ends_is_cancelled_not_started(self):
+        p, plan = self.run_plan()
+        path, env = script_of(self.r["gate-orchestrator-run-gates"], "run-gates", self.w.dir)
+        text = open(path).read()
+        hook = 'if ! wait="$(budget 30)"; then\n'
+        self.assertEqual(text.count(hook), 1)
+        self.assertEqual(text.count("--request-timeout=30s"), 0)
+        # time passes between the 200 and the start: the same moment a slow client or a paused pod would give
+        with open(path, "w") as f:
+            f.write(text.replace(hook, "sleep 3\n" + hook))
+        e = self.w.env(env, REPO_URL=REPO_URL, REVISION=SHA, PLAN=json.dumps(plan), PARALLELISM="1", PARENT=PARENT, PARENT_UID=PARENT_UID, RUN_BUDGET_SECONDS="2")
+        proc = subprocess.run(["bash", path], env=e, capture_output=True, text=True)
+        self.assertNotEqual(proc.returncode, 0)
+        ev = [x for x in self.w.events_list() if x["t"] in ("create", "start", "cancel")]
+        self.assertEqual([x["t"] for x in ev], ["create", "cancel"], proc.stdout + proc.stderr)
+        self.assertEqual(self.last(ev[0]["gate"])["conclusion"], "timed_out")
+
+    def test_the_pause_between_registration_tries_ends_with_the_budget(self):
+        p, plan = self.run_plan()
+        t = time.time()
+        rc, out = self.run_gates(plan, RUN_BUDGET_SECONDS="2", PARALLELISM="1", API_URL="http://127.0.0.1:1", API_RETRY_SECONDS="30")
+        self.assertNotEqual(rc, 0)
+        self.assertLess(time.time() - t, 15)
+        self.assertEqual([x for x in self.w.events_list() if x["t"] == "start"], [])
+
     def test_run_gates_refuses_a_plan_for_another_commit_or_a_parent_with_another_uid(self):
         p, plan = self.run_plan()
         rc, out = self.run_gates(dict(plan, head=NEWSHA))
