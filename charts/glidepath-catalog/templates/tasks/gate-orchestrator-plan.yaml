@@ -160,20 +160,27 @@ spec:
           [[ "${a}" == run || "${a}" == advisory ]] || a=run
           posted="$(check_post "${g}" queued "" "Queued" "Waiting for the gate-orchestrator to start this gate's run (${a})." "${REVISION}" "${PARENT}")" || { rc=1; continue; }
           id="${posted%% *}"; app_id="${posted#* }"
+          # Already green means: this App's NEWEST other check run of the gate on this head is a completed success. An older success under a newer red,
+          # cancelled or still open one is not (a skip would post a green check over it). A list that does not fit one page is not judged: the gate runs.
           prev="$(gh_ "${GITHUB_API}/repos/${OWNER}/${REPO}/commits/${REVISION}/check-runs?per_page=100&filter=all&check_name=$(enc "$(check_name "${g}")")" 2>/dev/null \
-            | jq -r --argjson me "${id}" --arg app "${app_id}" '[.check_runs[] | select((.app.id|tostring) == $app and .conclusion == "success" and .id != $me)][0].id // empty')" || prev=""
+            | jq -r --argjson me "${id}" --arg app "${app_id}" '
+                if (.total_count // 0) > (.check_runs | length) then empty
+                else ([.check_runs[] | select((.app.id|tostring) == $app and .id != $me)] | max_by(.id)) as $last
+                  | if $last.status == "completed" and $last.conclusion == "success" then $last.id else empty end end')" || prev=""
           [[ -n "${app_id}" ]] || prev=""
-          gates="$(jq -c --arg g "${g}" --argjson id "${id}" --arg a "${a}" --arg prev "${prev}" '.[$g] = {id: $id, a: (if $prev == "" then $a else "skip" end), prev: $prev}' <<<"${gates}")"
+          gates="$(jq -c --arg g "${g}" --argjson id "${id}" --arg a "${a}" --arg prev "${prev}" '.[$g] = {id: $id, a: (if $prev == "" then $a else "skip" end), orig: $a, prev: $prev}' <<<"${gates}")"
         done
-        # clearance-gate is skipped only when every other gate is: its input (the other gates' outcome) has not changed
-        if jq -e 'has("clearance-gate") and .["clearance-gate"].a == "skip"' <<<"${gates}" >/dev/null; then
-          if jq -e '[to_entries[] | select(.key != "clearance-gate" and .value.a != "skip")] | length > 0' <<<"${gates}" >/dev/null; then
-            gates="$(jq -c '.["clearance-gate"].a = "run"' <<<"${gates}")"
+        # A gate stays skipped only when its new check run was completed: if that update fails, the gate runs, and its child completes the check.
+        # clearance-gate comes last: it is skipped only when every other gate is, because its input (the other gates' outcome) has then not changed.
+        for g in $(jq -r '[to_entries[] | select(.value.a == "skip") | .key] | (map(select(. != "clearance-gate")) + map(select(. == "clearance-gate")))[]' <<<"${gates}"); do
+          if [[ "${g}" == clearance-gate ]] && jq -e 'any(to_entries[]; .key != "clearance-gate" and .value.a != "skip")' <<<"${gates}" >/dev/null; then
+            gates="$(jq -c --arg g "${g}" '.[$g].a = .[$g].orig' <<<"${gates}")"; continue
           fi
-        fi
-        for g in $(jq -r 'to_entries[] | select(.value.a == "skip") | .key' <<<"${gates}"); do
-          check_patch "$(jq -r --arg g "${g}" '.[$g].id' <<<"${gates}")" completed success "Already green on this head" \
-            "This commit already has a passing ${g} check from the gate-orchestrator (check run $(jq -r --arg g "${g}" '.[$g].prev' <<<"${gates}")), so it was not run again. Push a new commit to run it again." || true
+          if ! check_patch "$(jq -r --arg g "${g}" '.[$g].id' <<<"${gates}")" completed success "Already green on this head" \
+            "This commit already has a passing ${g} check from the gate-orchestrator (check run $(jq -r --arg g "${g}" '.[$g].prev' <<<"${gates}")), so it was not run again. Push a new commit to run it again."; then
+            gates="$(jq -c --arg g "${g}" '.[$g].a = .[$g].orig' <<<"${gates}")"
+            echo "${g}: already green, but its new check run could not be completed: it runs"; continue
+          fi
           echo "skip ${g}: already green on ${REVISION:0:12}"
         done
         gates="$(jq -c 'with_entries(.value |= {id, a})' <<<"${gates}")"

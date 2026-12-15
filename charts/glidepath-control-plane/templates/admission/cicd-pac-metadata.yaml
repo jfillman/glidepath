@@ -1,0 +1,87 @@
+{{- if .Values.cicdRunAdmission.enabled }}
+{{- $c := .Values.cicdRunAdmission }}
+# Only Pipelines-as-Code sets Pipelines-as-Code metadata on a PipelineRun (gate orchestration GO-3, S-2 c; hangar
+# specs/glidepath-gate-orchestration/spec.md).
+#
+# glidepath-api accepts a gate verdict from a run by reading the PR, the commit and the repository from its pipelinesascode.tekton.dev/
+# labels and annotations (internal/gateverdict, comment-pr path): they are the proof that Pipelines-as-Code started it from a pull request
+# of that repository. cicd-run-shape judges only runs the PaC controller creates, so a run created by any other identity was not checked at
+# all. pipeline-trigger (the Triggers' account, which the cdevents broker can impersonate, and the onboarding bootstrap Job) may create
+# PipelineRuns in a -cicd namespace, and one carrying those labels could get a verdict accepted. This policy closes that.
+#
+# What it judges is the PaC metadata ONLY, never the rest of the run: a key of the pipelinesascode.tekton.dev/ prefix, in labels or in
+# annotations, that a request adds, changes or removes.
+#   CREATE  a run carrying any such key must be created by the PaC controller (values pacControllerUser).
+#   UPDATE  compared with oldObject: a key added, changed or removed must be by the PaC controller, the PaC watcher (it moves the queue
+#           state label and annotation and removes the pending status when a slot frees; values pacWatcherUser) or the Tekton pipelines
+#           controller (values tektonControllerUser). An update that leaves every such key as it was (a cancel, a finalizer by Chains
+#           or Tekton Results, an owner reference, a stall label, status, a retention patch) is admitted whoever sends it: a run
+#           that was already carrying them is not this policy's concern, and refusing those would break unrelated writers.
+# glidepath-api's re-run copies none of the keys (pipelineruns.Body keeps four hangar.io/platform.io labels and the origin annotations),
+# Tower now goes through glidepath-api, the cloud deployer and the stalled-pipeline detector (a hangar.io/stall-alerted label) do not touch
+# them, and DELETE (the pruner, the garbage collector) is not matched. The evidence per identity is in docs/admin/security.md.
+#
+# Scope: PipelineRuns in a tenant's -cicd namespace, the same pattern as cicd-run-shape. Deny from the start
+# (cicdRunAdmission.pacMetadataActions). Every expression is has()-guarded, and the matchCondition cannot raise, so a CEL error cannot
+# refuse a request beyond these runs (failurePolicy Fail). oldObject is null on CREATE: it is read only on UPDATE.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cicd-pac-metadata
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "admission"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["tekton.dev"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pipelineruns"]
+  matchConditions:
+    - name: a-pipelinerun-in-a-cicd-namespace
+      expression: "has(request.namespace) && request.namespace.matches(r'^(app|infra)-[a-z0-9-]+-cicd$')"
+  variables:
+    - name: user
+      expression: "has(request.userInfo) && has(request.userInfo.username) ? request.userInfo.username : ''"
+    - name: newLabels
+      expression: "has(object.metadata) && has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: newAnnotations
+      expression: "has(object.metadata) && has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: oldLabels
+      expression: "request.operation == 'UPDATE' && has(oldObject.metadata) && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
+    - name: oldAnnotations
+      expression: "request.operation == 'UPDATE' && has(oldObject.metadata) && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    # A key of the prefix that this request adds, changes or removes (on CREATE oldObject is empty, so every such key counts as added).
+    - name: labelsTouched
+      expression: >-
+        variables.newLabels.exists(k, k.startsWith('pipelinesascode.tekton.dev/') && !(k in variables.oldLabels && variables.oldLabels[k] == variables.newLabels[k])) ||
+        variables.oldLabels.exists(k, k.startsWith('pipelinesascode.tekton.dev/') && !(k in variables.newLabels))
+    - name: annotationsTouched
+      expression: >-
+        variables.newAnnotations.exists(k, k.startsWith('pipelinesascode.tekton.dev/') && !(k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) ||
+        variables.oldAnnotations.exists(k, k.startsWith('pipelinesascode.tekton.dev/') && !(k in variables.newAnnotations))
+    - name: updaters
+      expression: {{ list $c.pacControllerUser $c.pacWatcherUser $c.tektonControllerUser | toJson | squote }}
+  validations:
+    - expression: >-
+        !(variables.labelsTouched || variables.annotationsTouched) ||
+        (request.operation == 'CREATE' ? variables.user == {{ $c.pacControllerUser | quote }} : variables.user in variables.updaters)
+      message: "only Pipelines-as-Code sets pipelinesascode.tekton.dev/ labels and annotations on a PipelineRun: a run created, or a key of that prefix added, changed or removed, by another identity is refused (the Tekton controller and the PaC watcher may update, the PaC controller may create)."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cicd-pac-metadata
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "admission"
+  {{- if not (has "Deny" $c.pacMetadataActions) }}
+  annotations:
+    glidepath.io/enforcement: "NOT ENFORCING: pacMetadataActions has no Deny (docs/admin/security.md, 'Pipeline identities')."
+  {{- end }}
+spec:
+  policyName: cicd-pac-metadata
+  validationActions: {{ $c.pacMetadataActions | toJson }}
+{{- end }}

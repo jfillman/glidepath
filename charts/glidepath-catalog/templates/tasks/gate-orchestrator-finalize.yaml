@@ -49,9 +49,14 @@ spec:
         {{- include "glidepath-catalog.gateOrchestratorLib" . | nindent 8 }}
         parse_repo "${REPO_URL}" || exit 1
         # the children first: they cost cluster time, and do not need GitHub
-        items="$(kubectl get pipelineruns -n "${NAMESPACE}" -l "hangar.io/gates-run=${PARENT}" -o json 2>/dev/null)" || items='{"items":[]}'
+        # (three tries each; what still fails makes this task fail, after the check runs are closed all the same)
+        rc=0
+        retry3() { local i; for i in 1 2 3; do "$@" && return 0; (( i < 3 )) && sleep "${RETRY_SECONDS:-2}"; done; return 1; }
+        list_children() { items="$(kubectl get pipelineruns --request-timeout=30s -n "${NAMESPACE}" -l "hangar.io/gates-run=${PARENT}" -o json 2>/dev/null)"; }
+        cancel_child() { kubectl patch pipelinerun "$1" --request-timeout=30s -n "${NAMESPACE}" --type merge -p '{"spec":{"status":"Cancelled"}}' >/dev/null 2>&1; }
+        retry3 list_children || { orch_log "could not list the child runs of ${PARENT}: any still unfinished keep running"; items='{"items":[]}'; rc=1; }
         for c in $(jq -r '.items[] | select(([.status.conditions[]? | select(.type == "Succeeded")][0].status // "Unknown") == "Unknown" and (.spec.status // "") != "Cancelled") | .metadata.name' <<<"${items}"); do
-          kubectl patch pipelinerun "${c}" -n "${NAMESPACE}" --type merge -p '{"spec":{"status":"Cancelled"}}' >/dev/null 2>&1 && echo "cancelled ${c}" || orch_log "could not cancel ${c}"
+          if retry3 cancel_child "${c}"; then echo "cancelled ${c}"; else orch_log "could not cancel ${c}: it keeps running"; rc=1; fi
         done
         gate_checks_token || exit 1
         conclusion=failure; title="Not finished"; why="The gate-orchestrator stopped (${PIPELINE_STATUS:-unknown}) before this gate finished."
@@ -59,7 +64,6 @@ spec:
           head="$(pr_head "${PR_NUMBER}" 2>/dev/null)" || head=""
           if [[ -n "${head}" && "${head}" != "${REVISION}" ]]; then conclusion=cancelled; title="Superseded"; why="Pull request #${PR_NUMBER}'s head moved to ${head:0:12}; this run was for ${REVISION:0:12}."; fi
         fi
-        rc=0
         for page in 1 2 3 4 5; do
           runs="$(gh_ "${GITHUB_API}/repos/${OWNER}/${REPO}/commits/${REVISION}/check-runs?per_page=100&filter=all&page=${page}")" || { orch_log "could not read the check runs"; exit 1; }
           open="$(jq -c --arg ext "${PARENT}" --arg pre "${PAC_APP_NAME} / " '[.check_runs[] | select(.external_id == $ext and .status != "completed" and (.name | startswith($pre)))]' <<<"${runs}")"

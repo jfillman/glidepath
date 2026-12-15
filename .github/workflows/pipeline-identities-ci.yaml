@@ -41,6 +41,8 @@ jobs:
       - run: charts/glidepath-control-plane/tests/api_image_pin_test.sh
       - run: python3 charts/glidepath-control-plane/tests/values_unique_keys_test.py
       - run: python3 charts/glidepath-control-plane/tests/record_policies_test.py
+      # only Pipelines-as-Code sets pipelinesascode.tekton.dev/ metadata on a PipelineRun (GO-3, S-2 c)
+      - run: python3 charts/glidepath-control-plane/tests/pac_metadata_policy_test.py
       # interceptorImage is written as sha-<short>@sha256:<digest> (A-35 b): the chart renders it unchanged
       - run: charts/glidepath-control-plane/tests/interceptor_image_pin_test.sh
       # no two platform CronJobs share a minute of the hour; the per-app token refresher's minute derives from the app name

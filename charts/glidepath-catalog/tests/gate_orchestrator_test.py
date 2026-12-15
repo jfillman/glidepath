@@ -69,8 +69,12 @@ a = sys.argv[1:]
 st = load()
 if a[0] == "get" and a[1] == "pipelinerun" and "-o" in a and a[a.index("-o") + 1].startswith("jsonpath"):
     print(os.environ.get("FAKE_PARENT_UID", "")); sys.exit(0)
+def fails(what):  # FAKE_<what>_FAILS=<n>: the first n calls fail
+    n = int(os.environ.get("FAKE_%s_FAILS" % what, "0")); k = "n_" + what
+    st[k] = st.get(k, 0) + 1; save(st)
+    if st[k] <= n: print("boom", file=sys.stderr); sys.exit(1)
 if a[0] == "get" and a[1] == "pipelineruns":
-    if os.environ.get("FAKE_LIST_FAILS"): print("boom", file=sys.stderr); sys.exit(1)
+    fails("LIST")
     out = json.load(open(os.environ["FAKE_OUTCOMES"])) if os.path.exists(os.environ.get("FAKE_OUTCOMES", "")) else {}
     for n, r in st["runs"].items():
         s = r["spec"].get("status")
@@ -98,6 +102,7 @@ if a[0] == "create":
 if a[0] == "patch":
     name = a[2]; p = json.loads(a[a.index("-p") + 1]); r = st["runs"].get(name)
     if r is None: print("not found", file=sys.stderr); sys.exit(1)
+    if p["spec"]["status"] is not None: fails("CANCEL")
     if os.environ.get("FAKE_START_FAILS") and r["metadata"]["labels"]["hangar.io/gate"] == os.environ["FAKE_START_FAILS"] and p["spec"]["status"] is None:
         print("denied", file=sys.stderr); sys.exit(1)
     if p["spec"]["status"] is None:
@@ -130,6 +135,9 @@ class World:
                 f.write("projected-%s-token" % n)
         self.checks = {}          # id -> check run
         self.next_id = 1000
+        self.refuse_patch = set()  # check run names whose PATCH GitHub refuses (once each)
+        self.register_delay = 0    # seconds glidepath-api takes to answer a registration
+        self.extra_total = 0       # check runs GitHub counts but does not return (a second page)
         self.head = SHA
         self.plan_verdicts = None  # gate -> (verdict, reason); default n/a, what glidepath-api answers for an accepted claim
         self.refuse_register = set()
@@ -153,6 +161,7 @@ class World:
             def do_POST(self):
                 u = urlparse(self.path); b = self._body()
                 auth = self.headers.get("Authorization", "")
+                if u.path.endswith("/children"): time.sleep(w.register_delay)
                 with w.lock:
                     if u.path == "/promoter-token":
                         w.broker_calls.append((auth, b))
@@ -194,7 +203,10 @@ class World:
                 with w.lock:
                     if not m or int(m.group(1)) not in w.checks or self.headers.get("Authorization") != "Bearer gh-installation-token":
                         return self._send(404, {})
-                    c = w.checks[int(m.group(1))]; c.update(b)
+                    c = w.checks[int(m.group(1))]
+                    if c["name"] in w.refuse_patch:
+                        w.refuse_patch.discard(c["name"]); return self._send(422, {"message": "refused"})
+                    c.update(b)
                     w.ev(t="check-patch", id=c["id"], name=c["name"], status=c["status"], conclusion=c.get("conclusion"))
                     self._send(200, c)
 
@@ -210,7 +222,7 @@ class World:
                     m = re.match(r"^/repos/%s/%s/commits/([0-9a-f]{40})/check-runs$" % (OWNER, REPO), u.path)
                     if m:
                         runs = [c for c in w.checks.values() if c["head_sha"] == m.group(1) and ("check_name" not in q or c["name"] == q["check_name"][0])]
-                        return self._send(200, {"total_count": len(runs), "check_runs": runs})
+                        return self._send(200, {"total_count": len(runs) + w.extra_total, "check_runs": runs})
                 self._send(404, {})
 
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -489,6 +501,60 @@ class OrchestratorTest(unittest.TestCase):
         created = [e["gate"] for e in self.w.events_list() if e["t"] == "create"]
         self.assertNotIn("sast", created); self.assertNotIn("sbom", created); self.assertIn("qa", created)
 
+    def test_an_older_green_check_under_a_newer_red_one_is_not_a_green_gate(self):
+        def end(**red):  # conclude this round's open checks: success, except the gates named
+            for g in self.names:
+                c = self.last(g)
+                if c["status"] != "completed":
+                    c.update(status="completed", conclusion=red.get(g.replace("-", "_"), "success"))
+        self.run_plan(); end(sbom="failure")                       # round 1: all green except sbom (clearance-gate green too)
+        p, plan = self.run_plan()                                  # round 2: sbom and clearance-gate run; clearance-gate ends red
+        self.assertEqual(sorted(g for g, v in plan["gates"].items() if v["a"] != "skip"), ["clearance-gate", "sbom"])
+        end(clearance_gate="failure")
+        p, plan = self.run_plan()                                  # round 3: only the red clearance-gate runs, and its check stays open
+        self.assertEqual([g for g, v in plan["gates"].items() if v["a"] != "skip"], ["clearance-gate"])
+        self.assertEqual(self.last("clearance-gate")["status"], "queued")
+        end()
+        p, plan = self.run_plan()                                  # round 4: its newest check is green now, so everything is skipped
+        self.assertEqual([g for g, v in plan["gates"].items() if v["a"] != "skip"], [])
+
+    def test_only_a_completed_success_as_the_newest_check_is_a_green_gate(self):
+        for status, conclusion in (("in_progress", None), ("completed", "cancelled"), ("completed", "failure")):
+            with self.subTest(status=status, conclusion=conclusion):
+                self.w.checks.clear()
+                self.run_plan(); self.last("sast").update(status="completed", conclusion="success")
+                self.run_plan()                                    # posts a newer sast check (a skip); make it what the subtest says
+                self.last("sast").update(status=status, conclusion=conclusion)
+                p, plan = self.run_plan()
+                self.assertEqual(plan["gates"]["sast"]["a"], "run")
+
+    def test_a_skip_whose_check_cannot_be_completed_runs_the_gate(self):
+        for refused in ("sast", "clearance-gate"):
+            with self.subTest(refused=refused):
+                self.w.checks.clear(); self.run_plan(tbl=table(qa="advisory"))
+                for c in self.w.checks.values(): c.update(status="completed", conclusion="success")
+                self.w.refuse_patch = {"Glidepath / %s-" % refused}
+                p, plan = self.run_plan(tbl=table(qa="advisory"))
+                # the refused gate runs, and clearance-gate with it (its input changes); the others stay skipped
+                self.assertEqual(sorted(g for g, v in plan["gates"].items() if v["a"] != "skip"), sorted({refused, "clearance-gate"}))
+                self.assertEqual(plan["gates"][refused]["a"], "run")
+                self.assertEqual(self.last(refused)["status"], "queued")
+                self.assertEqual(self.last("sbom")["conclusion"], "success")
+                rc, out = self.run_gates(plan)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual((self.last(refused)["status"], self.last(refused)["conclusion"]), ("completed", "success"))
+        self.w.checks.clear(); self.run_plan(tbl=table(qa="advisory"))  # an advisory gate goes back to advisory, not to run
+        for c in self.w.checks.values(): c.update(status="completed", conclusion="success")
+        self.w.refuse_patch = {"Glidepath / qa-"}
+        p, plan = self.run_plan(tbl=table(qa="advisory"))
+        self.assertEqual(plan["gates"]["qa"]["a"], "advisory")
+
+    def test_a_check_list_longer_than_one_page_is_not_judged(self):
+        self.run_plan(); self.last("sast").update(status="completed", conclusion="success")
+        self.w.extra_total = 1
+        p, plan = self.run_plan()
+        self.assertEqual(plan["gates"]["sast"]["a"], "run")
+
     def test_a_green_check_of_another_app_is_not_a_green_gate(self):
         self.run_plan()
         c = self.last("sast"); c.update(status="completed", conclusion="success", app={"id": 999})
@@ -649,6 +715,55 @@ class OrchestratorTest(unittest.TestCase):
         for n in self.names:
             self.assertEqual(self.last(n)["conclusion"], "timed_out", n)
 
+    def test_no_child_is_started_once_the_budget_is_spent(self):
+        p, plan = self.run_plan()
+        self.w.register_delay = 1.2
+        t = time.time()
+        rc, out = self.run_gates(plan, RUN_BUDGET_SECONDS="2", PARALLELISM="11")
+        self.assertNotEqual(rc, 0)
+        created = [e["gate"] for e in self.w.events_list() if e["t"] == "create"]
+        self.assertTrue(1 <= len(created) <= 3, created)          # not all ten, which the free slots allowed
+        self.assertNotIn("clearance-gate", created)
+        self.assertLess(time.time() - t, 30)
+        for n in self.names:
+            self.assertEqual(self.last(n)["status"], "completed", n)
+        self.assertEqual(self.last("clearance-gate")["conclusion"], "timed_out")
+
+    def test_a_registration_does_not_wait_past_the_budget(self):
+        p, plan = self.run_plan()
+        self.w.register_delay = 20
+        t = time.time()
+        rc, out = self.run_gates(plan, RUN_BUDGET_SECONDS="2", PARALLELISM="1")
+        self.assertNotEqual(rc, 0)
+        self.assertLess(time.time() - t, 15)
+        ev = [e["t"] for e in self.w.events_list() if e["t"] in ("create", "start", "cancel")]
+        self.assertEqual(ev, ["create", "cancel"])
+
+    def test_a_child_registered_as_the_budget_ends_is_cancelled_not_started(self):
+        p, plan = self.run_plan()
+        path, env = script_of(self.r["gate-orchestrator-run-gates"], "run-gates", self.w.dir)
+        text = open(path).read()
+        hook = 'if ! wait="$(budget 30)"; then\n'
+        self.assertEqual(text.count(hook), 1)
+        self.assertEqual(text.count("--request-timeout=30s"), 0)
+        # time passes between the 200 and the start: the same moment a slow client or a paused pod would give
+        with open(path, "w") as f:
+            f.write(text.replace(hook, "sleep 3\n" + hook))
+        e = self.w.env(env, REPO_URL=REPO_URL, REVISION=SHA, PLAN=json.dumps(plan), PARALLELISM="1", PARENT=PARENT, PARENT_UID=PARENT_UID, RUN_BUDGET_SECONDS="2")
+        proc = subprocess.run(["bash", path], env=e, capture_output=True, text=True)
+        self.assertNotEqual(proc.returncode, 0)
+        ev = [x for x in self.w.events_list() if x["t"] in ("create", "start", "cancel")]
+        self.assertEqual([x["t"] for x in ev], ["create", "cancel"], proc.stdout + proc.stderr)
+        self.assertEqual(self.last(ev[0]["gate"])["conclusion"], "timed_out")
+
+    def test_the_pause_between_registration_tries_ends_with_the_budget(self):
+        p, plan = self.run_plan()
+        t = time.time()
+        rc, out = self.run_gates(plan, RUN_BUDGET_SECONDS="2", PARALLELISM="1", API_URL="http://127.0.0.1:1", API_RETRY_SECONDS="30")
+        self.assertNotEqual(rc, 0)
+        self.assertLess(time.time() - t, 15)
+        self.assertEqual([x for x in self.w.events_list() if x["t"] == "start"], [])
+
     def test_run_gates_refuses_a_plan_for_another_commit_or_a_parent_with_another_uid(self):
         p, plan = self.run_plan()
         rc, out = self.run_gates(dict(plan, head=NEWSHA))
@@ -694,6 +809,21 @@ class OrchestratorTest(unittest.TestCase):
         proc = subprocess.run(["bash", path], env=e, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(all(c["conclusion"] == "cancelled" for c in self.w.checks.values()))
+
+    def test_finalize_retries_the_child_cleanup_and_fails_when_it_cannot_do_it(self):
+        path, env = script_of(self.r["gate-orchestrator-finalize"], "finalize", self.w.dir)
+        kid = {"metadata": {"name": "gates-abcde-sbom-xxxxx", "labels": {"hangar.io/gate": "sbom"}, "uid": "u"}, "spec": {},
+               "status": {"conditions": [{"type": "Succeeded", "status": "Unknown"}]}}
+        for over, rc, cancelled in (({"FAKE_LIST_FAILS": "2"}, 0, True), ({"FAKE_CANCEL_FAILS": "2"}, 0, True),
+                                    ({"FAKE_LIST_FAILS": "9"}, 1, False), ({"FAKE_CANCEL_FAILS": "9"}, 1, False)):
+            with self.subTest(over=over):
+                self.w.checks.clear(); open(self.w.events, "w").close(); self.run_plan()
+                json.dump({"runs": {kid["metadata"]["name"]: kid}}, open(self.w.state, "w"))
+                e = self.w.env(env, REPO_URL=REPO_URL, REVISION=SHA, PR_NUMBER="17", PARENT=PARENT, PIPELINE_STATUS="Failed", RETRY_SECONDS="0", FAKE_TICKS="99", **over)
+                proc = subprocess.run(["bash", path], env=e, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, rc, proc.stdout + proc.stderr)
+                self.assertEqual("cancel" in [x["t"] for x in self.w.events_list()], cancelled)
+                self.assertTrue(all(c["status"] == "completed" for c in self.w.checks.values()), "the check runs are closed either way")
 
     def test_finalize_does_nothing_when_everything_ended(self):
         p, plan = self.run_plan()

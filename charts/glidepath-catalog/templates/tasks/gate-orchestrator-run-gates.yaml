@@ -104,7 +104,7 @@ spec:
           echo "${1}: ${2}: ${3}"
         }
         cancel_child() { # <child name>: cancelled, never deleted
-          kubectl patch pipelinerun "$1" -n "${NAMESPACE}" --type merge -p '{"spec":{"status":"Cancelled"}}' >/dev/null 2>&1 || orch_log "could not cancel $1"
+          kubectl patch pipelinerun "$1" -n "${NAMESPACE}" --request-timeout=15s --type merge -p '{"spec":{"status":"Cancelled"}}' >/dev/null 2>&1 || orch_log "could not cancel $1"
         }
         stop_all() { # <conclusion> <title> <summary>: cancel what is open, close every open check
           local g c
@@ -131,16 +131,26 @@ spec:
                       + (if $s.workspace then {workspaces: [{name: "gate", volumeClaimTemplate: {spec: {accessModes: ["ReadWriteOnce"], resources: {requests: {storage: "1Gi"}}}}}]} else {} end))}'
         }
 
-        start_gate() { # <gate>: create pending, register, start. Never starts an unregistered child.
-          local g="$1" out name uid reg
-          out="$(child_manifest "${g}" | kubectl create -n "${NAMESPACE}" -f - -o json 2>"${work}/err")" || { conclude "${g}" failure "Could not start" "The child PipelineRun could not be created: $(head -c 400 "${work}/err")"; rc=1; return; }
+        budget() { # <seconds>: that many, or what is left of the budget if that is less; fails when nothing is left
+          local left=$(( deadline - SECONDS ))
+          (( left > 0 )) || return 1
+          echo $(( left < $1 ? left : $1 ))
+        }
+        start_gate() { # <gate>: create pending, register, start. Never starts an unregistered child, nor one whose registration used up the budget.
+          local g="$1" out name uid reg wait
+          wait="$(budget 30)" || return 0   # still pending: the main loop's stop_all closes its check
+          out="$(child_manifest "${g}" | kubectl create --request-timeout="${wait}s" -n "${NAMESPACE}" -f - -o json 2>"${work}/err")" || { conclude "${g}" failure "Could not start" "The child PipelineRun could not be created: $(head -c 400 "${work}/err")"; rc=1; return; }
           name="$(jq -r .metadata.name <<<"${out}")"; uid="$(jq -r .metadata.uid <<<"${out}")"
           st_set "${g}" child "${name}"; st_set "${g}" uid "${uid}"
           if ! reg="$(api_post "/v1/apps/${APP}/pipelineruns/${PARENT}/children" "$(jq -nc --arg n "${name}" --arg u "${uid}" --arg g "${g}" '{name: $n, uid: $u, gate: $g}')" 2>&1)"; then
             cancel_child "${name}"
             conclude "${g}" failure "Not started" "glidepath-api would not register the child run ${name}, so it was cancelled and never started: ${reg:0:400}"; rc=1; return
           fi
-          if ! kubectl patch pipelinerun "${name}" -n "${NAMESPACE}" --type merge -p '{"spec":{"status":null}}' >/dev/null 2>"${work}/err"; then
+          if ! wait="$(budget 30)"; then
+            cancel_child "${name}"
+            conclude "${g}" timed_out "Timed out" "The gate-orchestrator's time budget (${RUN_BUDGET_SECONDS}s) ran out before the child run ${name} was started, so it was cancelled."; rc=1; return
+          fi
+          if ! kubectl patch pipelinerun "${name}" -n "${NAMESPACE}" --request-timeout="${wait}s" --type merge -p '{"spec":{"status":null}}' >/dev/null 2>"${work}/err"; then
             cancel_child "${name}"
             conclude "${g}" failure "Could not start" "The registered child run ${name} could not be started: $(head -c 300 "${work}/err")"; rc=1; return
           fi
@@ -171,7 +181,9 @@ spec:
           done
         }
 
-        deadline=$(( SECONDS + RUN_BUDGET_SECONDS )); last_head="${SECONDS}"; list_fail=0
+        # No child is started once the budget is spent, and a registration does not wait past it: the Task's own timeout is 5 minutes later, and
+        # stop_all needs that time to cancel the children and close the checks.
+        deadline=$(( SECONDS + RUN_BUDGET_SECONDS )); API_DEADLINE="${deadline}"; last_head="${SECONDS}"; list_fail=0
         while :; do
           refresh_token
           if (( SECONDS - last_head >= HEAD_CHECK_SECONDS )); then
@@ -187,11 +199,11 @@ spec:
           # start: the others first, clearance-gate only when no other gate is pending or running
           running="$(gates_in running | grep -c . || true)"
           for g in $(gates_in pending | grep -v '^clearance-gate$' || true); do
-            (( running < PARALLELISM )) || break
+            (( running < PARALLELISM && SECONDS < deadline )) || break
             start_gate "${g}"; [[ "$(st_get "${g}" st)" == running ]] && running=$(( running + 1 ))
           done
           others="$( { gates_in pending; gates_in running; } | grep -v '^clearance-gate$' | grep -c . || true)"
-          if (( others == 0 )) && [[ "$(st_get clearance-gate st)" == pending ]]; then
+          if (( others == 0 && SECONDS < deadline )) && [[ "$(st_get clearance-gate st)" == pending ]]; then
             start_gate clearance-gate
           fi
           open="$( { gates_in pending; gates_in running; } | grep -c . || true)"
