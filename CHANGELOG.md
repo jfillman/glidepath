@@ -51,6 +51,9 @@ Notable changes to Glidepath. Newest first.
 - Failure paths of the orchestrator: a skipped gate whose check run cannot be completed runs instead; no child starts, and no registration waits, past
   `run-gates`' time budget; `finalize` tries the child cleanup three times and fails when it cannot list or cancel them (the check runs are closed
   either way). `cicd-gate-children` refuses a child that leaves a `sourceTasks` task (`render`) without `source-runner`.
+- Fixed, found at the first sync on a cluster: the API server refused `cicd-gate-orchestrator-workloads` (a `matchConditions` name of 65 bytes, the
+  limit is 63), and the Pipeline stayed OutOfSync because its timeouts were not written as Tekton stores them (`10m0s`). `hack/ci/vap-compile` now
+  checks the names of a policy's match conditions and audit annotations as well as its CEL.
 - New catalog Pipeline `gate-orchestrator` with Tasks `gate-orchestrator-plan`, `gate-orchestrator-run-gates` and `gate-orchestrator-finalize`:
   one PaC run per pull request classifies the head once, posts every gate's `Glidepath / <gate>-` check run as the platform App (n/a gates
   neutral and recorded through `gate-plan`, with `image-promotion-` neutral on a non-release head when promotion is on), runs each applicable gate as
