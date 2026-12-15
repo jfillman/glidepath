@@ -77,6 +77,14 @@ Notable changes to Glidepath. Newest first.
 - `timeoutSeconds: 0`, or a tasks budget the step cannot read, still means no wait; the gate then registers only when the other checks had already completed.
 - Tests: `clearance_gate_checks_wait_test.sh` (complete registers; stalled, timeout, incomplete and no recorded wait do not, and fail with the reason; all-queued past the window stalls, a queued check that starts in time does not; a started check's changing output resets the window). The other gate tests' fixtures record a complete wait. Docs: `clearance-gate.md` ("CI's state").
 
+### glidepath-api 0.19.0: a retest skips on Glidepath's own ledger (GO-3 follow-up)
+
+- `gate-plan`'s answer has a new field `headVerdicts`: every gate's newest ledger entry for the commit (verdict, run, when it was created).
+- The gate-orchestrator's plan task skips a gate on a retest only when that entry is `success` and the platform App's newest check run
+  is green too. Before, the check run alone decided, and anything with the App's token can write one. It asks `gate-plan` on every run
+  now, also when no gate is n/a. Without an answer, or without a release record, every gate runs.
+- A gate whose start was cut short by the run's time budget closes as `timed_out`, not `failure`.
+
 ### glidepath-api 0.18.0: gate verdicts from orchestrated child runs (GO-1)
 
 - `POST /v1/apps/{app}/pipelineruns/{name}/children`: the run-gates task of a `gates-` run registers each child PipelineRun it

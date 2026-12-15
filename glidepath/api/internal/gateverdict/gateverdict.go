@@ -422,14 +422,7 @@ func (s *Service) write(ctx context.Context, ns, name, mine string, a *Answer, d
 		if err != nil {
 			return err
 		}
-		sort.Slice(recs, func(i, j int) bool { return recs[i].Name < recs[j].Name })
-		var rec *corev1.ConfigMap
-		for i := range recs {
-			if recs[i].Data["prUrl"] == a.PrURL {
-				rec = &recs[i]
-				break
-			}
-		}
+		rec := recordOf(recs, a.PrURL)
 		if rec == nil && deferred != "" {
 			a.Outcome, a.Reason, a.Verdict = Deferred, deferred, ""
 			return nil
@@ -479,6 +472,17 @@ func (s *Service) write(ctx context.Context, ns, name, mine string, a *Answer, d
 			return err
 		}
 	}
+}
+
+// recordOf is the release record of pull request prURL, the first by name; nil when there is none.
+func recordOf(recs []corev1.ConfigMap, prURL string) *corev1.ConfigMap {
+	sort.Slice(recs, func(i, j int) bool { return recs[i].Name < recs[j].Name })
+	for i := range recs {
+		if recs[i].Data["prUrl"] == prURL {
+			return &recs[i]
+		}
+	}
+	return nil
 }
 
 // ledger is the gate.<sha12>.* entries of data.

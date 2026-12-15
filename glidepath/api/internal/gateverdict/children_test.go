@@ -3,6 +3,7 @@ package gateverdict
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -429,6 +430,40 @@ func TestGatePlanRecordsNAOnlyWhereTheStoredClassificationAgrees(t *testing.T) {
 	pa, err = s.GatePlan(context.Background(), planner, ns, parent,
 		PlanRequest{ChangeKind: "config", ClassificationSource: "api", NotApplicable: []string{"sast"}}, false)
 	if err != nil || pa.Verdicts[0].Outcome != AlreadyRecorded {
+		t.Fatalf("%+v %v", pa, err)
+	}
+}
+
+// A retest asks what the ledger says of every gate on this commit, with nothing to record (an image release has no n/a gate).
+func TestGatePlanAnswersEveryGatesNewestVerdictOnTheHead(t *testing.T) {
+	f, c := orchWorld()
+	s := orchSvc(f, c)
+	s.Classifications = fakeClassifications{c: configPR("manifest")}
+	d := f.records["release-tracking-a"].Data
+	d[key], d[rkey] = "success", "2026-11-20T11:40:00Z gates-first-sast-x "+otherUID
+	d["gate.0123456789ab.sbom"], d["gateRun.0123456789ab.sbom"] = "failure", "2026-11-20T11:41:00Z gates-first-sbom-x "+otherUID
+	d["gate.0123456789ab.qa"] = "success" // no marker: not known whose it is
+	d["gate.ffffffffffff.values"], d["gateRun.ffffffffffff.values"] = "success", "2026-11-20T11:42:00Z gates-old-values-x "+otherUID
+	pa, err := s.GatePlan(context.Background(), planner, ns, parent, PlanRequest{ChangeKind: "image-release", ClassificationSource: "api"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]HeadVerdict{
+		"sast": {Verdict: "success", Run: "gates-first-sast-x", RunCreated: "2026-11-20T11:40:00Z"},
+		"sbom": {Verdict: "failure", Run: "gates-first-sbom-x", RunCreated: "2026-11-20T11:41:00Z"},
+	}
+	if !reflect.DeepEqual(pa.HeadVerdicts, want) || len(pa.Ledger) != 0 || f.patches != 0 {
+		t.Fatalf("%+v ledger %v patches %d", pa.HeadVerdicts, pa.Ledger, f.patches)
+	}
+	// What this call writes is in its answer, stamped with the gates- run.
+	pa, err = s.GatePlan(context.Background(), planner, ns, parent, PlanRequest{ChangeKind: "config", ClassificationSource: "api", NotApplicable: []string{"sast"}}, false)
+	if err != nil || pa.HeadVerdicts["sast"] != (HeadVerdict{Verdict: NA, Run: parent, RunCreated: "2026-11-20T11:49:00Z"}) {
+		t.Fatalf("%+v %v", pa, err)
+	}
+	// A pull request without a release record has no ledger.
+	f.records["release-tracking-a"].Data["prUrl"] = "https://github.com/jfillman/gitops-shop/pull/999"
+	pa, err = s.GatePlan(context.Background(), planner, ns, parent, PlanRequest{ChangeKind: "image-release", ClassificationSource: "api"}, false)
+	if err != nil || pa.HeadVerdicts == nil || len(pa.HeadVerdicts) != 0 {
 		t.Fatalf("%+v %v", pa, err)
 	}
 }

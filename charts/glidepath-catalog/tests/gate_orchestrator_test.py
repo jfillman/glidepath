@@ -11,7 +11,7 @@ children progress each time they are listed). What is shown:
   - a child that fails: its check run fails, the others pass; a child that cannot be registered is never started and its check fails;
   - a refused n/a claim is a failed check, never a neutral one;
   - a superseded head (at plan time, and while running) and a SIGTERM: children cancelled, open checks cancelled;
-  - a retest: a gate with a green check run of this App on the head is skipped, one of another App is not, clearance-gate re-runs unless all are skipped;
+  - a retest: a gate that is success in glidepath-api's ledger and whose newest check run of this App on the head is green is skipped, clearance-gate re-runs unless all are skipped;
   - finalize concludes what is still open and cancels unfinished children;
   - the table of child shapes equals what the fan-out gitops templates pass each gate.
 
@@ -139,6 +139,8 @@ class World:
         self.register_delay = 0    # seconds glidepath-api takes to answer a registration
         self.extra_total = 0       # check runs GitHub counts but does not return (a second page)
         self.head = SHA
+        self.ledger = None         # gate -> verdict on the head; None: what the runs recorded, the newest check that ended success or failure
+        self.refuse_plan = False   # glidepath-api refuses gate-plan
         self.plan_verdicts = None  # gate -> (verdict, reason); default n/a, what glidepath-api answers for an accepted claim
         self.refuse_register = set()
         self.api_calls = []
@@ -176,9 +178,16 @@ class World:
                         if not m:
                             return self._send(404, {})
                         if m.group(2) == "gate-plan":
+                            if w.refuse_plan:
+                                return self._send(403, {"error": "refused"})
                             na = b.get("notApplicable", [])
+                            led = w.ledger
+                            if led is None:
+                                led = {re.sub(r"^Glidepath / (.*)-$", r"\1", c["name"]): c["conclusion"] for c in w.checks.values()
+                                       if c["status"] == "completed" and c.get("conclusion") in ("success", "failure")}
                             vs = [{"gate": g, "verdict": (w.plan_verdicts or {}).get(g, ("n/a", ""))[0], "reason": (w.plan_verdicts or {}).get(g, ("n/a", ""))[1]} for g in na]
-                            return self._send(200, {"sha": SHA, "verdicts": vs, "ledger": {}})
+                            return self._send(200, {"sha": SHA, "verdicts": vs, "ledger": {},
+                                                    "headVerdicts": {g: {"verdict": v, "run": "gates-x-" + g, "runCreated": "2026-12-15T00:00:00Z"} for g, v in led.items()}})
                         st = json.load(open(w.state)) if os.path.exists(w.state) else {"runs": {}}
                         r = st["runs"].get(b.get("name"))
                         if b.get("gate") in w.refuse_register:
@@ -450,7 +459,7 @@ class OrchestratorTest(unittest.TestCase):
             c = self.last(n)
             self.assertEqual((c["name"], c["status"], c["external_id"], c["head_sha"]), ("Glidepath / %s-" % n, "queued", PARENT, SHA))
             self.assertEqual(plan["gates"][n], {"id": c["id"], "a": "run"})
-        self.assertEqual(self.w.api_calls, [])
+        self.assertEqual([b["notApplicable"] for u, a, b in self.w.api_calls], [[]], "one gate-plan call, to read the ledger: nothing is claimed n/a")
         self.assertEqual(self.w.broker_calls[0][1], {"purpose": "gate-checks"})
 
     def test_an_advisory_gate_is_planned_as_advisory(self):
@@ -474,7 +483,7 @@ class OrchestratorTest(unittest.TestCase):
     def test_a_missing_or_unparsable_classification_runs_every_gate(self):
         p, plan = self.run_plan(tbl="not json", kind="", source="")
         self.assertEqual(sorted(plan["gates"]), sorted(self.names))
-        self.assertEqual(self.w.api_calls, [])
+        self.assertEqual([b["notApplicable"] for u, a, b in self.w.api_calls], [[]], "one gate-plan call, to read the ledger: nothing is claimed n/a")
 
     def test_a_run_for_a_head_that_is_no_longer_the_prs_posts_nothing(self):
         self.w.head = NEWSHA
@@ -548,6 +557,30 @@ class OrchestratorTest(unittest.TestCase):
         self.w.refuse_patch = {"Glidepath / qa-"}
         p, plan = self.run_plan(tbl=table(qa="advisory"))
         self.assertEqual(plan["gates"]["qa"]["a"], "advisory")
+
+    def test_a_green_check_the_ledger_does_not_confirm_is_not_a_green_gate(self):
+        self.run_plan()
+        for c in list(self.w.checks.values()):
+            c.update(status="completed", conclusion="success")
+        green = {g: "success" for g in self.names}
+        for name, ledger in (("no entry", {g: v for g, v in green.items() if g != "sast"}), ("failure", dict(green, sast="failure")), ("n/a", dict(green, sast="n/a"))):
+            with self.subTest(name):
+                self.w.ledger = ledger
+                p, plan = self.run_plan()
+                self.assertEqual(sorted(g for g, v in plan["gates"].items() if v["a"] != "skip"), ["clearance-gate", "sast"])
+                for c in self.w.checks.values(): c.update(status="completed", conclusion="success")
+        self.w.ledger = {}                                          # a pull request without a release record: every gate runs
+        p, plan = self.run_plan()
+        self.assertEqual([g for g, v in plan["gates"].items() if v["a"] == "skip"], [])
+
+    def test_the_ledger_is_asked_for_also_when_no_gate_is_na_and_without_an_answer_every_gate_runs(self):
+        p, plan = self.run_plan()
+        self.assertEqual([b["notApplicable"] for u, a, b in self.w.api_calls if u.endswith("/gate-plan")], [[]])
+        for c in list(self.w.checks.values()):
+            c.update(status="completed", conclusion="success")
+        self.w.refuse_plan = True
+        p, plan = self.run_plan()                                   # exit 0: nothing was claimed, so nothing is lost but the skip
+        self.assertEqual([g for g, v in plan["gates"].items() if v["a"] == "skip"], [])
 
     def test_a_check_list_longer_than_one_page_is_not_judged(self):
         self.run_plan(); self.last("sast").update(status="completed", conclusion="success")
@@ -738,6 +771,7 @@ class OrchestratorTest(unittest.TestCase):
         self.assertLess(time.time() - t, 15)
         ev = [e["t"] for e in self.w.events_list() if e["t"] in ("create", "start", "cancel")]
         self.assertEqual(ev, ["create", "cancel"])
+        self.assertEqual({self.last(n)["conclusion"] for n in self.names}, {"timed_out"})   # the registration was cut short: not a gate failure
 
     def test_a_child_registered_as_the_budget_ends_is_cancelled_not_started(self):
         p, plan = self.run_plan()
