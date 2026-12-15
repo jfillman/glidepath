@@ -661,9 +661,14 @@ spec:
         token="$(mint_within "$(( limit - $(elapsed) ))")" || token=""
         # Not waited for: this gate's own runs, and image-promotion's, which the promotion fan-in starts after the required gates (this
         # one where it is required) are green. A gate's check is "<PaC application name> / <gate>-" (catalog pipelinesAsCode).
+        # Also not waited for, by its exact name "<PaC application name> / gates-": in orchestrated mode this gate is a child of the
+        # gates- run (gate-orchestrator), whose own PaC check stays in_progress until run-gates ends, so waiting for it would wait for
+        # this very gate. PaC names that check "<application name> / <generateName>" (provider.GetCheckName, the pipelinerun's
+        # original name with its trailing dash). Only that exact name: not a prefix, so no other check can hide behind it.
         pac_apps={{ include "glidepath-catalog.pacAppNames" . | squote }}
         open_of() { jq -c --argjson apps "${pac_apps}" '[.[] | .name as $n
           | select([$apps[] | (. + " / clearance-gate-"), (. + " / image-promotion-")] | any(. as $p | $n | startswith($p)) | not)
+          | select([$apps[] | . + " / gates-"] | any(. == $n) | not)
           | select(.status != "completed") | {name, status, seen}]'; }
         read_all() { # <deadline, in elapsed seconds>: every page of the head's check runs (GitHub returns at most 100 a page), by then.
           # Fails, printing nothing, when a page cannot be read, there are more than 10 pages, or the deadline comes first: a partial

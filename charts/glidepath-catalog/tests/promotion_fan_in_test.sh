@@ -462,13 +462,27 @@ expect "ip-no-release-change: n/a" "$(na_posts)/$(events)" 1/0
 # the neutral n/a is satisfied wherever the catalog reads image-promotion (glidepath-catalog.neutralOkJq): success, only for n/a.
 ok_jq="$(grep -F '(if .conclusion == "neutral" and' charts/glidepath-catalog/templates/_helpers.tpl | head -1)"
 [[ -n "${ok_jq}" ]] || { echo "FAIL neutralOkJq not found in the rendered detect-bypass-merge"; fail=1; }
-neutral_of() { # <gate> <title>: the conclusion neutralOkJq reads a neutral check as
-  jq -rn --arg g "$1" --arg t "$2" --argjson ext '{"agent-scope":"Clearance / agent-scope"}' \
+neutral_of() { # <gate> <title> [n/a gates, as a JSON array]: the conclusion neutralOkJq reads a neutral check as
+  jq -rn --arg g "$1" --arg t "$2" --argjson ext '{"agent-scope":"Clearance / agent-scope"}' --argjson na "${3:-[]}" \
     "{conclusion: \"neutral\", output: {title: \$t}} | (${ok_jq}) | .conclusion"
 }
 expect "neutralOk: image-promotion n/a reads as success" "$(neutral_of image-promotion 'n/a: not a release PR')" success
 expect "neutralOk: another title stays neutral" "$(neutral_of image-promotion 'something else')" neutral
-expect "neutralOk: a Glidepath gate's neutral n/a stays neutral" "$(neutral_of sbom 'n/a: not a release PR')" neutral
+expect "neutralOk: a Glidepath gate's neutral n/a stays neutral when the classification does not make it n/a" "$(neutral_of sbom 'n/a: not a release PR')" neutral
+# orchestrated mode (GO-3): the plan task posts a completed neutral "n/a: <kind>" for a gate the change makes n/a.
+expect "neutralOk: a gate's neutral n/a reads as success when the classification makes that gate n/a" "$(neutral_of sbom 'n/a: config' '["sbom"]')" success
+expect "neutralOk: ... but only for that gate" "$(neutral_of values 'n/a: config' '["sbom"]')" neutral
+expect "neutralOk: ... and only a title that says n/a" "$(neutral_of sbom 'something else' '["sbom"]')" neutral
+expect "neutralOk: ... an ordinary neutral of an n/a gate is not a pass" "$(neutral_of sbom '' '["sbom"]')" neutral
+failed_of() { jq -rn --arg g sbom --argjson ext '{}' --argjson na '["sbom"]' "{conclusion: \"failure\", output: {title: \"n/a not accepted\"}} | (${ok_jq}) | .conclusion"; }
+expect "neutralOk: ... a failed n/a claim is no neutral at all" "$(failed_of)" failure
+# every reader that applies neutralOkJq binds $na (jq would not compile otherwise), and the lookup that fills it is in the same task.
+for t in comment-pr-check-result wait-for-release-guardrails promote detect-bypass-merge release-log-emit; do
+  r="$(helm template t charts/glidepath-catalog -f charts/glidepath-catalog/tests/values.example.yaml --set promotion.enabled=true --set promotion.pinDigest=true --set registries.flight.namespace=riley-roooo --show-only "templates/tasks/$t.yaml" 2>&1)"
+  uses="$(grep -c 'if .conclusion == "neutral" and' <<<"${r}")"; binds="$(grep -c -- '--argjson na "$(na_json)"' <<<"${r}")"
+  expect "neutralOk: $t binds \$na on every jq that applies it ($uses uses)" "$([[ "${uses}" -gt 0 && "${binds}" -ge "${uses}" ]] && echo yes || echo "no (${uses} uses, ${binds} binds)")" yes
+  expect "neutralOk: $t has na_json defined" "$([[ "${r}" == *"na_json() {"* ]] && echo yes || echo no)" yes
+done
 
 # releaseGuardrailOverridesByApp: image-scan is red (the trixie base CVEs) on every scenario below.
 scan_red() { jq '.check_runs |= map(if .name == "Pipelines as Code CI / image-scan-" then .conclusion = "failure" else . end)' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; }

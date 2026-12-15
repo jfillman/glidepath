@@ -1,0 +1,75 @@
+# catalog/tasks/gate-orchestrator-finalize.yaml
+#
+# Orchestrated gates, GO-3: the `finalize` finally task of the gate-orchestrator Pipeline. Whatever happened to plan or run-gates (a crash, a timeout,
+# a failure before a gate's child existed), no check run of this gates- run stays open: each one still queued or in progress is concluded
+# `cancelled` (the pull request's head moved on) or `failure` (the orchestrator stopped), with the reason, and any child run of this gates- run
+# that has not ended is cancelled. It finds the check runs by their external id (this gates- run's name) on this commit, not from a task result:
+# a result of a task that never ran does not exist. gate-orchestrator cannot patch any run but a child (cicd-gate-children). Does nothing
+# when everything has ended.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: gate-orchestrator-finalize
+  labels:
+    {{- include "glidepath-catalog.labels" . | nindent 4 }}
+    hangar.io/catalog: "true"
+spec:
+  description: Concludes every check run of this gates- run that is still open, and cancels its unfinished children.
+  params:
+    - name: repo-url
+      type: string
+    - name: revision
+      type: string
+    - name: pr-number
+      type: string
+      default: ""
+    - name: pipeline-run-name
+      type: string
+    - name: pipeline-status
+      type: string
+      description: $(tasks.status), the aggregate status of the Pipeline's tasks.
+  volumes:
+    {{- include "glidepath-catalog.gateOrchestratorPromoterVolume" . | nindent 4 }}
+  steps:
+    - name: finalize
+      image: {{ .Values.toolboxImage }}
+      imagePullPolicy: IfNotPresent
+      volumeMounts:
+        - { name: promoter-token, mountPath: /var/run/secrets/promoter, readOnly: true }
+      env:
+        {{- include "glidepath-catalog.gateOrchestratorEnv" . | nindent 8 }}
+        - { name: REPO_URL, value: $(params.repo-url) }
+        - { name: REVISION, value: $(params.revision) }
+        - { name: PR_NUMBER, value: $(params.pr-number) }
+        - { name: PARENT, value: $(params.pipeline-run-name) }
+        - { name: PIPELINE_STATUS, value: $(params.pipeline-status) }
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        {{- include "glidepath-catalog.gateOrchestratorLib" . | nindent 8 }}
+        parse_repo "${REPO_URL}" || exit 1
+        # the children first: they cost cluster time, and do not need GitHub
+        # (three tries each; what still fails makes this task fail, after the check runs are closed all the same)
+        rc=0
+        retry3() { local i; for i in 1 2 3; do "$@" && return 0; (( i < 3 )) && sleep "${RETRY_SECONDS:-2}"; done; return 1; }
+        list_children() { items="$(kubectl get pipelineruns --request-timeout=30s -n "${NAMESPACE}" -l "hangar.io/gates-run=${PARENT}" -o json 2>/dev/null)"; }
+        cancel_child() { kubectl patch pipelinerun "$1" --request-timeout=30s -n "${NAMESPACE}" --type merge -p '{"spec":{"status":"Cancelled"}}' >/dev/null 2>&1; }
+        retry3 list_children || { orch_log "could not list the child runs of ${PARENT}: any still unfinished keep running"; items='{"items":[]}'; rc=1; }
+        for c in $(jq -r '.items[] | select(([.status.conditions[]? | select(.type == "Succeeded")][0].status // "Unknown") == "Unknown" and (.spec.status // "") != "Cancelled") | .metadata.name' <<<"${items}"); do
+          if retry3 cancel_child "${c}"; then echo "cancelled ${c}"; else orch_log "could not cancel ${c}: it keeps running"; rc=1; fi
+        done
+        gate_checks_token || exit 1
+        conclusion=failure; title="Not finished"; why="The gate-orchestrator stopped (${PIPELINE_STATUS:-unknown}) before this gate finished."
+        if [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+          head="$(pr_head "${PR_NUMBER}" 2>/dev/null)" || head=""
+          if [[ -n "${head}" && "${head}" != "${REVISION}" ]]; then conclusion=cancelled; title="Superseded"; why="Pull request #${PR_NUMBER}'s head moved to ${head:0:12}; this run was for ${REVISION:0:12}."; fi
+        fi
+        for page in 1 2 3 4 5; do
+          runs="$(gh_ "${GITHUB_API}/repos/${OWNER}/${REPO}/commits/${REVISION}/check-runs?per_page=100&filter=all&page=${page}")" || { orch_log "could not read the check runs"; exit 1; }
+          open="$(jq -c --arg ext "${PARENT}" --arg pre "${PAC_APP_NAME} / " '[.check_runs[] | select(.external_id == $ext and .status != "completed" and (.name | startswith($pre)))]' <<<"${runs}")"
+          for id in $(jq -r '.[].id' <<<"${open}"); do
+            check_patch "${id}" completed "${conclusion}" "${title}" "${why}" && echo "check run ${id}: ${conclusion}" || rc=1
+          done
+          [[ "$(jq '.check_runs | length' <<<"${runs}")" -ge 100 ]] || break
+        done
+        exit "${rc}"

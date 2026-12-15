@@ -231,7 +231,11 @@ spec:
         def checks_named(gate):
             return [f"{a} / {gate}-" for a in pac_apps]
         not_ci = checks_named("clearance-gate") + checks_named("image-promotion")
-        runs = [r for r in meta.get("checkRuns", []) if not any(r["name"].startswith(n) for n in not_ci)]
+        # Orchestrated mode: this gate is a child of the gates- run, whose own check "<app> / gates-" is in_progress until the run ends.
+        # Left out by its exact name (never a prefix) for the same reason as in clearance-gate-fetch's wait-checks.
+        orchestrator_checks = [f"{a} / gates-" for a in pac_apps]
+        runs = [r for r in meta.get("checkRuns", [])
+                if not any(r["name"].startswith(n) for n in not_ci) and r["name"] not in orchestrator_checks]
         FAILED = ("failure", "cancelled", "timed_out", "action_required", "startup_failure")
         # wait-checks could not read every page of the check runs: what is in hand is not all of them, so CI is not known to be done
         # (the register step then registers nothing: OPS-7).

@@ -180,7 +180,7 @@ spec:
           # the real check-run name includes generateName's own trailing dash. Without
           # this every gate reads back "missing" and bypass="true" fires on every merge -
           # confirmed live 2026-09-06 this was silently broken since 9706649 the day before.
-          conclusion="$(jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g "${gate}" \
+          conclusion="$(jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --argjson na "$(na_json)" --arg g "${gate}" \
             '[.check_runs[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | {{ include "glidepath-catalog.neutralOkJq" . }}][0].conclusion // "missing"' <<<"${checks_json}")"
           # n/a: the gate had nothing to judge (its check is green or never posted). A red check of it stays red.
           if [[ " ${NA_GATES} " == *" ${gate} "* && ( "${conclusion}" == success || "${conclusion}" == missing ) ]]; then conclusion="n/a"; fi

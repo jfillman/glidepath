@@ -1,0 +1,81 @@
+# catalog/pipelines/gate-orchestrator.yaml
+#
+# Orchestrated gates, GO-3 (hangar specs/glidepath-gate-orchestration/spec.md; docs/admin/release-guardrails.md "Orchestrated mode"): one
+# Pipelines-as-Code PipelineRun per pull request, `gates-`, runs this Pipeline in place of the one PipelineRun per gate of fan-out mode.
+#
+#   plan        classify the head once, post every gate's check run (as the platform App), record the n/a gates, say which gates run
+#   run-gates   create each applicable gate's child PipelineRun (the gate's own Pipeline, unchanged) pending, register it with glidepath-api,
+#               start it, keep its check run current; at most `parallelism` at once; clearance-gate last
+#   finalize    (finally) conclude any check run still open, cancel any child still unfinished
+#
+# Runs as the ServiceAccount gate-orchestrator (glidepath-app identity/gate-orchestrator.yaml). Only a run PaC started, of this Pipeline, may name that
+# account (the control plane's cicd-gate-orchestrator-account policy), and the children it creates are limited by cicd-gate-children. The names of this
+# Pipeline's tasks `plan` and `run-gates` and of their Tasks are fixed: glidepath-api's routes check the caller's pod labels against them.
+# Nothing delivers a .tekton file for it until GO-4; with fan-out mode (the default) nothing starts it.
+# The PipelineRun file (GO-4) sets timeouts.tasks above run-gates' 105 minutes (clearance-gate alone may wait 34).
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: gate-orchestrator
+  labels:
+    {{- include "glidepath-catalog.labels" . | nindent 4 }}
+    hangar.io/catalog: "true"
+spec:
+  description: Posts every gate's check run for a pull request and runs the applicable gates as child PipelineRuns, clearance-gate last.
+  params:
+    - name: repo-url
+      type: string
+    - name: revision
+      type: string
+    - name: pr-number
+      type: string
+      default: ""
+      description: "PaC's pull_request_number; on a /retest comment it arrives as template text and the plan task finds the pull request from the commit."
+    - name: parallelism
+      type: string
+      default: "3"
+      description: At most this many gate child runs at once (clearance-gate runs alone, last).
+  tasks:
+    - name: plan
+      timeout: "10m0s"
+      taskRef:
+        resolver: cluster
+        params:
+          - { name: kind, value: task }
+          - { name: name, value: gate-orchestrator-plan }
+          - { name: namespace, value: {{ .Release.Namespace }} }
+      params:
+        - { name: repo-url, value: $(params.repo-url) }
+        - { name: revision, value: $(params.revision) }
+        - { name: pr-number, value: $(params.pr-number) }
+        - { name: pipeline-run-name, value: $(context.pipelineRun.name) }
+    - name: run-gates
+      timeout: "1h50m0s"
+      runAfter: [plan]
+      taskRef:
+        resolver: cluster
+        params:
+          - { name: kind, value: task }
+          - { name: name, value: gate-orchestrator-run-gates }
+          - { name: namespace, value: {{ .Release.Namespace }} }
+      params:
+        - { name: repo-url, value: $(params.repo-url) }
+        - { name: revision, value: $(params.revision) }
+        - { name: plan, value: $(tasks.plan.results.plan) }
+        - { name: parallelism, value: $(params.parallelism) }
+        - { name: pipeline-run-name, value: $(context.pipelineRun.name) }
+        - { name: pipeline-run-uid, value: $(context.pipelineRun.uid) }
+  finally:
+    - name: finalize
+      taskRef:
+        resolver: cluster
+        params:
+          - { name: kind, value: task }
+          - { name: name, value: gate-orchestrator-finalize }
+          - { name: namespace, value: {{ .Release.Namespace }} }
+      params:
+        - { name: repo-url, value: $(params.repo-url) }
+        - { name: revision, value: $(params.revision) }
+        - { name: pr-number, value: $(params.pr-number) }
+        - { name: pipeline-run-name, value: $(context.pipelineRun.name) }
+        - { name: pipeline-status, value: $(tasks.status) }

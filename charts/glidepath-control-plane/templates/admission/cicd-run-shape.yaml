@@ -85,6 +85,8 @@ spec:
       expression: {{ $pushOnly | toJson | squote }}
     - name: anyBranch
       expression: {{ $anyBranch | toJson | squote }}
+    - name: accounts
+      expression: {{ $c.pipelineAccounts | default dict | toJson | squote }}
     - name: patterns
       expression: {{ $c.paramPatterns | toJson | squote }}
     - name: ps
@@ -174,8 +176,8 @@ spec:
       message: "onboarding-resync may only target this application's own gitops repository (https://github.com/<owner>/gitops-<app-name>) under the repository's own owner."
     - expression: >-
         has(object.spec.taskRunTemplate) && has(object.spec.taskRunTemplate.serviceAccountName) &&
-        object.spec.taskRunTemplate.serviceAccountName == 'pipeline-runner'
-      message: "taskRunTemplate.serviceAccountName must be pipeline-runner."
+        object.spec.taskRunTemplate.serviceAccountName == (variables.pipelineName in variables.accounts ? variables.accounts[variables.pipelineName] : 'pipeline-runner')
+      message: "taskRunTemplate.serviceAccountName must be pipeline-runner (cicdRunAdmission.pipelineAccounts names the Pipelines that run as another account: gate-orchestrator)."
     - expression: >-
         variables.specs.all(s, s.all(k, k in ['pipelineTaskName', 'serviceAccountName']) &&
           has(s.serviceAccountName) && has(s.pipelineTaskName) && type(s.pipelineTaskName) == string &&
