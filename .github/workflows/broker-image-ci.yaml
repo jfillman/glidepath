@@ -25,6 +25,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the bump step compares this commit with the one main runs
 
       # The fleet runs both arm64 and amd64 clusters: an amd64-only push crash-looped
       # cdevents-broker-auth on the arm64 dev cluster (2026-10-09). The Dockerfile
@@ -60,14 +62,41 @@ jobs:
       # promotion gates (open-release-pr.yaml/bump-manifest-pr.yaml exist for THOSE, for
       # reasons that don't apply to the platform's own single dev cluster). Uses only the
       # per-run, auto-expiring GITHUB_TOKEN - no persisted PAT/secret for this.
+      #
+      # Applied to main as it is now, not to this run's commit, as api-ci.yaml does: a merge or another image's bump
+      # landing during the build made a plain push fail, and the lab kept the old broker (2026-12-15, #351). An image
+      # older than the one main already runs is not set.
       - name: Bump deployed tag in glidepath-control-plane's own values.yaml
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
         run: |
           set -euo pipefail
-          sed -i "s|^interceptorImage: .*|interceptorImage: ${{ steps.image.outputs.image }}|" \
-            charts/glidepath-control-plane/values.yaml
+          values=charts/glidepath-control-plane/values.yaml
+          mine="$(git rev-parse HEAD)"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git diff --quiet charts/glidepath-control-plane/values.yaml && { echo "interceptorImage already pinned"; exit 0; }
-          git add charts/glidepath-control-plane/values.yaml
-          git commit -m "Bump cdevents-broker-auth image to ${{ steps.image.outputs.image }}"
-          git push
+          for attempt in 1 2 3 4 5; do
+            if ! git fetch -q origin main; then
+              sleep $((attempt * 5))
+              continue
+            fi
+            git checkout -q -B bump origin/main
+            current="$(sed -n 's|^interceptorImage: .*:sha-||p' "${values}" | sed 's|@.*||')"
+            if [[ -n "${current}" ]] && git cat-file -e "${current}^{commit}" 2>/dev/null \
+              && ! git merge-base --is-ancestor "${current}" "${mine}"; then
+              echo "main already runs sha-${current}, which this run's commit does not contain; leaving interceptorImage alone"
+              exit 0
+            fi
+            sed -i "s|^interceptorImage: .*|interceptorImage: ${IMAGE}|" "${values}"
+            if git diff --quiet; then
+              echo "interceptorImage is already ${IMAGE}"
+              exit 0
+            fi
+            git commit -qam "Bump cdevents-broker-auth image to ${IMAGE}"
+            if git push -q origin HEAD:main; then
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          echo "could not push the bump after 5 attempts" >&2
+          exit 1

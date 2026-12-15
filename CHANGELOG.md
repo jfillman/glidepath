@@ -33,6 +33,11 @@ Notable changes to Glidepath. Newest first.
 - Tests: `gate_orchestrator_test.py` (the Tasks' real bash against fakes), `gate_children_admission_test.py` (the policies' CEL, with refusals),
   `gate_orchestrator_identity_test.py`; `vap-compile` compiles the new policies.
 
+### broker-image-ci: the image bump survives a concurrent push to main
+
+- The bump of `interceptorImage` is applied to main as it is now and retried, as `api-ci` does for `apiImage`. A merge
+  landing during the build used to fail the push, so the image was built and never deployed.
+
 ### broker: `gate-checks` purpose on `/promoter-token` (gate orchestration GO-2)
 
 - `/promoter-token` serves a new purpose, `gate-checks`: a platform App installation token with `checks: write` and
