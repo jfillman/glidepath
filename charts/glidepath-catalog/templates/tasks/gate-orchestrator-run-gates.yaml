@@ -104,7 +104,7 @@ spec:
           echo "${1}: ${2}: ${3}"
         }
         cancel_child() { # <child name>: cancelled, never deleted
-          kubectl patch pipelinerun "$1" -n "${NAMESPACE}" --request-timeout=15s --type merge -p '{"spec":{"status":"Cancelled"}}' >/dev/null 2>&1 || orch_log "could not cancel $1"
+          timeout -k 2 15 kubectl patch pipelinerun "$1" -n "${NAMESPACE}" --type merge -p '{"spec":{"status":"Cancelled"}}' >/dev/null 2>&1 || orch_log "could not cancel $1"
         }
         stop_all() { # <conclusion> <title> <summary>: cancel what is open, close every open check
           local g c
@@ -139,7 +139,7 @@ spec:
         start_gate() { # <gate>: create pending, register, start. Never starts an unregistered child, nor one whose registration used up the budget.
           local g="$1" out name uid reg wait
           wait="$(budget 30)" || return 0   # still pending: the main loop's stop_all closes its check
-          out="$(child_manifest "${g}" | kubectl create --request-timeout="${wait}s" -n "${NAMESPACE}" -f - -o json 2>"${work}/err")" || { conclude "${g}" failure "Could not start" "The child PipelineRun could not be created: $(head -c 400 "${work}/err")"; rc=1; return; }
+          out="$(child_manifest "${g}" | timeout -k 2 "${wait}" kubectl create -n "${NAMESPACE}" -f - -o json 2>"${work}/err")" || { conclude "${g}" failure "Could not start" "The child PipelineRun could not be created: $(head -c 400 "${work}/err")"; rc=1; return; }
           name="$(jq -r .metadata.name <<<"${out}")"; uid="$(jq -r .metadata.uid <<<"${out}")"
           st_set "${g}" child "${name}"; st_set "${g}" uid "${uid}"
           if ! reg="$(api_post "/v1/apps/${APP}/pipelineruns/${PARENT}/children" "$(jq -nc --arg n "${name}" --arg u "${uid}" --arg g "${g}" '{name: $n, uid: $u, gate: $g}')" 2>&1)"; then
@@ -150,7 +150,7 @@ spec:
             cancel_child "${name}"
             conclude "${g}" timed_out "Timed out" "The gate-orchestrator's time budget (${RUN_BUDGET_SECONDS}s) ran out before the child run ${name} was started, so it was cancelled."; rc=1; return
           fi
-          if ! kubectl patch pipelinerun "${name}" -n "${NAMESPACE}" --request-timeout="${wait}s" --type merge -p '{"spec":{"status":null}}' >/dev/null 2>"${work}/err"; then
+          if ! timeout -k 2 "${wait}" kubectl patch pipelinerun "${name}" -n "${NAMESPACE}" --type merge -p '{"spec":{"status":null}}' >/dev/null 2>"${work}/err"; then
             cancel_child "${name}"
             conclude "${g}" failure "Could not start" "The registered child run ${name} could not be started: $(head -c 300 "${work}/err")"; rc=1; return
           fi

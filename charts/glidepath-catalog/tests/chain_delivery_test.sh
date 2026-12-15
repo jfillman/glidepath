@@ -52,10 +52,11 @@ fi
 printf '{"eventListener":"cdevents-broker","eventID":"el-%s"}' "$n"
 EOF
 # kubectl: the run's own JSON for `get pipelinerun <name> -o json`, the names in $FX/prs plus $FX/other for a
-# label-selected list. Logs each call to $FX/kubectl.
+# label-selected list. Logs each call to $FX/kubectl. As in a pod, --request-timeout makes it miss the API server.
 cat > "$work/bin/kubectl" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$FX/kubectl"
+[[ " $* " != *" --request-timeout"* ]] || { echo "The connection to the server localhost:8080 was refused" >&2; exit 1; }
 case " $* " in
   *" -l "*)
     cat "$FX/prs" "$FX/other" 2>/dev/null
@@ -68,6 +69,13 @@ esac
 exit 1
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$work/bin/sleep"
+# timeout: logs the deadline and the command to $FX/timeout, then runs the command.
+cat > "$work/bin/timeout" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == -k ]] && shift 2
+echo "$*" >> "$FX/timeout"; shift
+exec "$@"
+EOF
 chmod +x "$work/bin/"*
 
 CHAIN=4f9c2a71-0b3e-4c55-9d1e-6a7b8c9d0e1f
@@ -106,7 +114,8 @@ check delivered "exit 0" eq "$(cat "$FX/rc")" 0
 check delivered "one send" eq "$(count "$FX/sends")" 1
 check delivered "one next-stage run" eq "$(count "$FX/prs")" 1
 check delivered "logs the confirmation" grep -q "delivery confirmed: next stage app-flight-api-cicd/ci-3-release-" "$FX/out"
-check delivered "every Kubernetes read has a bounded request timeout" bash -c '[[ -s "$1" ]] && ! grep -v -E -- "--request-timeout=([1-9]|10)s" "$1"' _ "$FX/kubectl"
+check delivered "every Kubernetes read runs under timeout" eq "$(count "$FX/timeout")" "$(count "$FX/kubectl")"
+check delivered "each deadline is 1 to 10 seconds" bash -c '[[ -s "$1" ]] && ! grep -v -E "^([1-9]|10) kubectl " "$1"' _ "$FX/timeout"
 
 # 2. The I-68 failure: the first two deliveries reach no Trigger. Re-sent until the run exists, exactly one run.
 new_fx lost; echo 2 > "$FX/lose"; run_case lost true Completed '{"outcome":"Completed"}'
