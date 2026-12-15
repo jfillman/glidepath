@@ -426,7 +426,10 @@ func (s *Service) GatePlan(ctx context.Context, c *auth.Caller, ns, name string,
 	}
 	recs, err := s.Store.Records(ctx, ns)
 	if err != nil {
-		return nil, s.hide("the gate ledger could not be read", err)
+		// The verdicts are written: losing them here would turn accepted n/a gates into failed checks. An empty HeadVerdicts skips
+		// nothing, so every applicable gate runs.
+		_ = s.hide("the gate ledger could not be read for headVerdicts", err)
+		return pa, nil
 	}
 	if rec := recordOf(recs, base.PrURL); rec != nil {
 		pa.HeadVerdicts = headVerdicts(rec.Data, base.Sha)

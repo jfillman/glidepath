@@ -1486,7 +1486,7 @@ components:
         prUrl: { type: string }
         headVerdicts:
           type: object
-          description: "Every gate's newest ledger entry for this commit after the call, by gate name, listed in the request or not ({} when the pull request has no release record)"
+          description: "Every gate's newest ledger entry for this commit after the call, by gate name, listed in the request or not ({} when the pull request has no release record, or the ledger could not be read after the verdicts were written)"
           additionalProperties:
             type: object
             required: [verdict, run, runCreated]

@@ -461,10 +461,21 @@ func TestGatePlanAnswersEveryGatesNewestVerdictOnTheHead(t *testing.T) {
 		t.Fatalf("%+v %v", pa, err)
 	}
 	// A pull request without a release record has no ledger.
-	f.records["release-tracking-a"].Data["prUrl"] = "https://github.com/jfillman/gitops-shop/pull/999"
+	f.records["release-tracking-a"].Data["prUrl"] = "https://github.com/example-org/gitops-shop/pull/999"
 	pa, err = s.GatePlan(context.Background(), planner, ns, parent, PlanRequest{ChangeKind: "image-release", ClassificationSource: "api"}, false)
 	if err != nil || pa.HeadVerdicts == nil || len(pa.HeadVerdicts) != 0 {
 		t.Fatalf("%+v %v", pa, err)
+	}
+}
+
+func TestGatePlanKeepsItsVerdictsWhenTheLedgerReadAfterThemFails(t *testing.T) {
+	f, c := orchWorld()
+	s := orchSvc(f, c)
+	s.Classifications = fakeClassifications{c: configPR("manifest")}
+	f.recordsFailAfterPatch = true
+	pa, err := s.GatePlan(context.Background(), planner, ns, parent, PlanRequest{ChangeKind: "config", ClassificationSource: "api", NotApplicable: []string{"sast"}}, false)
+	if err != nil || len(pa.Verdicts) != 1 || pa.Verdicts[0].Verdict != NA || pa.HeadVerdicts == nil || len(pa.HeadVerdicts) != 0 || f.patches != 1 {
+		t.Fatalf("%+v %v patches %d", pa, err, f.patches)
 	}
 }
 
