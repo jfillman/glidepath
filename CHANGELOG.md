@@ -14,6 +14,9 @@ Notable changes to Glidepath. Newest first.
   `release-log-emit`: before, a promotion would have been refused as `neutral`. The plan task accepts glidepath-api's `n/a` verdict for an
   n/a claim (it had looked for `success`, so every accepted claim would have become a failed check). Tests: `clearance_gate_checks_wait_test.sh`,
   `promotion_fan_in_test.sh`, `detect_bypass_merge_test.sh`, `gate_orchestrator_test.py`.
+- Failure paths of the orchestrator: a skipped gate whose check run cannot be completed runs instead; no child starts, and no registration waits, past
+  `run-gates`' time budget; `finalize` tries the child cleanup three times and fails when it cannot list or cancel them (the check runs are closed
+  either way). `cicd-gate-children` refuses a child that leaves a `sourceTasks` task (`render`) without `source-runner`.
 - New catalog Pipeline `gate-orchestrator` with Tasks `gate-orchestrator-plan`, `gate-orchestrator-run-gates` and `gate-orchestrator-finalize`:
   one PaC run per pull request classifies the head once, posts every gate's `Glidepath / <gate>-` check run as the platform App (n/a gates
   neutral and recorded through `gate-plan`, with `image-promotion-` neutral on a non-release head when promotion is on), runs each applicable gate as

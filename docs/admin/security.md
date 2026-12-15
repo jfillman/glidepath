@@ -498,8 +498,8 @@ the start, `cicdRunAdmission.gateChildrenRunActions`, `gateOrchestratorAccountAc
 - **`cicd-gate-orchestrator-workloads`**: TaskRuns and Pods that name the account may be created only by the Tekton controller (`gateWorkloadCreatorUser`).
   Decision on TaskRuns created directly: refused, because the account's tokens (glidepath-api's orchestrator audience, the broker's `gate-checks`) are
   worth having, glidepath-api re-checks the TaskRun and pod it came from, and the controller is the only legitimate maker. The v1beta1 spellings of
-  these fields are judged as v1 (`matchPolicy: Equivalent`). The broker and glidepath-api additionally require the namespace pattern
-  `^(app|infra)-...-cicd$` and the TaskRun that owns the pod.
+  these fields are judged as v1 (`matchPolicy: Equivalent`). The broker and glidepath-api additionally require the TaskRun that owns the pod and an
+  app's CI namespace: `^(app|infra)-[a-z0-9-]{1,62}-cicd$` in the broker, `^(?:app|infra)-([a-z0-9][a-z0-9-]{0,62})-cicd$` in glidepath-api.
 
 What this does not close: a pod created by an identity that can create pods in the namespace outside Tekton is covered only by the workloads policy;
 the S-2 (c) policy for `pipelinesascode.tekton.dev/` keys on any run is its own (`cicd-pac-metadata`).

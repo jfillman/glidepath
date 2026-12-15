@@ -69,8 +69,12 @@ a = sys.argv[1:]
 st = load()
 if a[0] == "get" and a[1] == "pipelinerun" and "-o" in a and a[a.index("-o") + 1].startswith("jsonpath"):
     print(os.environ.get("FAKE_PARENT_UID", "")); sys.exit(0)
+def fails(what):  # FAKE_<what>_FAILS=<n>: the first n calls fail
+    n = int(os.environ.get("FAKE_%s_FAILS" % what, "0")); k = "n_" + what
+    st[k] = st.get(k, 0) + 1; save(st)
+    if st[k] <= n: print("boom", file=sys.stderr); sys.exit(1)
 if a[0] == "get" and a[1] == "pipelineruns":
-    if os.environ.get("FAKE_LIST_FAILS"): print("boom", file=sys.stderr); sys.exit(1)
+    fails("LIST")
     out = json.load(open(os.environ["FAKE_OUTCOMES"])) if os.path.exists(os.environ.get("FAKE_OUTCOMES", "")) else {}
     for n, r in st["runs"].items():
         s = r["spec"].get("status")
@@ -98,6 +102,7 @@ if a[0] == "create":
 if a[0] == "patch":
     name = a[2]; p = json.loads(a[a.index("-p") + 1]); r = st["runs"].get(name)
     if r is None: print("not found", file=sys.stderr); sys.exit(1)
+    if p["spec"]["status"] is not None: fails("CANCEL")
     if os.environ.get("FAKE_START_FAILS") and r["metadata"]["labels"]["hangar.io/gate"] == os.environ["FAKE_START_FAILS"] and p["spec"]["status"] is None:
         print("denied", file=sys.stderr); sys.exit(1)
     if p["spec"]["status"] is None:
@@ -130,6 +135,8 @@ class World:
                 f.write("projected-%s-token" % n)
         self.checks = {}          # id -> check run
         self.next_id = 1000
+        self.refuse_patch = set()  # check run names whose PATCH GitHub refuses (once each)
+        self.register_delay = 0    # seconds glidepath-api takes to answer a registration
         self.extra_total = 0       # check runs GitHub counts but does not return (a second page)
         self.head = SHA
         self.plan_verdicts = None  # gate -> (verdict, reason); default n/a, what glidepath-api answers for an accepted claim
@@ -154,6 +161,7 @@ class World:
             def do_POST(self):
                 u = urlparse(self.path); b = self._body()
                 auth = self.headers.get("Authorization", "")
+                if u.path.endswith("/children"): time.sleep(w.register_delay)
                 with w.lock:
                     if u.path == "/promoter-token":
                         w.broker_calls.append((auth, b))
@@ -195,7 +203,10 @@ class World:
                 with w.lock:
                     if not m or int(m.group(1)) not in w.checks or self.headers.get("Authorization") != "Bearer gh-installation-token":
                         return self._send(404, {})
-                    c = w.checks[int(m.group(1))]; c.update(b)
+                    c = w.checks[int(m.group(1))]
+                    if c["name"] in w.refuse_patch:
+                        w.refuse_patch.discard(c["name"]); return self._send(422, {"message": "refused"})
+                    c.update(b)
                     w.ev(t="check-patch", id=c["id"], name=c["name"], status=c["status"], conclusion=c.get("conclusion"))
                     self._send(200, c)
 
@@ -517,6 +528,27 @@ class OrchestratorTest(unittest.TestCase):
                 p, plan = self.run_plan()
                 self.assertEqual(plan["gates"]["sast"]["a"], "run")
 
+    def test_a_skip_whose_check_cannot_be_completed_runs_the_gate(self):
+        for refused in ("sast", "clearance-gate"):
+            with self.subTest(refused=refused):
+                self.w.checks.clear(); self.run_plan(tbl=table(qa="advisory"))
+                for c in self.w.checks.values(): c.update(status="completed", conclusion="success")
+                self.w.refuse_patch = {"Glidepath / %s-" % refused}
+                p, plan = self.run_plan(tbl=table(qa="advisory"))
+                # the refused gate runs, and clearance-gate with it (its input changes); the others stay skipped
+                self.assertEqual(sorted(g for g, v in plan["gates"].items() if v["a"] != "skip"), sorted({refused, "clearance-gate"}))
+                self.assertEqual(plan["gates"][refused]["a"], "run")
+                self.assertEqual(self.last(refused)["status"], "queued")
+                self.assertEqual(self.last("sbom")["conclusion"], "success")
+                rc, out = self.run_gates(plan)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual((self.last(refused)["status"], self.last(refused)["conclusion"]), ("completed", "success"))
+        self.w.checks.clear(); self.run_plan(tbl=table(qa="advisory"))  # an advisory gate goes back to advisory, not to run
+        for c in self.w.checks.values(): c.update(status="completed", conclusion="success")
+        self.w.refuse_patch = {"Glidepath / qa-"}
+        p, plan = self.run_plan(tbl=table(qa="advisory"))
+        self.assertEqual(plan["gates"]["qa"]["a"], "advisory")
+
     def test_a_check_list_longer_than_one_page_is_not_judged(self):
         self.run_plan(); self.last("sast").update(status="completed", conclusion="success")
         self.w.extra_total = 1
@@ -683,6 +715,30 @@ class OrchestratorTest(unittest.TestCase):
         for n in self.names:
             self.assertEqual(self.last(n)["conclusion"], "timed_out", n)
 
+    def test_no_child_is_started_once_the_budget_is_spent(self):
+        p, plan = self.run_plan()
+        self.w.register_delay = 1.2
+        t = time.time()
+        rc, out = self.run_gates(plan, RUN_BUDGET_SECONDS="2", PARALLELISM="11")
+        self.assertNotEqual(rc, 0)
+        created = [e["gate"] for e in self.w.events_list() if e["t"] == "create"]
+        self.assertTrue(1 <= len(created) <= 3, created)          # not all ten, which the free slots allowed
+        self.assertNotIn("clearance-gate", created)
+        self.assertLess(time.time() - t, 30)
+        for n in self.names:
+            self.assertEqual(self.last(n)["status"], "completed", n)
+        self.assertEqual(self.last("clearance-gate")["conclusion"], "timed_out")
+
+    def test_a_registration_does_not_wait_past_the_budget(self):
+        p, plan = self.run_plan()
+        self.w.register_delay = 20
+        t = time.time()
+        rc, out = self.run_gates(plan, RUN_BUDGET_SECONDS="2", PARALLELISM="1")
+        self.assertNotEqual(rc, 0)
+        self.assertLess(time.time() - t, 15)
+        ev = [e["t"] for e in self.w.events_list() if e["t"] in ("create", "start", "cancel")]
+        self.assertEqual(ev, ["create", "cancel"])
+
     def test_run_gates_refuses_a_plan_for_another_commit_or_a_parent_with_another_uid(self):
         p, plan = self.run_plan()
         rc, out = self.run_gates(dict(plan, head=NEWSHA))
@@ -728,6 +784,21 @@ class OrchestratorTest(unittest.TestCase):
         proc = subprocess.run(["bash", path], env=e, capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(all(c["conclusion"] == "cancelled" for c in self.w.checks.values()))
+
+    def test_finalize_retries_the_child_cleanup_and_fails_when_it_cannot_do_it(self):
+        path, env = script_of(self.r["gate-orchestrator-finalize"], "finalize", self.w.dir)
+        kid = {"metadata": {"name": "gates-abcde-sbom-xxxxx", "labels": {"hangar.io/gate": "sbom"}, "uid": "u"}, "spec": {},
+               "status": {"conditions": [{"type": "Succeeded", "status": "Unknown"}]}}
+        for over, rc, cancelled in (({"FAKE_LIST_FAILS": "2"}, 0, True), ({"FAKE_CANCEL_FAILS": "2"}, 0, True),
+                                    ({"FAKE_LIST_FAILS": "9"}, 1, False), ({"FAKE_CANCEL_FAILS": "9"}, 1, False)):
+            with self.subTest(over=over):
+                self.w.checks.clear(); open(self.w.events, "w").close(); self.run_plan()
+                json.dump({"runs": {kid["metadata"]["name"]: kid}}, open(self.w.state, "w"))
+                e = self.w.env(env, REPO_URL=REPO_URL, REVISION=SHA, PR_NUMBER="17", PARENT=PARENT, PIPELINE_STATUS="Failed", RETRY_SECONDS="0", FAKE_TICKS="99", **over)
+                proc = subprocess.run(["bash", path], env=e, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, rc, proc.stdout + proc.stderr)
+                self.assertEqual("cancel" in [x["t"] for x in self.w.events_list()], cancelled)
+                self.assertTrue(all(c["status"] == "completed" for c in self.w.checks.values()), "the check runs are closed either way")
 
     def test_finalize_does_nothing_when_everything_ended(self):
         p, plan = self.run_plan()
