@@ -165,6 +165,21 @@ expect "n/a: the n/a gates are listed, not passed" "$(grep -o 'n/a for this conf
 # the n/a gates' checks are green when the PaC runs posted them (the not-applicable task): still n/a, still no bypass
 scenario na-config-green ""; classified config '["manifest"]'; run gitops-gate-api
 expect "n/a: green checks of n/a gates are no bypass and still listed n/a" "$(bypass)/$(grep -c "$NA_CONFIG" "$FX/out")" "/1"
+# orchestrated mode (gate orchestration GO-3): the plan task posts a completed NEUTRAL "n/a: <kind>" check for a gate the change makes
+# n/a (a fanout n/a gate's own run is green). It is satisfied, but only for a gate the stored classification makes n/a, and only with
+# that title.
+neutralize() { # <title> <gate>...: those gates' checks become completed neutral checks with that title
+  local t="$1"; shift
+  for g in "$@"; do jq --arg n "Pipelines as Code CI / ${g}-" --arg t "${t}" '.check_runs |= map(if .name == $n then .conclusion = "neutral" | .output = {title: $t} else . end)' "$FX/checks.json" > "$FX/x" && mv "$FX/x" "$FX/checks.json"; done
+}
+scenario na-neutral ""; classified config '["manifest"]'; neutralize "n/a: config" sast image-scan sbom values qa api-compat; run gitops-gate-api
+expect "n/a neutral: the n/a gates' neutral n/a checks are no bypass" "$(bypass)/$(grep -c "$NA_CONFIG" "$FX/out")" "/1"
+scenario na-neutral-applies ""; classified config '["manifest"]'; neutralize "n/a: config" sast image-scan sbom values qa api-compat provenance; run gitops-gate-api
+expect "n/a neutral negative: a neutral n/a of a gate that applies is a bypass" "$(bypass)" "provenance (neutral)"
+scenario na-neutral-plain ""; classified config '["manifest"]'; neutralize "something else" sast; run gitops-gate-api
+expect "n/a neutral negative: a neutral of an n/a gate with another title is a bypass" "$(bypass)" "sast (neutral)"
+scenario na-neutral-noclass ""; neutralize "n/a: config" sast; run gitops-gate-api
+expect "n/a neutral negative: no classification, a neutral n/a is a bypass" "$(bypass)" "sast (neutral)"
 # negative: a gate that applies to a config change (provenance) has no check: still a bypass, and the n/a ones stay skipped.
 scenario na-applies-missing ""; classified config '["manifest"]'; drop sast image-scan sbom values qa api-compat provenance; run gitops-gate-api
 expect "n/a negative: a MISSING check for a gate that applies is still a bypass" "$(bypass)" "provenance (missing)"

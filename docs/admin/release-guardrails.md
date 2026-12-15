@@ -459,6 +459,31 @@ glidepath-api derives the pull request and commit from the **registered parent's
 runs its own classify step (the stored classification: one cheap read) rather than taking the plan's answer on trust: glidepath-api's
 own check stays the authority, and no parameter lets a caller claim a classification.
 
+**The `gates-` run's own check.** PaC reports the `gates-` PipelineRun itself as a check run named `<PaC application name> / gates-`
+(`provider.GetCheckName`: the application name, then the PipelineRun's original name, which for `generateName: gates-` is `gates-`
+with its dash), and it stays `in_progress` until `run-gates` ends. `clearance-gate` runs as a child inside that window, so both of its
+readers leave that exact name out, under each name in `pacAppNames` and nothing wider: `clearance-gate-fetch`'s `wait-checks` (which
+would otherwise wait for it until its limit and never end `complete`, so nothing would be registered) and the `ci` computed in
+`clearance-gate`'s ingest step. A check that only starts with `gates-`, or carries another application name, is an ordinary check. No
+other reader matches it: every other reader selects a gate's check by the exact name `<application> / <gate>-`, and `gates-` is not a gate.
+Fan-out mode has no such check, and its behaviour is unchanged.
+
+**Who reads a gate's check, and the n/a neutral.** In fan-out an n/a gate's own run is a green check. Here it is a completed `neutral`
+check titled `n/a: <change kind>`, which every reader used to read as not satisfied. `glidepath-catalog.neutralOkJq` (promotion fan-in in
+`comment-pr-check-result`, `wait-for-release-guardrails`, `promote`, `detect-bypass-merge`, `release-log-emit`) now reads a neutral as
+`success` for a Glidepath gate only when its title starts with `n/a` **and** the gate is in `$na`: the gates glidepath-api's stored
+classification of this head and the matrix make n/a (`na_lookup`'s `NA_GATES`, the evidence these readers already use for a missing or
+green n/a check). An ordinary neutral, a neutral `n/a` of a gate that applies, and any neutral when glidepath-api did not answer, stay
+not satisfied. glidepath-api itself reads no check runs: its ledger is what the plan's `gate-plan` call wrote. The promotion fan-in
+reads the ledger entry (`n/a`) first and falls back to the check. The readers do not learn the platform App's id (the chart has no such
+value), so the check is the classification, not the App.
+
+**Advice text.** The report and PR comment of `clearance-gate` still say `/retest clearance-gate-`. In this mode that comment starts
+no run (the PaC template for `clearance-gate-` does not exist); `/retest gates-` is the right one, and it re-runs `clearance-gate`
+because its check is not green. The text lives in eight places of `clearance-gate.yaml`, `clearance-gate-fetch.yaml`,
+`comment-pr-check-result.yaml` and `clearance-gate.md`; making it mode-aware needs the mode passed to the child (GO-4, with
+`gates.mode`).
+
 **Retest.** Re-running `gates-` on the same head skips a gate that already has a green (`success`) check run **of the platform
 App** on that commit (another App's check of the same name does not count): its new check run is completed `success` ("Already green
 on this head") and no child is created. `clearance-gate` is re-run unless every other gate was skipped, because its input is the

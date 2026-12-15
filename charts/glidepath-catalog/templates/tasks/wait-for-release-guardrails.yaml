@@ -141,7 +141,7 @@ spec:
             # until timeout regardless of real outcome, even though every sibling gate
             # had genuinely already succeeded. The application name is the current one or an earlier one (catalog
             # pipelinesAsCode), so a check posted before a rename still counts.
-            run_json="$(jq -c --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g "${gate}" \
+            run_json="$(jq -c --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --argjson na "$(na_json)" --arg g "${gate}" \
               '[.check_runs[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | {{ include "glidepath-catalog.neutralOkJq" . }}] | sort_by(.started_at) | last // {}' <<<"${checks_json}")"
             status="$(jq -r '.status // "missing"' <<<"${run_json}")"
             conclusion="$(jq -r '.conclusion // empty' <<<"${run_json}")"

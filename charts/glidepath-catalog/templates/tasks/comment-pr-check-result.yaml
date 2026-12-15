@@ -754,7 +754,7 @@ spec:
         # pipelinesAsCode).
         pac_apps={{ include "glidepath-catalog.pacAppNames" . | squote }}
         ext_checks={{ include "glidepath-catalog.externalChecks" . | squote }}
-        newest() { jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g "$1" \
+        newest() { jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --argjson na "$(na_json)" --arg g "$1" \
           '[.check_runs[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | {{ include "glidepath-catalog.neutralOkJq" . }}] | sort_by(.started_at) | last | if . == null then "missing" elif .status != "completed" then .status else .conclusion end' <<<"${checks}"; }
         waiting=""
         for gate in {{ range (include "glidepath-catalog.guardrails" . | fromJsonArray) }}{{ if and .required (ne .name "image-promotion") }}{{ .name }} {{ end }}{{ end }}; do
@@ -782,7 +782,7 @@ spec:
         [[ -z "${waiting}" ]] || { echo "not every required gate is green on ${head_sha:0:7} yet: ${waiting}"; exit 0; }
         # An image-promotion n/a (this fan-in's own neutral, for a PR that is not a release) is never a promotion: newest() reads it as
         # success for the other readers, so this one leaves it out.
-        newest_real() { jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g "$1" \
+        newest_real() { jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --argjson na "$(na_json)" --arg g "$1" \
           '[.check_runs[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | select((.output.title // "") | startswith("n/a") | not) | {{ include "glidepath-catalog.neutralOkJq" . }}] | sort_by(.started_at) | last | if . == null then "missing" elif .status != "completed" then .status else .conclusion end' <<<"${checks}"; }
         case "$(newest_real image-promotion)" in
           success) echo "already promoted on ${head_sha:0:7}"; exit 0 ;;
@@ -805,7 +805,7 @@ spec:
           all_runs="$(jq -c --argjson more "$(jq -c '.check_runs' <<<"${chunk}")" '. + $more' <<<"${all_runs}")"
           [[ "$(jq -r '.check_runs | length' <<<"${chunk}")" -ge 100 ]] || break
         done
-        attempts="$(jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g image-promotion '[.[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | select((.output.title // "") | startswith("n/a") | not) | {{ include "glidepath-catalog.neutralOkJq" . }}] | length' <<<"${all_runs}")"
+        attempts="$(jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --argjson na "$(na_json)" --arg g image-promotion '[.[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | select((.output.title // "") | startswith("n/a") | not) | {{ include "glidepath-catalog.neutralOkJq" . }}] | length' <<<"${all_runs}")"
         prior=""
         for _ in $(seq 1 10); do
           id="$(printf '%s' "${owner}/${repo}#${pr_number}@${head_sha}#${attempts}" | sha256sum | cut -c1-20)"

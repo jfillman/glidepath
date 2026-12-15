@@ -383,10 +383,12 @@ computes one here) and evaluates the matrix with the gate_plan the Pipelines use
                release); image-release on fallback
   NA_GATES     the gates that are n/a for it, space separated ("" on fallback); gates another App reports are never n/a here
   NA_NOTE      why it fell back
+and na_json prints NA_GATES as a JSON array, for jq's $na (neutralOkJq).
 Fail closed: with no answer nothing is n/a and the kind is image-release, the behaviour before change kinds. Needs
 glidepath-catalog.naEnv's variables and NA_TOKEN_PATH (a ServiceAccount token glidepath-api accepts).
 */ -}}
 {{- define "glidepath-catalog.naLookup" -}}
+na_json() { jq -Rnc --arg s "${NA_GATES:-}" '$s | split(" ") | map(select(. != ""))'; }
 na_lookup() {
   NA_SOURCE=fallback; NA_RAW_KIND=""; NA_KIND=image-release; NA_GATES=""; NA_NOTE=""
   local out code plan
@@ -474,11 +476,16 @@ Needs $apps (pacAppNames), $ext (externalChecks) and $g (the gate) bound by the 
 {{- /*
 glidepath-catalog.neutralOkJq: a neutral conclusion of another App's check (Clearance labels an AI-co-authored person's PR
 `unattested`: a warning, never a failure) reads as success, as GitHub's own required-check evaluation treats neutral.
-Applies only to the gates in $ext; a Glidepath gate's neutral is unchanged, except image-promotion's "n/a: ..." one: the promotion
-fan-in posts that on a PR that is not a release (comment-pr-check-result.yaml), and it is as satisfied as a green check.
+Applies only to the gates in $ext; a Glidepath gate's neutral is unchanged, except two "n/a: ..." ones. image-promotion's: the promotion
+fan-in posts that on a PR that is not a release (comment-pr-check-result.yaml), and it is as satisfied as a green check. And a
+gate's own, in orchestrated mode (gate-orchestrator's plan task posts a completed neutral "n/a: <change kind>" for a gate the change
+makes not applicable, where a fanout gate's own n/a run is green): a neutral titled "n/a..." of a gate in $na, the array of the gates
+glidepath-api's stored classification and the matrix make n/a for this head (na_json, from na_lookup's NA_GATES), reads as success.
+Any other neutral of a Glidepath gate, and a neutral "n/a" of a gate the classification does not make n/a, stays neutral (not
+satisfied). Needs $na bound (--argjson na "$(na_json)").
 */ -}}
 {{- define "glidepath-catalog.neutralOkJq" -}}
-(if .conclusion == "neutral" and ((($ext[$g] // null) != null and ((.output.title // "") | startswith("needs a person") | not)) or ($g == "image-promotion" and ((.output.title // "") | startswith("n/a")))) then .conclusion = "success" else . end)
+(if .conclusion == "neutral" and ((($ext[$g] // null) != null and ((.output.title // "") | startswith("needs a person") | not)) or ($g == "image-promotion" and ((.output.title // "") | startswith("n/a"))) or ((($na // []) | index($g)) != null and ((.output.title // "") | startswith("n/a")))) then .conclusion = "success" else . end)
 {{- end -}}
 
 {{- /*

@@ -146,7 +146,7 @@ spec:
         for g in $(jq -r '.[]' <<<"${na}"); do
           v="$(jq -r --arg g "${g}" '[.[] | select(.gate == $g)][0].verdict // "failure"' <<<"${verdicts}")"
           why="$(jq -r --arg g "${g}" '.[$g] // ""' <<<"${GATE_TABLE}" | sed -e 's/^n\/a:*//')"
-          if [[ "${v}" == success ]]; then
+          if [[ "${v}" == "n/a" ]]; then   # glidepath-api answers n/a for a claim it accepted (GateVerdict.verdict), failure otherwise
             check_post "${g}" completed neutral "n/a: ${kind}" "n/a: not applicable to a ${kind} change${why:+ (${why})}. Nothing runs for it; glidepath-api recorded that in the gate ledger." "${REVISION}" "${PARENT}" >/dev/null || rc=1
           else
             reason="$(jq -r --arg g "${g}" '[.[] | select(.gate == $g)][0].reason // "glidepath-api did not record the n/a claim"' <<<"${verdicts}")"

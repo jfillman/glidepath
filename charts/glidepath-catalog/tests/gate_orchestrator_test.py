@@ -131,7 +131,7 @@ class World:
         self.checks = {}          # id -> check run
         self.next_id = 1000
         self.head = SHA
-        self.plan_verdicts = None  # gate -> (verdict, reason); default success
+        self.plan_verdicts = None  # gate -> (verdict, reason); default n/a, what glidepath-api answers for an accepted claim
         self.refuse_register = set()
         self.api_calls = []
         self.broker_calls = []
@@ -168,7 +168,7 @@ class World:
                             return self._send(404, {})
                         if m.group(2) == "gate-plan":
                             na = b.get("notApplicable", [])
-                            vs = [{"gate": g, "verdict": (w.plan_verdicts or {}).get(g, ("success", ""))[0], "reason": (w.plan_verdicts or {}).get(g, ("success", ""))[1]} for g in na]
+                            vs = [{"gate": g, "verdict": (w.plan_verdicts or {}).get(g, ("n/a", ""))[0], "reason": (w.plan_verdicts or {}).get(g, ("n/a", ""))[1]} for g in na]
                             return self._send(200, {"sha": SHA, "verdicts": vs, "ledger": {}})
                         st = json.load(open(w.state)) if os.path.exists(w.state) else {"runs": {}}
                         r = st["runs"].get(b.get("name"))
