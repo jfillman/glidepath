@@ -52,8 +52,9 @@ n=0
 while IFS= read -r argline; do
   # shellcheck disable=SC2086
   new="$(STUB_DIR="${tmp}/fan" "${RS}" --dry-run ${argline} 2>/dev/null)"; newrc=$?
+  # the old script has no --mode (it would read the flag and its value as two repositories)
   # shellcheck disable=SC2086
-  old="$("${tmp}/old/hack/apply-guardrail-ruleset.sh" --dry-run ${argline} 2>/dev/null)"; oldrc=$?
+  old="$("${tmp}/old/hack/apply-guardrail-ruleset.sh" --dry-run ${argline#--mode fanout } 2>/dev/null)"; oldrc=$?
   if [[ "${new}" == "${old}" && ${newrc} -eq ${oldrc} && -n "${new}" ]]; then n=$((n+1)); else bad "fan-out output differs from the pre-GO-5 script for: ${argline} (rc ${newrc}/${oldrc})"; fi
 done <<EOT
 x/y
@@ -108,9 +109,11 @@ contains "refused: ${name} (and the missing gate files)" "${err}" "no .tekton/pu
 for d in fanold orchold fanname orchname fanmiss orchmiss fanempty fan2; do mkdir -p "${tmp}/${d}"; done
 cp "${tmp}"/fan/* "${tmp}/fanold/"; cp "${tmp}"/fan/* "${tmp}/fanname/"; cp "${tmp}"/fan/* "${tmp}/fanmiss/"; cp "${tmp}"/fan/* "${tmp}/fanempty/"; cp "${tmp}"/fan/* "${tmp}/fan2/"
 cp "${tmp}"/orch/* "${tmp}/orchold/"; cp "${tmp}"/orch/* "${tmp}/orchname/"; cp "${tmp}/orch/pull-request-merged.yaml" "${tmp}/orchmiss/"
-edit_file "${tmp}/orchold/pull-request-gates.yaml" "s#target_branch == \"main\"'#target_branch == \"main\" \&\& head.ref.startsWith(\"release-\")'#"
-cp "${tmp}/orchold/pull-request-gates.yaml" "${tmp}/fanold/pull-request-sast.yaml"
-if grep -q 'release-' "${tmp}/orchold/pull-request-gates.yaml"; then ok "fixture: the old trigger is written"; else bad "fixture: the old trigger was not written"; fi
+# only the trigger is old: the file keeps its own generateName, so the trigger is the one reason to refuse it (the mutation below relies on that)
+for f in orchold/pull-request-gates.yaml fanold/pull-request-sast.yaml; do
+  edit_file "${tmp}/${f}" "s#target_branch == \"main\"'#target_branch == \"main\" \&\& head.ref.startsWith(\"release-\")'#"
+done
+if grep -q 'startsWith("release-")' "${tmp}/orchold/pull-request-gates.yaml" && grep -q 'startsWith("release-")' "${tmp}/fanold/pull-request-sast.yaml"; then ok "fixture: the old trigger is written"; else bad "fixture: the old trigger was not written"; fi
 name="a trigger older than CG-8 (orchestrated)"; run "${RS}" "${tmp}/orchold" "${orch_args[@]}" x/gitops-a; refused "not the current one"
 contains "refused: ${name} (names the file)" "${err}" ".tekton/pull-request-gates.yaml has the trigger"
 name="a trigger older than CG-8 (fan-out)"; run "${RS}" "${tmp}/fanold" --dry-run x/gitops-a; refused "not the current one"
@@ -145,7 +148,7 @@ name="a truncated listing (orchestrated)"; STUB_TRUNCATE_TREE=1 run "${RS}" "${t
 run "${RS}" "${tmp}/orch" "${orch_args[@]}" x/gitops-a
 if [[ "$(calls)" -gt 0 ]]; then ok "dry run: the guard read the repository ($(calls) calls)"; else bad "dry run: no read calls were made"; fi
 expect "dry run: no write call (no -X, --input or field)" "$(writes)" 0
-expect "dry run: every call is a plain GET of repos/" "$(grep -vcE '^api (-H [^ ]+ )?repos/[^ ]+$' "${STUB_LOG}" || true)" 0
+expect "dry run: every call is a plain GET of repos/" "$(grep -vcE '^api (-H Accept: [^ ]+ )?repos/[^ ]+$' "${STUB_LOG}" || true)" 0
 
 # ---- applying
 run "${RS}" "${tmp}/orch" --mode orchestrated --platform-app-id ${PLAT} x/gitops-a
