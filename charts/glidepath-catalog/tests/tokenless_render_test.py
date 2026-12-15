@@ -578,7 +578,7 @@ class Ingest(unittest.TestCase):
         open(os.path.join(b, "trusted", "plan.txt"), "w").write(plan)
         json.dump({"owner": "o", "repo": "gitops-x", "pr": 7, "head": "a" * 40, "base": "b" * 40, "author": "dana",
                    "files": [{"filename": "hangar-prod/prod/release.yaml", "status": "modified", "additions": 1, "deletions": 1}],
-                   "looksAgent": False, "provenance": None, "checkRuns": [], "policyCommit": ""}, open(os.path.join(b, "trusted", "meta.json"), "w"))
+                   "looksAgent": False, "provenance": None, "checkRuns": [], "checksWait": {"outcome": "complete"}, "policyCommit": ""}, open(os.path.join(b, "trusted", "meta.json"), "w"))
         os.makedirs(os.path.join(b, "trusted", "policies"))
         open(os.path.join(b, "trusted", "policies", "unreadable"), "w").close()
         lines = []
@@ -894,7 +894,7 @@ class DigestEquality(unittest.TestCase):
             open(os.path.join(base, "trusted", "plan.txt"), "w").write("hangar-prod|prod|default|true\n")
             json.dump({"owner": "jfillman", "repo": "gitops-x", "pr": 7, "head": "a" * 40, "base": "b" * 40, "author": "dana",
                        "files": [{"filename": "hangar-prod/prod/release.yaml", "status": "modified", "additions": 1, "deletions": 1}],
-                       "looksAgent": False, "provenance": None, "checkRuns": [], "policyCommit": ""}, open(os.path.join(base, "trusted", "meta.json"), "w"))
+                       "looksAgent": False, "provenance": None, "checkRuns": [], "checksWait": {"outcome": "complete"}, "policyCommit": ""}, open(os.path.join(base, "trusted", "meta.json"), "w"))
             os.makedirs(os.path.join(base, "trusted", "policies"))
             open(os.path.join(base, "trusted", "policies", "unreadable"), "w").close()
             os.makedirs(os.path.join(base, "xrds"))

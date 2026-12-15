@@ -4,6 +4,13 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### clearance-gate registers only after every other gate has finished (OPS-7, #335)
+
+- The register step of `clearance-gate` registers a change with Clearance only when `clearance-gate-fetch`'s `wait-checks` ended `complete`, so the first registration of a change carries CI's final `ci` value. Before, a wait that ended `stalled`, `timeout` or `incomplete` registered `ci: pending`; Clearance held the change at tier 2, and a later `/retest` re-registered the same change id at the same tier (#335). Now any other end (or no recorded wait) registers nothing, writes no join, and fails the check: the PR comment and the check's summary name the checks still pending and say to comment `/retest clearance-gate-` once they finish.
+- **`wait-checks` stops early for two stall reasons, each after `clearanceGate.checksWait.stallSeconds` (now 600, was 120; `0` never stops early).** (1) A check that has started (`in_progress`) shows no change (status, start time, its output's title and sizes). (2) Every open check is queued, waiting or requested and none is in progress, continuously for the window (it restarts when any check is in progress or the open set or a status changes): at a Pipelines-as-Code `concurrency_limit` of 1 or 2 this gate holds the slot the queued checks need, so waiting the full limit would only fail late. Either ends the wait `stalled` (nothing registered, check fails, pending checks named with the `/retest clearance-gate-` instruction). A queued check that starts before the window ends does not stall.
+- `timeoutSeconds: 0`, or a tasks budget the step cannot read, still means no wait; the gate then registers only when the other checks had already completed.
+- Tests: `clearance_gate_checks_wait_test.sh` (complete registers; stalled, timeout, incomplete and no recorded wait do not, and fail with the reason; all-queued past the window stalls, a queued check that starts in time does not; a started check's changing output resets the window). The other gate tests' fixtures record a complete wait. Docs: `clearance-gate.md` ("CI's state").
+
 ### glidepath-api 0.18.0: gate verdicts from orchestrated child runs (GO-1)
 
 - `POST /v1/apps/{app}/pipelineruns/{name}/children`: the run-gates task of a `gates-` run registers each child PipelineRun it

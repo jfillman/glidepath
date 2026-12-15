@@ -36,6 +36,10 @@
 #   register  (toolbox)          POST /v1/clearances per environment with the verifier token; the answer is the
 #                                change's state: cleared (green), holding (red until people clear it in Tower, then
 #                                /retest clearance-gate-), denied (red, the rule). The report goes to the PR comment.
+#                                OPS-7 (glidepath#335): only when clearance-gate-fetch's wait for the other checks ended
+#                                `complete`, so a change's first registration carries CI's final state. Any other end
+#                                (stalled, timeout, incomplete, or none recorded) registers nothing and fails the check,
+#                                naming the checks still pending, for a `/retest clearance-gate-` once they finish.
 #   report    (toolbox)          exits 1 when any environment holds or is denied (a failed step's results are not
 #                                reported, so the verdict is written first)
 #
@@ -229,7 +233,8 @@ spec:
         not_ci = checks_named("clearance-gate") + checks_named("image-promotion")
         runs = [r for r in meta.get("checkRuns", []) if not any(r["name"].startswith(n) for n in not_ci)]
         FAILED = ("failure", "cancelled", "timed_out", "action_required", "startup_failure")
-        # wait-checks could not read every page of the check runs: what is in hand is not all of them, so CI is not known to be done.
+        # wait-checks could not read every page of the check runs: what is in hand is not all of them, so CI is not known to be done
+        # (the register step then registers nothing: OPS-7).
         partial = ((meta.get("checksWait") or {}).get("outcome") == "incomplete")
         def status_of(names):
             if not names and partial:
@@ -438,20 +443,14 @@ spec:
         }
         # One line per reason above tier 1, per environment row ($d: /work/checks-detail.json). No single quote in it.
         REASONS_JQ='
-          def dur: if . >= 60 then "\(. / 60 | floor)m \(. % 60)s" else "\(.)s" end;
           def some: map("`" + . + "`") | if length > 3 then (.[0:3] | join(", ")) + " and \(length - 3) more" else join(", ") end;
           def check_words($c; $v):
             if $c == "ci" then
-              if $v == "pending" and ($d.wait.outcome // "") == "incomplete" and (($d.open // []) | length) == 0 then
-                "ci was pending when the gate ran (the check runs could not all be read from GitHub, so CI was not known to be done)"
-              elif $v == "pending" then
+              # Registered only after the wait ended complete (OPS-7): pending here means no other check had reported at all.
+              if $v == "pending" then
                 "ci was pending when the gate ran ("
                 + (if ($d.open // []) | length > 0 then "another check had not finished: " + ($d.open | some)
-                   else "no other check run had reported on this commit" end)
-                + (if ($d.wait.outcome // "") == "timeout" then "; the gate waited \($d.wait.waited | dur), its limit, for it"
-                   elif ($d.wait.outcome // "") == "stalled" then "; it was queued behind this gate (a concurrency limit) and could not start until the gate ended"
-                   elif ($d.wait.outcome // "") == "incomplete" then "; the check runs could not all be read from GitHub, so CI was not known to be done"
-                   else "" end) + ")"
+                   else "no other check run had reported on this commit" end) + ")"
               elif $v == "fail" then "ci was failing when the gate ran (" + (if ($d.failed // []) | length > 0 then ($d.failed | some) + " failed" else "a check failed" end) + ")"
               else "ci was \($v // "not sent") when the gate ran" end
             elif $c == "provenance" then "provenance was `\($v // "not sent")`: Clearance clears by policy only a confirmed agent, a person (not-agent) or an unattested person"
@@ -489,6 +488,58 @@ spec:
         if [[ -z "${CLEARANCE_URL}" ]]; then
           echo "FAIL: clearance-gate - no Clearance on this cluster (agentGates.clearanceUrl is empty), and this PR changes a protected environment" > /work/report
           write_results fail "no Clearance to register the change with"; printf 1 > /work/failed; exit 0
+        fi
+        # The report ConfigMap comment-pr-check-result posts (owned by the PipelineRun). <title>: the comment's first line.
+        write_report_cm() {
+          [[ -n "${PIPELINE_RUN}" ]] || return 0
+          local uid
+          uid="$(kubectl get pipelinerun "${PIPELINE_RUN}" -n "${NAMESPACE}" -o jsonpath='{.metadata.uid}' 2>/dev/null)"
+          kubectl create configmap "gate-report-${PIPELINE_RUN}" -n "${NAMESPACE}" \
+            --from-file=body="${report}" --from-literal=title="$1" --dry-run=client -o json \
+            | jq --arg run "${PIPELINE_RUN}" --arg uid "${uid}" \
+                '.metadata.labels = {"glidepath.io/gate-report": "clearance-gate", "tekton.dev/pipelineRun": $run}
+                 | if $uid != "" then .metadata.ownerReferences = [{apiVersion: "tekton.dev/v1", kind: "PipelineRun", name: $run, uid: $uid}] else . end' \
+            | kubectl apply -f - >/dev/null || echo "warning: could not write the report ConfigMap; the PR comment falls back to the summary" >&2
+        }
+        # OPS-7 (glidepath#335): register only once every other check on the head has completed (clearance-gate-fetch's wait ended
+        # `complete`), so the first registration of a change carries CI's final state. Clearance keeps the tier of a change id it
+        # has seen, so a registration with ci=pending would hold the change at tier 2 even after a /retest with every check green.
+        # Any other end of the wait (stalled, timeout, incomplete, or none recorded: fail closed) registers nothing, writes no join,
+        # and fails the check with the checks still pending named; a /retest once they finish registers the change fresh.
+        wait_outcome="$(jq -r '.wait.outcome // "none"' /work/checks-detail.json 2>/dev/null)" || wait_outcome=none
+        if [[ "${wait_outcome}" != complete ]]; then
+          pending="$(jq -r '(.open // []) | map("`" + . + "`") | join(", ")' /work/checks-detail.json 2>/dev/null)" || pending=""
+          npending="$(jq -r '(.open // []) | length' /work/checks-detail.json 2>/dev/null)" || npending=0
+          waited="$(jq -r '.wait.waited // 0' /work/checks-detail.json 2>/dev/null)" || waited=0
+          [[ "${waited}" =~ ^[0-9]+$ ]] || waited=0
+          if (( waited >= 60 )); then waited_words="$(( waited / 60 ))m $(( waited % 60 ))s"; else waited_words="${waited}s"; fi
+          case "${wait_outcome}" in
+            stalled) why="$(jq -r '.wait.detail // ""' /work/checks-detail.json 2>/dev/null)"; why="${why:-a started check showed no change for the stall window}" ;;
+            timeout) why="the gate waited ${waited_words}, its limit, and they had not finished" ;;
+            incomplete) why="the check runs could not all be read from GitHub, so CI was not known to be done" ;;
+            *) why="the wait for the other checks did not record how it ended" ;;
+          esac
+          title="### ⏳ \`clearance-gate\`: not registered, other checks have not finished"
+          {
+            echo "${title}"
+            echo
+            echo "This gate registers a change with Clearance only once every other check on this commit has finished, so that Clearance classifies it with CI's final state. They had not finished: ${why}. Nothing was registered with Clearance for this run."
+            echo
+            if [[ -n "${pending}" ]]; then
+              echo "**Still pending (${npending}):** ${pending}"
+            else
+              echo "**Still pending:** not known ($([[ "${wait_outcome}" == incomplete ]] && echo "the check runs could not be read in full" || echo "no list of open checks was recorded"))"
+            fi
+            echo
+            echo "Once they have finished, comment \`/retest clearance-gate-\` here: the gate then registers this change with CI's final state."
+          } > "${report}"
+          cat "${report}"
+          echo "FAIL: clearance-gate - not registered: other checks have not finished (${wait_outcome}): ${pending:-not known}. Comment /retest clearance-gate- once they finish." > /work/report
+          write_report_cm "${title}"
+          write_results fail "not registered: other checks have not finished (${wait_outcome}): ${pending:-not known}; comment /retest clearance-gate- once they finish"
+          printf 1 > /work/failed
+          echo "outcome=fail (not registered: ${wait_outcome})"
+          exit 0
         fi
         : > /work/rows.jsonl
         : > /work/joins.jsonl
@@ -641,15 +692,7 @@ spec:
           echo "Clearance ids: \`${ids:-none}\`. Design: clearance docs/gate.md; the record is in Clearance's evidence (\`deploy.*\`, boundary \`deployment\`)."
         } > "${report}"
         cat "${report}"
-        if [[ -n "${PIPELINE_RUN}" ]]; then
-          uid="$(kubectl get pipelinerun "${PIPELINE_RUN}" -n "${NAMESPACE}" -o jsonpath='{.metadata.uid}' 2>/dev/null)"
-          kubectl create configmap "gate-report-${PIPELINE_RUN}" -n "${NAMESPACE}" \
-            --from-file=body="${report}" --from-literal=title="${title}" --dry-run=client -o json \
-            | jq --arg run "${PIPELINE_RUN}" --arg uid "${uid}" \
-                '.metadata.labels = {"glidepath.io/gate-report": "clearance-gate", "tekton.dev/pipelineRun": $run}
-                 | if $uid != "" then .metadata.ownerReferences = [{apiVersion: "tekton.dev/v1", kind: "PipelineRun", name: $run, uid: $uid}] else . end' \
-            | kubectl apply -f - >/dev/null || echo "warning: could not write the report ConfigMap; the PR comment falls back to the summary" >&2
-        fi
+        write_report_cm "${title}"
         write_results "${outcome}" "${title#\#\#\# } (${total} environment(s): ${cleared} cleared, ${holding} holding, ${denied} denied, ${errors} error(s))$(if [[ "${nwarn}" -gt 0 ]]; then echo "; ${nwarn} protection warning(s): cicd.yaml and Clearance disagree"; fi)"
         [[ "${outcome}" == cleared ]] || printf 1 > /work/failed
         echo "outcome=${outcome}"
@@ -664,6 +707,6 @@ spec:
         [[ -f /work/skip-rest ]] && exit 0
         [[ -f /work/report ]] && cat /work/report
         if [[ "$(cat /work/failed 2>/dev/null || echo 0)" == 1 ]]; then
-          echo "FAIL: clearance-gate - see the report above (holding: clear it in Tower, then /retest clearance-gate-)"
+          echo "FAIL: clearance-gate - see the report above (holding: clear it in Tower, then /retest clearance-gate-; not registered: /retest clearance-gate- once the other checks finish)"
           exit 1
         fi
