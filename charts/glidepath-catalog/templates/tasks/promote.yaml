@@ -170,7 +170,7 @@ spec:
           gates=""; red=""; pending=""
           for gate in ${required_gates}; do
             gate_advisory_for_app "${app}" "${gate}" && continue
-            c="$(jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --arg g "${gate}" \
+            c="$(jq -r --argjson apps "${pac_apps}" --argjson ext "${ext_checks}" --argjson na "$(na_json)" --arg g "${gate}" \
               '[.check_runs[] | select({{ include "glidepath-catalog.checkMatchJq" . }}) | {{ include "glidepath-catalog.neutralOkJq" . }}] | sort_by(.started_at) | last | if . == null then "missing" elif .status != "completed" then .status else .conclusion end' <<<"${checks}")"
             # n/a: its check is green or was never posted, and there was nothing for it to judge. A red or running one is not n/a.
             [[ "${c}" == success || "${c}" == missing ]] && [[ " ${NA_GATES} " == *" ${gate} "* ]] && c="n/a"

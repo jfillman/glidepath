@@ -413,6 +413,105 @@ The gates are the cluster's effective registry (with Clearance's App, `agent-ide
 ([contract.md](contract.md)) carries each gate's `kinds` row too, from its own copy of the class defaults, which
 `gate_required_test.sh` checks against the chart.
 
+## Orchestrated mode (gate orchestration, GO-3)
+
+> Status: the catalog ships the pieces (the Pipeline, three Tasks, the identity and the admission policies). **Nothing starts them**
+> until a repository's gitops template does (GO-4) and a cluster chooses `gates.mode: orchestrated`. Fan-out mode, one PaC
+> PipelineRun per gate, stays the default and is unchanged: nothing in it reads anything below.
+
+In fan-out mode a pull request starts one PipelineRun per gate (`sast-`, `sbom-`, ..., `clearance-gate-`), each classifying the
+head again, each reporting through PaC's GitHub App, and `clearance-gate-` waiting for the others' check runs. In orchestrated mode
+one PaC PipelineRun per pull request, `gates-`, runs the catalog Pipeline `gate-orchestrator`:
+
+| Pipeline task | Task | Does |
+|---|---|---|
+| `plan` | `gate-orchestrator-plan` | classifies the head **once** (the `classify-change` StepAction, fail closed as ever: no answer is an image release); posts **every** gate's check run at once as the platform App; records the n/a gates in the gate ledger |
+| `run-gates` | `gate-orchestrator-run-gates` | runs each applicable gate as a child PipelineRun of that gate's existing Pipeline, at most `parallelism` (default 3) at once, `clearance-gate` only after every other child has ended; keeps each check run current |
+| `finalize` (finally) | `gate-orchestrator-finalize` | concludes any check run of this `gates-` run still open (`cancelled` when the head moved, else `failure`, with the reason) and cancels any child still unfinished |
+
+The three names `plan`, `run-gates` and `gate-orchestrator-plan`/`-run-gates` are fixed: glidepath-api checks the calling pod's
+labels against them ([api.md](api.md#orchestrated-gates-child-runs-and-the-gate-plan)).
+
+**Check runs.** Names are exactly the fan-out names, `Glidepath / <gate>-`, so the ruleset, Tower, promotion and the ledger readers
+change nothing. Each carries the `gates-` run's name as its `external_id`.
+
+- A gate that is **n/a** for the change kind gets a completed `neutral` check titled `n/a: <change kind>`; no pod starts for it. The
+  claim is sent to glidepath-api (`gate-plan`), which accepts it only when its own stored classification and the matrix agree;
+  otherwise the check is `failure` ("n/a not accepted") and the plan task fails. A gate that runs gets a `queued` check, `in_progress`
+  when its child starts, then the child's outcome: `success`, `failure`, `cancelled` or `timed_out`.
+- With promotion on and a change that is **not an image release**, the plan also posts a completed neutral `Glidepath /
+  image-promotion-` check, "n/a: not a release PR", once per head (S-1: nothing else would, and the required check would block a
+  no-op PR).
+- A no-op PR therefore ends with every check neutral and **no child run**.
+
+**Child order (fixed).** For each gate, `run-gates` (1) creates the child PipelineRun **Pending** (`spec.status: PipelineRunPending`)
+with an `ownerReference` to the `gates-` run, (2) registers it with glidepath-api (`POST .../children`: name, uid, gate), and
+(3) only then starts it by clearing `spec.status`. A child that cannot be created, registered or started is never started (a registered-
+less one is cancelled), and its check run is a `failure` with the reason; `run-gates` then exits non-zero. A red gate is not that: the
+`gates-` run succeeds when the orchestration did, and the verdicts are in the check runs. There is no Tekton Pipelines-in-Pipelines
+(alpha in the pinned Tekton, and its child would start before the registration).
+
+**What the children are.** The gate's own Pipeline, unchanged, with what the fan-out template passes it: same parameters, same per-task
+accounts (`render` as `source-runner`, `fetch`/`register` as `clearance-gate`, ...), same workspace and timeouts, run as `pipeline-runner`.
+`tests/gate_orchestrator_test.py` compares the shapes (rendered by `glidepath-catalog.gateOrchestratorGates`) with the gitops
+templates, so they cannot drift. Each child's own `comment-pr` finally task posts the PR comment and the verdict as it does today;
+glidepath-api derives the pull request and commit from the **registered parent's** PaC labels, never from the child. The child still
+runs its own classify step (the stored classification: one cheap read) rather than taking the plan's answer on trust: glidepath-api's
+own check stays the authority, and no parameter lets a caller claim a classification.
+
+**The `gates-` run's own check.** PaC reports the `gates-` PipelineRun itself as a check run named `<PaC application name> / gates-`
+(`provider.GetCheckName`: the application name, then the PipelineRun's original name, which for `generateName: gates-` is `gates-`
+with its dash), and it stays `in_progress` until `run-gates` ends. `clearance-gate` runs as a child inside that window, so both of its
+readers leave that exact name out, under each name in `pacAppNames` and nothing wider: `clearance-gate-fetch`'s `wait-checks` (which
+would otherwise wait for it until its limit and never end `complete`, so nothing would be registered) and the `ci` computed in
+`clearance-gate`'s ingest step. A check that only starts with `gates-`, or carries another application name, is an ordinary check. No
+other reader matches it: every other reader selects a gate's check by the exact name `<application> / <gate>-`, and `gates-` is not a gate.
+Fan-out mode has no such check, and its behaviour is unchanged.
+
+**Who reads a gate's check, and the n/a neutral.** In fan-out an n/a gate's own run is a green check. Here it is a completed `neutral`
+check titled `n/a: <change kind>`, which every reader used to read as not satisfied. `glidepath-catalog.neutralOkJq` (promotion fan-in in
+`comment-pr-check-result`, `wait-for-release-guardrails`, `promote`, `detect-bypass-merge`, `release-log-emit`) now reads a neutral as
+`success` for a Glidepath gate only when its title starts with `n/a` **and** the gate is in `$na`: the gates glidepath-api's stored
+classification of this head and the matrix make n/a (`na_lookup`'s `NA_GATES`, the evidence these readers already use for a missing or
+green n/a check). An ordinary neutral, a neutral `n/a` of a gate that applies, and any neutral when glidepath-api did not answer, stay
+not satisfied. glidepath-api itself reads no check runs: its ledger is what the plan's `gate-plan` call wrote. The promotion fan-in
+reads the ledger entry (`n/a`) first and falls back to the check. The readers do not learn the platform App's id (the chart has no such
+value), so the check is the classification, not the App.
+
+**Advice text.** The report and PR comment of `clearance-gate` still say `/retest clearance-gate-`. In this mode that comment starts
+no run (the PaC template for `clearance-gate-` does not exist); `/retest gates-` is the right one, and it re-runs `clearance-gate`
+because its check is not green. The text lives in eight places of `clearance-gate.yaml`, `clearance-gate-fetch.yaml`,
+`comment-pr-check-result.yaml` and `clearance-gate.md`; making it mode-aware needs the mode passed to the child (GO-4, with
+`gates.mode`).
+
+**Retest.** Re-running `gates-` on the same head skips a gate whose **newest** check run **of the platform App** on that commit is a
+completed `success` (another App's check of the same name does not count, and neither does an older green one under a newer check that
+is red, cancelled or still open): its new check run is completed `success` ("Already green on this head") and no child is created. If
+the check runs cannot be read, or do not fit one page, the gate runs. `clearance-gate` is re-run unless every other gate was skipped, because its input is the
+other gates' outcome. Per-gate `/retest <gate>-` does not exist in this mode.
+
+**Superseded.** A run for a head that is no longer the pull request's posts nothing. A running `run-gates` reads the head every
+30 seconds and, when it moved, cancels its children and concludes every open check `cancelled`; it does the same on SIGTERM (what a
+cancelled `gates-` run sends) and, with `timed_out`, when its 105-minute budget ends. Cancelling the **older `gates-` run itself** is PaC's
+(`cancel-in-progress`): `gate-orchestrator` cannot touch a run that is not a gate child.
+
+**Identity and admission.** Everything runs as the ServiceAccount `gate-orchestrator`
+(glidepath-app `identity/gate-orchestrator.yaml`): PipelineRuns `create/get/list/watch/patch` in its own namespace, plus the virtual
+`classifications` `get/create` the classify step needs; no update, delete, taskruns, pods, ConfigMaps or Secrets. The control plane's policies
+(`templates/admission/cicd-gate-children.yaml`, Deny from the start; [security.md](security.md#orchestrated-gates-the-gate-orchestrator-account))
+bound it: a run it creates is a Pending child of a catalog gate Pipeline with one controlling `gates-` owner, run as `pipeline-runner`,
+with no `glidepath.io/` annotation and no `pipelinesascode.tekton.dev/` key; an update by it changes only `spec.status` of a gate
+child (start, or cancel); and no run, TaskRun or pod may name the account unless it is the PaC-started `gate-orchestrator` run
+(or made by the Tekton controller for it).
+
+**Tokens.** `plan` and `run-gates` mount a projected token for audience `glidepath-gate-orchestrator` (glidepath-api's two routes) and one for
+`glidepath-promoter` (the broker's `gate-checks` purpose: `checks: write` and `pull_requests: read` on the app's own gitops repository,
+[registries.md](registries.md#promoter-token-purposes)); `finalize` only the second. No pod gets `github-installation-token`.
+
+**Reading a failure.** A red `Glidepath / <gate>-` check names the child run (`<gates-run>-<gate>-xxxxx`) in its summary:
+`kubectl get pipelinerun <child>` and its TaskRuns as for any gate. A gate stuck `queued` means `run-gates` has not reached it (look at
+its step log) or died: `finalize` closes it when the run ends.
+
 ## Current gates
 
 | Gate | What it verifies | Status | Required |

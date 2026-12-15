@@ -402,7 +402,9 @@ class CicdRunAdmission(unittest.TestCase):
     def test_the_pipelines_a_file_may_start_are_exactly_the_ones_the_platform_starts_from_one(self):
         from_templates = {template_pipeline(d) for _, d in delivered_templates()}
         stages = schema_stages()
-        self.assertEqual(set(self.values["pipelines"]), from_templates | stages)
+        # gate-orchestrator (GO-3): startable from a file, but no template delivers it until the gitops template of GO-4 (tests/gate_children_admission_test.py)
+        self.assertEqual(set(self.values["pipelines"]) - {"gate-orchestrator"}, from_templates | stages)
+        self.assertIn("gate-orchestrator", self.values["pipelines"])
         catalog = {d["metadata"]["name"] for d in render_catalog() if d["kind"] == "Pipeline"}
         self.assertLessEqual(set(self.values["pipelines"]), catalog)
         for must_not in ("release-outcome-notify", "release-progress-notify", "release-rollback-notify", "promote", "governance-check"):

@@ -10,6 +10,9 @@
 #     gate itself holds). A queued check that starts before the window ends does not stall
 #   - the run's tasks timeout caps the wait (a repo on an older, shorter .tekton file never times out red)
 #   - this gate's own check runs and image-promotion's (the fan-in starts it after the gates) are never waited for, nor counted
+#   - orchestrated mode (gate orchestration GO-3): the gates- run's own check "<PaC application name> / gates-" stays in_progress
+#     until run-gates ends, and this gate is one of its children, so it is not waited for either, nor counted, under any PaC
+#     application name; by exact name only (another open gate is still waited for, as is a differently named gates- check)
 #   - the PR comment states each escalation reason in plain words ("raised to tier 2: ci was failing when the gate ran (...)")
 #   - OPS-7 (glidepath#335): the register step registers only after a wait that ended complete; stalled, timeout, incomplete
 #     (and no recorded wait) register nothing, write no join, fail the check and name the checks still pending with the
@@ -274,6 +277,35 @@ expect "excluded: no poll" "$(cat "$FX/polls" 2>/dev/null || echo 0)" 0
 decide
 expect "excluded: checks.ci = pass (image-promotion not counted)" "$(ci)" pass
 expect "excluded: image-promotion is not in the detail" "$(jq -r .total "$FX/w/checks-detail.json")" 1
+
+# ---- orchestrated mode: the gates- run's check is open for as long as this gate runs; it is neither waited for nor counted.
+gates_cr() { jq -nc --arg n "$1" --arg s "$2" '{name: $n, status: $s, conclusion: null, started_at: "2026-01-01T00:00:00Z"}'; }
+for app in Glidepath "Pipelines as Code CI"; do
+  scenario "gates-${app// /_}" "$(cr clearance-gate in_progress)" "$(gates_cr "${app} / gates-" in_progress)" "$(cr values completed success)" "$(cr sbom completed success)"
+  wait_step
+  expect "gates-run ($app): the wait ends complete without a read" "$(waitout)/$(cat "$FX/polls" 2>/dev/null || echo 0)" complete/0
+  decide
+  expect "gates-run ($app): checks.ci = pass with its gates- check in_progress" "$(ci)" pass
+  expect "gates-run ($app): the gates- check is not in the detail" "$(jq -c '.open' "$FX/w/checks-detail.json")" '[]'
+done
+# another gate still open is still waited for, beside the gates- check, which is not named as pending.
+scenario gates-other "$(gates_cr "Glidepath / gates-" in_progress)" "$(cr values completed success)" "$(cr sbom in_progress)"
+answer 1 "$(gates_cr "Glidepath / gates-" in_progress)" "$(cr values completed success)" "$(cr sbom completed success)"
+wait_step
+expect "gates-run + open sbom: waited for sbom (one re-read), then complete" "$(waitout)/$(cat "$FX/polls")" complete/1
+expect "gates-run + open sbom: the wait names sbom, not gates-" "$(grep -c 'waiting for 1 check(s): Glidepath / sbom- (in_progress)' "$FX/wait.log")" 1
+scenario gates-other-open "$(gates_cr "Glidepath / gates-" in_progress)" "$(cr values completed success)" "$(cr sbom in_progress)"
+wait_step WAIT_TIMEOUT=30 WAIT_STALL=0
+expect "gates-run + sbom open at the limit: timeout" "$(waitout)" timeout
+decide
+expect "gates-run + sbom open at the limit: checks.ci = pending" "$(ci)" pending
+expect "gates-run + sbom open at the limit: only sbom is open" "$(jq -c '.open' "$FX/w/checks-detail.json")" '["Glidepath / sbom-"]'
+# exact name only: a check that merely starts with gates-, or under another application name, is an ordinary check.
+for n in "Glidepath / gates-extra" "Someone Else / gates-" "Glidepath / gates"; do
+  scenario "gates-near" "$(cr values completed success)" "$(gates_cr "${n}" in_progress)"
+  wait_step WAIT_TIMEOUT=30 WAIT_STALL=0
+  expect "gates- near miss '${n}': still waited for (timeout)" "$(waitout)" timeout
+done
 
 # ---- nothing to register, no Clearance, not applicable: no wait.
 scenario no-plan "$(cr sbom in_progress)"; : > "$FX/w/plan.txt"; wait_step

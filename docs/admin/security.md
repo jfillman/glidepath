@@ -472,6 +472,38 @@ passing on GitHub, so a gate that can end skipped does not hold a merge.
 Forks. Pipelines-as-Code runs a pull request from a fork only after an owner or collaborator comments `/ok-to-test`
 (`remember-ok-to-test` is off, so every new commit needs it again). The policies apply to those runs as to any other.
 
+### Orchestrated gates: the gate-orchestrator account
+
+The catalog Pipeline `gate-orchestrator` (docs/admin/release-guardrails.md, [Orchestrated mode](release-guardrails.md#orchestrated-mode-gate-orchestration-go-3))
+runs one PaC PipelineRun per pull request that creates a child PipelineRun per gate. That is the one place in a -cicd namespace where a
+run creates runs, so it has an account and three admission policies of its own (`templates/admission/cicd-gate-children.yaml`, all Deny from
+the start, `cicdRunAdmission.gateChildrenRunActions`, `gateOrchestratorAccountActions`, `gateOrchestratorWorkloadActions`):
+
+- **The account** `gate-orchestrator` holds, in its own namespace, `create`, `get`, `list`, `watch` and `patch` on PipelineRuns and `get` and `create` on
+  the virtual `classifications` resource (the classify step). Creating a child needs no `pipelineruns/finalizers` right because the child carries no
+  `blockOwnerDeletion`. It holds no delete (a child nobody wants is cancelled and goes with its `gates-` run), no taskruns, pods, ConfigMaps or Secrets,
+  and no token request or impersonation (`tests/gate_orchestrator_identity_test.py`).
+- **`cicd-gate-children`** judges what that user does. A CREATE must be: Pending; a cluster-resolver pipelineRef to one of
+  `cicdRunAdmission.gateChildrenPipelines` in the catalog namespace; exactly one ownerReference, controlling, to a `gates-` PipelineRun, not blocking
+  deletion; `taskRunTemplate.serviceAccountName` `pipeline-runner` (and per-task accounts only where `sourceTasks`, `recordWriterTasks` and
+  `clearanceTasks` list the task, as for a `.tekton` file); only the parameters that Pipeline takes, once each, with `app-name` and `app-namespace`
+  its own; the fixed workspace shapes; and no `glidepath.io/` annotation and no `pipelinesascode.tekton.dev/` label or annotation. An UPDATE is
+  admitted only on a run whose controlling owner is a `gates-` run, and only if nothing but `spec.status` changes, cleared from `PipelineRunPending`
+  or set to a cancel value. RBAC cannot narrow `patch` to those runs; this does. The `gates-` run itself (PaC's, no owner) can therefore not be
+  patched by it: superseding it is PaC's `cancel-in-progress`.
+- **`cicd-gate-orchestrator-account`**: a PipelineRun that names `gate-orchestrator` in `taskRunTemplate` or any `taskRunSpecs` entry must reference the
+  cluster resolver for the catalog Pipeline `gate-orchestrator` and, when created, be created by the PaC controller. So neither `pipeline-trigger` (what
+  the cdevents broker can impersonate) nor a person nor `gate-orchestrator` itself can run anything as the account, and no other Pipeline can lend it to a task.
+  `cicd-run-shape` admits that account for that one Pipeline only (`cicdRunAdmission.pipelineAccounts`) and holds the `gates-` run's parameters like any other.
+- **`cicd-gate-orchestrator-workloads`**: TaskRuns and Pods that name the account may be created only by the Tekton controller (`gateWorkloadCreatorUser`).
+  Decision on TaskRuns created directly: refused, because the account's tokens (glidepath-api's orchestrator audience, the broker's `gate-checks`) are
+  worth having, glidepath-api re-checks the TaskRun and pod it came from, and the controller is the only legitimate maker. The v1beta1 spellings of
+  these fields are judged as v1 (`matchPolicy: Equivalent`). The broker and glidepath-api additionally require the TaskRun that owns the pod and an
+  app's CI namespace: `^(app|infra)-[a-z0-9-]{1,62}-cicd$` in the broker, `^(?:app|infra)-([a-z0-9][a-z0-9-]{0,62})-cicd$` in glidepath-api.
+
+What this does not close: a pod created by an identity that can create pods in the namespace outside Tekton is covered only by the workloads policy;
+the S-2 (c) policy for `pipelinesascode.tekton.dev/` keys on any run is its own (`cicd-pac-metadata`).
+
 ### Image build and push
 
 The `Containerfile` `RUN` lines are the repository's code, and rootless BuildKit runs them with `--oci-worker-no-process-sandbox` in

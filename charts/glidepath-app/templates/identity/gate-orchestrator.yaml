@@ -1,0 +1,59 @@
+{{- $appNamespace := include "glidepath-app.namespace" . }}
+# Orchestrated gates (hangar specs/glidepath-gate-orchestration/spec.md, GO-3): the account the catalog Pipeline `gate-orchestrator` runs as,
+# beside pipeline-runner and the split task accounts. Unconditional, like them: nothing uses it until a repository's gitops template
+# starts a `gates-` run (GO-4), and with no such run it is an idle account.
+#
+# What it does, and so what it holds:
+#   - run-gates creates each gate's child PipelineRun Pending (create), reads it back (get, list, watch) and starts it, or cancels it,
+#     by patching spec.status (patch). The child carries an ownerReference to the gates- run; it is created without blockOwnerDeletion,
+#     so the OwnerReferencesPermissionEnforcement plugin asks for no pipelineruns/finalizers grant.
+#   - Nothing else of the Kubernetes API: no update, no delete (a child that is not wanted is cancelled, never deleted: the garbage
+#     collector removes it with its gates- run), no taskruns, no pods, no ConfigMap, no Secret, no token request, no impersonation.
+#   - classifications (get, create): the plan step runs the catalog's classify step, which asks glidepath-api for the PR head's change
+#     kind (POST /v1/apps/{app}/pulls/{n}/classification). A virtual resource that nothing in the cluster serves: glidepath-api checks it
+#     with a SubjectAccessReview, exactly as for pipeline-runner and the split accounts. Without it every classification fails closed to
+#     image-release and no gate is ever n/a.
+# The ValidatingAdmissionPolicies of the control plane's cicd-gate-children.yaml bound what a run this account creates may be (a catalog gate
+# Pipeline, one controlling gates- owner, Pending, run as pipeline-runner), and refuse any run or pod that uses this account unless it is
+# the PaC-started gate-orchestrator Pipeline's own. The tokens it presents (audiences glidepath-gate-orchestrator and glidepath-promoter)
+# are not an RBAC matter: which pod gets one is fixed by its Task's volumes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gate-orchestrator
+  labels:
+    {{- include "glidepath-app.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "identity"
+  namespace: {{ $appNamespace }}
+imagePullSecrets:
+  - name: registry-credentials
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gate-orchestrator
+  labels:
+    {{- include "glidepath-app.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "identity"
+  namespace: {{ $appNamespace }}
+rules:
+  - apiGroups: ["tekton.dev"]
+    resources: ["pipelineruns"]
+    verbs: ["create", "get", "list", "watch", "patch"]
+  - apiGroups: ["glidepath.hangar.io"]
+    resources: ["classifications"]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gate-orchestrator
+  labels:
+    {{- include "glidepath-app.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "identity"
+  namespace: {{ $appNamespace }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: gate-orchestrator }
+subjects:
+  - kind: ServiceAccount
+    name: gate-orchestrator
+    namespace: {{ $appNamespace }}

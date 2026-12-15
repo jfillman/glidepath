@@ -4,6 +4,38 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### catalog: the `gate-orchestrator` Pipeline (gate orchestration GO-3)
+
+- Orchestrated mode, review fixes: `clearance-gate-fetch`'s `wait-checks` and `clearance-gate`'s `ci` leave out the exact check
+  `<PaC application name> / gates-` (the `gates-` run's own check, `in_progress` while `clearance-gate` runs as its child; confirmed against
+  Pipelines-as-Code's `GetCheckName`), for each name in `pacAppNames`; without it `clearance-gate` waited for itself and registered nothing.
+  `neutralOkJq` reads a completed neutral `n/a...` check of a Glidepath gate as success when the gate is one the stored classification makes
+  n/a (`$na`, from `na_json`), in the promotion fan-in, `wait-for-release-guardrails`, `promote`, `detect-bypass-merge` and
+  `release-log-emit`: before, a promotion would have been refused as `neutral`. The plan task accepts glidepath-api's `n/a` verdict for an
+  n/a claim (it had looked for `success`, so every accepted claim would have become a failed check). Tests: `clearance_gate_checks_wait_test.sh`,
+  `promotion_fan_in_test.sh`, `detect_bypass_merge_test.sh`, `gate_orchestrator_test.py`.
+- Failure paths of the orchestrator: a skipped gate whose check run cannot be completed runs instead; no child starts, and no registration waits, past
+  `run-gates`' time budget; `finalize` tries the child cleanup three times and fails when it cannot list or cancel them (the check runs are closed
+  either way). `cicd-gate-children` refuses a child that leaves a `sourceTasks` task (`render`) without `source-runner`.
+- New catalog Pipeline `gate-orchestrator` with Tasks `gate-orchestrator-plan`, `gate-orchestrator-run-gates` and `gate-orchestrator-finalize`:
+  one PaC run per pull request classifies the head once, posts every gate's `Glidepath / <gate>-` check run as the platform App (n/a gates
+  neutral and recorded through `gate-plan`, with `image-promotion-` neutral on a non-release head when promotion is on), runs each applicable gate as
+  a child PipelineRun of its existing Pipeline (created Pending, registered with glidepath-api, then started; at most `parallelism` at once;
+  `clearance-gate` last), keeps the check runs current, and closes any still open when the run ends, is superseded or cancelled. A retest skips gates
+  whose newest check on the head is green. Nothing starts it until the GO-4 gitops template, and fan-out mode is unchanged (docs/admin/release-guardrails.md,
+  "Orchestrated mode"). The existing gate Pipelines are reused unchanged: the children still ask glidepath-api for the (stored) classification
+  rather than take a plan result on trust.
+- glidepath-app: the ServiceAccount `gate-orchestrator` with a Role of PipelineRuns `create/get/list/watch/patch` and `classifications` `get/create`
+  in each -cicd namespace (`identity/gate-orchestrator.yaml`).
+- glidepath-control-plane: ValidatingAdmissionPolicies `cicd-gate-children` (what the orchestrator may create: a Pending child of a catalog gate
+  Pipeline owned by one `gates-` run; and its updates: only `spec.status` of a gate child), `cicd-gate-orchestrator-account` (only the PaC-started
+  `gate-orchestrator` Pipeline may name the account) and `cicd-gate-orchestrator-workloads` (TaskRuns and pods that name it come from the Tekton
+  controller), Deny from the start (`cicdRunAdmission.gateChildrenRunActions`, `gateOrchestratorAccountActions`, `gateOrchestratorWorkloadActions`,
+  `gateWorkloadCreatorUser`, `gateChildrenPipelines`); `cicd-run-shape` admits `gate-orchestrator` as the run account of that one Pipeline
+  (`pipelineAccounts`, new `parallelism` parameter) and of no other.
+- Tests: `gate_orchestrator_test.py` (the Tasks' real bash against fakes), `gate_children_admission_test.py` (the policies' CEL, with refusals),
+  `gate_orchestrator_identity_test.py`; `vap-compile` compiles the new policies.
+
 ### control-plane: only PaC may set Pipelines-as-Code metadata on PipelineRuns (GO-3, S-2 c)
 
 - New admission policy `cicd-pac-metadata` (Deny, `cicdRunAdmission.pacMetadataActions`): in a -cicd namespace a PipelineRun
