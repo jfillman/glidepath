@@ -4,6 +4,17 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### hack: ruleset script `--mode orchestrated` and a guard (gate orchestration GO-5)
+
+- `hack/apply-guardrail-ruleset.sh` takes `--mode fanout|orchestrated` (default `fanout`, output byte-identical to before). Orchestrated binds
+  every required `Glidepath / <gate>-` check to the platform App's id (`--platform-app-id` or `GLIDEPATH_PLATFORM_APP_ID`; refused without one).
+- New guard, before anything is applied and in `--dry-run` too: reads the default branch's `.tekton/` (GET only) and refuses with exit 3 a ruleset
+  those files cannot report: fan-out files under an orchestrated ruleset or the reverse, a missing required gate file or `pull-request-gates.yaml`,
+  a trigger that differs from the shipped one (pre-CG-8), a wrong `generateName`, and any read that fails, is truncated, empty or short. All
+  repositories are checked before the first is changed. Fan-out now refuses a repository missing a required gate's file, which it never checked.
+- `hack/apply-agent-gates-ruleset.sh` (app repos) names an orchestrated gitops file set instead of advising a resync; its gitops refusal covers both modes.
+- Tests: `charts/glidepath-catalog/tests/apply_ruleset_guard_test.sh` (stubbed `gh`, run in `catalog-ci` beside `gate_required_test.sh`).
+
 ### glidepath-app: `gates.mode` and the `gates-` gitops template (gate orchestration GO-4)
 
 - New value `gates.mode` (`fanout` default, `orchestrated`; any other value fails the render) and `gates.parallelism` (1-99, default 3). In

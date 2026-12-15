@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# A stand-in for `gh`, for the ruleset script tests (no network). It answers only the calls the scripts make, from files:
+#   STUB_DIR     the repository's .tekton/ files (every plain file in it); STUB_NO_TEKTON=1 makes the directory not exist
+#   STUB_LOG     every call is appended here, one line (arguments joined by spaces); a write is any call with -X or --input
+#   STUB_BRANCH  the default branch (default main)
+#   STUB_FAIL    comma list of: repo, tree, file, rulesets - those calls exit 1
+#   STUB_TRUNCATE_TREE=1       the listing says truncated: true
+#   STUB_SHORT_FILE=<name>     that file's body comes back one byte short, with the listing's size unchanged
+#   STUB_RULESET_ID            an existing ruleset id, returned by the rulesets lookup
+set -u
+echo "$*" >> "${STUB_LOG:?}"
+fail() { case ",${STUB_FAIL:-}," in *,"$1",*) echo "stub: forced failure of $1" >&2; exit 1;; esac; }
+args=("$@"); [[ "${args[0]:-}" == api ]] || { echo "stub: only 'gh api' is stubbed" >&2; exit 64; }
+path=""; for a in "${args[@]:1}"; do case "$a" in repos/*) path="$a";; esac; done
+branch="${STUB_BRANCH:-main}"
+case "${path}" in
+  repos/*/git/trees/*) fail tree
+    [[ -z "${STUB_NO_TEKTON:-}" ]] || { echo '{"message":"Not Found","status":"404"}' >&2; exit 1; }
+    entries="[]"; for f in "${STUB_DIR}"/*; do [[ -f "$f" ]] || continue
+      entries="$(jq -c --arg p "$(basename "$f")" --argjson s "$(wc -c <"$f" | tr -d ' ')" '. + [{path: $p, type: "blob", size: $s}]' <<<"${entries}")"; done
+    jq -n --argjson t "${entries}" --argjson tr "$([[ -n "${STUB_TRUNCATE_TREE:-}" ]] && echo true || echo false)" '{sha: "x", tree: $t, truncated: $tr}';;
+  repos/*/contents/.tekton/*) fail file
+    f="${path#*/contents/.tekton/}"; f="${f%%\?*}"
+    [[ -f "${STUB_DIR}/${f}" ]] || { echo '{"message":"Not Found"}' >&2; exit 1; }
+    if [[ "${STUB_SHORT_FILE:-}" == "${f}" ]]; then head -c "$(( $(wc -c <"${STUB_DIR}/${f}") - 1 ))" "${STUB_DIR}/${f}"; else cat "${STUB_DIR}/${f}"; fi;;
+  repos/*/rulesets*) fail rulesets
+    if [[ -n "${STUB_RULESET_ID:-}" ]]; then echo "${STUB_RULESET_ID}"; fi;;
+  repos/*) fail repo; jq -n --arg b "${branch}" '{default_branch: $b}';;
+  *) echo "stub: unexpected call: $*" >&2; exit 64;;
+esac
