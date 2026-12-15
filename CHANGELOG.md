@@ -4,6 +4,13 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### api, broker: dependencies with security alerts, and images built with Go 1.26
+
+- `glidepath-api`: go-jose 4.1.6, gRPC 1.85.0, OpenTelemetry 1.48.0, x/net 0.65.0, x/oauth2 0.36.0. Broker: x/net 0.55.0,
+  x/oauth2 0.27.0. The five Go images build with `golang:1.26-alpine` (was 1.22, which no longer gets security fixes).
+- Spans keep the operation id as their name. otelhttp's own attributes use the newer OpenTelemetry names
+  (`http.request.method` for `http.method`).
+
 ### control-plane: only PaC may set Pipelines-as-Code metadata on PipelineRuns (GO-3, S-2 c)
 
 - New admission policy `cicd-pac-metadata` (Deny, `cicdRunAdmission.pacMetadataActions`): in a -cicd namespace a PipelineRun
