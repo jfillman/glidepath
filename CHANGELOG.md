@@ -27,6 +27,13 @@ Notable changes to Glidepath. Newest first.
   `gates_mode_retest_advice_test.py`, `gate_children_admission_test.py`, `cicd_run_admission_test.py`; `hack/ci/build-exemption-cel` also
   asserts the new template's trigger equals the others'.
 
+### catalog: kubectl calls with a deadline reach the API server
+
+- Fixed: `kubectl --request-timeout` in a pod makes kubectl ignore the in-cluster config, so the call went to `localhost:8080` and failed at once.
+  `clearance-gate`'s `wait-checks` therefore never waited for the other checks, `cdevent-send` could not read its own run and sent without
+  confirming the next stage, and `gate-orchestrator` (not in use yet) could not have created, started or cancelled a child. These calls now run
+  under coreutils `timeout`. `kubectl_in_cluster_test.py` refuses the flag in scripts that run in a pod.
+
 ### api, broker: dependencies with security alerts, and images built with Go 1.26
 
 - `glidepath-api`: go-jose 4.1.6, gRPC 1.85.0, OpenTelemetry 1.48.0, x/net 0.65.0, x/oauth2 0.36.0. Broker: x/net 0.55.0,

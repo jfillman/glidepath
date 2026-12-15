@@ -122,7 +122,8 @@ that the Tekton operator owns, outside this repo, and longer timeouts would only
 
 The stalled-pipeline detector stays. It covers what this step cannot see: a debrief that never ran (pod evicted, node
 lost), a send that fell back to fire-and-forget because the step could not read its own PipelineRun, and older catalog
-runs. Every Kubernetes read in the step has `--request-timeout=10s`, so a stalled API connection cannot block the send.
+runs. Every Kubernetes read in the step runs under `timeout`, 10 seconds at most, so a stalled API connection cannot block the send.
+(Not kubectl's `--request-timeout`: in a pod, that flag makes kubectl ignore the in-cluster config.)
 
 ## Why an Application is (at least) two namespaces, not one
 
