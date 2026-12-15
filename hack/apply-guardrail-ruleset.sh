@@ -4,6 +4,20 @@
 #
 #   hack/apply-guardrail-ruleset.sh --dry-run OWNER/REPO...           print the JSON that would be sent
 #   hack/apply-guardrail-ruleset.sh OWNER/REPO...                     create the ruleset (or update it by name)
+#   hack/apply-guardrail-ruleset.sh --mode orchestrated --platform-app-id ID [--dry-run] OWNER/REPO...
+#
+# Mode (GO-5, docs/admin/release-guardrails.md "Switching modes"): `fanout` (the default) requires each gate's check from
+# the Pipelines as Code App, as it always has. `orchestrated` requires the same check names (`Glidepath / <gate>-`) but
+# from the platform GitHub App, which posts them when the repository runs `gates-` (pull-request-gates.yaml). The platform
+# App's id is --platform-app-id or $GLIDEPATH_PLATFORM_APP_ID (never kept in this repository); the Clearance checks keep
+# the Clearance App's id in both modes.
+#
+# The guard (GO-5): before anything is applied - in a dry run too - the script reads the repository's default branch's
+# `.tekton/` through the GitHub API (GET calls only) and refuses, exit 3, a ruleset those files cannot report: an
+# orchestrated ruleset on a repository still carrying the per-gate files, a fan-out ruleset on one carrying
+# pull-request-gates.yaml, a required gate's file missing, a trigger that is not the current one (CG-8), a generateName
+# that would name the check differently, or any read that fails or comes back short (it fails closed: no answer is never
+# "no files, fine"). All repositories are checked before the first one is changed. There is no switch to skip it.
 #
 # Only gates with `required: true` (the default) become required status checks; a gate with required: false is
 # advisory (its check is green by construction) and is left out, exactly as detect-bypass-merge leaves it out.
@@ -30,7 +44,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 values="${here}/charts/glidepath-catalog/values.yaml"
-approvals=2; integration=4461953; clearance_app_id=""; dry=0; bypass=(); repos=(); extra_values=()
+approvals=2; integration=4461953; clearance_app_id=""; mode=fanout; platform_id="${GLIDEPATH_PLATFORM_APP_ID:-}"; dry=0; bypass=(); repos=(); extra_values=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) dry=1;;
@@ -38,11 +52,17 @@ while [[ $# -gt 0 ]]; do
     --approvals) approvals="$2"; shift;;
     --integration-id) integration="$2"; shift;;
     --clearance-app-id) clearance_app_id="$2"; shift;;
+    --mode) mode="$2"; shift;;
+    --platform-app-id) platform_id="$2"; shift;;
     --bypass-app-id) bypass+=("$2"); shift;;
     *) repos+=("$1");;
   esac; shift
 done
-[[ ${#repos[@]} -gt 0 ]] || { echo "usage: $0 [--dry-run] [-f VALUES]... [--approvals N] [--clearance-app-id ID] [--bypass-app-id ID]... OWNER/REPO..." >&2; exit 2; }
+[[ ${#repos[@]} -gt 0 ]] || { echo "usage: $0 [--dry-run] [-f VALUES]... [--approvals N] [--clearance-app-id ID] [--bypass-app-id ID]... [--mode fanout|orchestrated --platform-app-id ID] OWNER/REPO..." >&2; exit 2; }
+case "${mode}" in fanout|orchestrated) ;; *) echo "error: --mode must be fanout or orchestrated, not '${mode}'" >&2; exit 2;; esac
+if [[ "${mode}" == orchestrated && ! "${platform_id}" =~ ^[0-9]+$ ]]; then
+  echo "error: --mode orchestrated binds every gate check to the platform GitHub App: give its id with --platform-app-id (or GLIDEPATH_PLATFORM_APP_ID)" >&2; exit 2
+fi
 
 # Check names are "<pipelinesAsCode.applicationName> / <gate>-": PaC names the check-run after its application-name
 # (the merged values' pipelinesAsCode.applicationName must equal the cluster's PaC ConfigMap) and the PipelineRun
@@ -53,8 +73,9 @@ done
 merged="$(yq -o=json ea '. as $item ireduce ({}; . * $item)' "${values}" ${extra_values[@]+"${extra_values[@]}"})"
 cc_app_id="${clearance_app_id:-$(jq -r '.agentGates.clearanceAppId // ""' <<<"${merged}")}"
 cc_on="$(jq -r '((.agentGates.clearanceUrl // "") != "") and ((.agentGates.clearanceChecks // false) == true)' <<<"${merged}")"
-checks="$(jq --argjson id "${integration}" --arg ccid "${cc_app_id}" --argjson cc "${cc_on}" '
+checks="$(jq --argjson id "${integration}" --arg mode "${mode}" --arg platform "${platform_id}" --arg ccid "${cc_app_id}" --argjson cc "${cc_on}" '
   ((.pipelinesAsCode.applicationName // "Glidepath") + " / ") as $p
+  | (if $mode == "orchestrated" then ($platform | tonumber) else $id end) as $id
   | (.releaseGuardrailOverrides // {}) as $o
   | [.releaseGuardrails[]
       | . as $g
@@ -73,14 +94,18 @@ if jq -e 'any(.[]; .integration_id == null)' <<<"${checks}" >/dev/null; then
 fi
 bypass_json="$(printf '%s\n' "${bypass[@]:-}" | jq -R 'select(length>0) | {actor_id: (.|tonumber), actor_type: "Integration", bypass_mode: "always"}' | jq -s '.')"
 
-body_for() { # OWNER/REPO -> the ruleset JSON, without that app's per-app advisory gates
-  local app="${1#*/}" repo_checks
+repo_checks_for() { # OWNER/REPO -> the required checks (with .gate), without that app's per-app advisory gates
+  local app="${1#*/}"
   if [[ "${app}" == gitops-* ]]; then app="${app#gitops-}"; else app=""; fi
-  repo_checks="$(jq --arg app "${app}" --argjson merged "${merged}" '
+  jq --arg app "${app}" --argjson merged "${merged}" '
     (($merged.releaseGuardrailOverridesByApp // {})[$app] // {}) as $a
     | [.[] | .gate as $g
         | select(($g | IN("sast", "provenance", "image-promotion"))
-                 or (($a[$g] | type) != "object") or ($a[$g].required != false))]' <<<"${checks}")"
+                 or (($a[$g] | type) != "object") or ($a[$g].required != false))]' <<<"${checks}"
+}
+body_for() { # OWNER/REPO -> the ruleset JSON, without that app's per-app advisory gates
+  local repo_checks
+  repo_checks="$(repo_checks_for "$1")"
   jq -n --argjson checks "${repo_checks}" --argjson approvals "${approvals}" --argjson bypass "${bypass_json}" '{
   name: "Glidepath Guardrail Checks", target: "branch", enforcement: "active",
   conditions: {ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}},
@@ -94,6 +119,71 @@ body_for() { # OWNER/REPO -> the ruleset JSON, without that app's per-app adviso
       do_not_enforce_on_create: true, required_status_checks: ($checks | map(del(.gate)))}}
   ]}'
 }
+
+# ---- the guard (GO-5): can this repository's default branch report the checks the ruleset would require?
+tmpd="$(mktemp -d)"; trap 'rm -f "${tmpd}"/*; rmdir "${tmpd}" 2>/dev/null || true' EXIT
+tpl="${here}/charts/glidepath-app/files/onboarding-templates"
+trigger_key='pipelinesascode.tekton.dev/on-cel-expression'
+# What the shipped templates say today: the trigger every gate file must carry (CG-8) and the fan-out file set.
+current_trigger="$(yq -r ".metadata.annotations[\"${trigger_key}\"] // \"\"" "${tpl}/gitops-repo-orchestrated/pull-request-gates.yaml" 2>/dev/null || true)"
+fanout_files="$(cd "${tpl}/gitops-repo" 2>/dev/null && for f in pull-request-*.yaml; do [[ "${f}" == pull-request-merged.yaml ]] || echo "${f}"; done)"
+if [[ -z "${current_trigger}" || -z "${fanout_files}" ]]; then
+  echo "error: cannot read the shipped gitops templates under ${tpl}; the guard cannot say what a repository's main should carry" >&2; exit 3
+fi
+
+guard_repo() { # OWNER/REPO: prints every reason to stderr and returns 1 when main cannot report the ruleset's checks
+  local repo="$1" why=() info branch tree names f gate want size got have_gates=0 have_fan=() gen gen_got trig n
+  branch=""
+  if info="$(gh api "repos/${repo}" 2>"${tmpd}/err")"; then
+    branch="$(jq -er '.default_branch | select(type == "string" and length > 0)' <<<"${info}" 2>/dev/null)" || branch=""; fi
+  [[ -n "${branch}" ]] \
+    || { echo "${repo}: refused: cannot read the repository's default branch (${mode} ruleset not applied): $(tr '\n' ' ' <"${tmpd}/err" 2>/dev/null)" >&2
+         echo "  Fix: check that gh is signed in with read access to ${repo}, then run again. Nothing was applied." >&2; return 1; }
+  tree="$(gh api "repos/${repo}/git/trees/${branch}:.tekton" 2>"${tmpd}/err")" \
+    || { echo "${repo}: refused: cannot read .tekton/ on ${branch} (no such directory, or the read failed): $(tr '\n' ' ' <"${tmpd}/err" 2>/dev/null)" >&2
+         echo "  A ruleset needs the files that report its checks. Run the repository's onboarding resync and merge it, or fix gh access, then run again. Nothing was applied." >&2; return 1; }
+  if ! jq -e '(.tree | type) == "array"' <<<"${tree}" >/dev/null 2>&1; then
+    echo "${repo}: refused: the answer for .tekton/ on ${branch} is not a file listing; treating it as unreadable. Nothing was applied." >&2; return 1; fi
+  if [[ "$(jq -r '.truncated // false' <<<"${tree}")" != false ]]; then
+    echo "${repo}: refused: GitHub truncated the .tekton/ listing on ${branch}, so the file set cannot be known. Nothing was applied." >&2; return 1; fi
+  names="$(jq -r '.tree[] | select(.type == "blob") | .path' <<<"${tree}")"
+  if grep -qx 'pull-request-gates.yaml' <<<"${names}"; then have_gates=1; fi
+  while IFS= read -r f; do [[ -n "${f}" ]] && grep -qx "${f}" <<<"${names}" && have_fan+=("${f}"); done <<<"${fanout_files}"
+  if [[ "${mode}" == orchestrated ]]; then
+    [[ ${#have_fan[@]} -eq 0 ]] || why+=("${branch} still has the fan-out per-gate files (${have_fan[*]}), whose checks Pipelines as Code's App reports, not the platform App the orchestrated ruleset requires. Merge the repository's onboarding resync PR (gates.mode: orchestrated) first")
+    [[ ${have_gates} -eq 1 ]] || why+=("${branch} has no .tekton/pull-request-gates.yaml, so nothing posts the checks the orchestrated ruleset requires. Merge the repository's onboarding resync PR (gates.mode: orchestrated) first")
+    want="pull-request-gates.yaml:gates-"
+  else
+    [[ ${have_gates} -eq 0 ]] || why+=("${branch} carries .tekton/pull-request-gates.yaml (the orchestrated file set), whose checks come from the platform App, not the Pipelines as Code App this fan-out ruleset requires. Use --mode orchestrated, or resync the repository back to gates.mode: fanout first")
+    want=""
+    for gate in $(repo_checks_for "${repo}" | jq -r '.[] | select(.context | endswith("-")) | select(.gate != "image-promotion") | .gate'); do
+      want="${want} pull-request-${gate}.yaml:${gate}-"
+      grep -qx "pull-request-${gate}.yaml" <<<"${names}" || why+=("${branch} has no .tekton/pull-request-${gate}.yaml, so the required check '${gate}-' would never report and would block every pull request. Run the repository's onboarding resync and merge it first")
+    done
+  fi
+  for n in ${want}; do
+    f="${n%%:*}"; gen="${n#*:}"
+    grep -qx "${f}" <<<"${names}" || continue
+    size="$(jq -r --arg f "${f}" '.tree[] | select(.path == $f) | .size // empty' <<<"${tree}")"
+    if ! gh api -H "Accept: application/vnd.github.raw+json" "repos/${repo}/contents/.tekton/${f}?ref=${branch}" >"${tmpd}/file" 2>"${tmpd}/err"; then
+      why+=("cannot read .tekton/${f} on ${branch}: $(tr '\n' ' ' <"${tmpd}/err")"); continue; fi
+    got="$(wc -c <"${tmpd}/file" | tr -d ' ')"
+    if [[ ! "${size}" =~ ^[0-9]+$ || "${got}" != "${size}" || "${got}" -eq 0 ]]; then
+      why+=(".tekton/${f} came back as ${got} bytes where the listing says '${size}': a short or unverifiable read is treated as unreadable"); continue; fi
+    if ! trig="$(yq -r ".metadata.annotations[\"${trigger_key}\"] // \"\"" "${tmpd}/file" 2>/dev/null)" || ! gen_got="$(yq -r '.metadata.generateName // ""' "${tmpd}/file" 2>/dev/null)"; then
+      why+=(".tekton/${f} is not readable YAML"); continue; fi
+    [[ "${gen_got}" == "${gen}" ]] || why+=(".tekton/${f} has generateName '${gen_got}', so its check would not be named '${gen}': it is not the platform's file. Run the onboarding resync")
+    [[ "${trig}" == "${current_trigger}" ]] || why+=(".tekton/${f} has the trigger '${trig}', not the current one '${current_trigger}' (CG-8): on a pull request it may not start, and a required check that never reports blocks the merge. Run the onboarding resync and merge it first")
+  done
+  [[ ${#why[@]} -eq 0 ]] && return 0
+  echo "${repo}: refused: the ${mode} ruleset would require checks that ${repo}'s ${branch} cannot report." >&2
+  for n in "${why[@]}"; do echo "  - ${n}" >&2; done
+  echo "  Nothing was applied to any repository. Fix the above, then run again." >&2
+  return 1
+}
+guard_failed=0
+for repo in "${repos[@]}"; do guard_repo "${repo}" || guard_failed=1; done
+[[ ${guard_failed} -eq 0 ]] || exit 3
 
 for repo in "${repos[@]}"; do
   body="$(body_for "${repo}")"
