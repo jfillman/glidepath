@@ -108,6 +108,12 @@ const (
 	gateOrchestratorSA = "gate-orchestrator"
 )
 
+// appCINamespacePattern is an app's or InfraService's -cicd namespace, the chart's own app-namespace pattern
+// (glidepath-control-plane values, runParams) and the one the admission policies match. A gate-orchestrator
+// ServiceAccount anywhere else is refused: a tenant who can make a ServiceAccount and two Repository CRs in some other
+// namespace must not get a checks: write token.
+var appCINamespacePattern = regexp.MustCompile(`^(app|infra)-[a-z0-9-]{1,62}-cicd$`)
+
 // gateChecksPermissions is the whole permission set of a gate-checks token: post and patch check runs, read the PR.
 func gateChecksPermissions() map[string]string {
 	return map[string]string{"checks": "write", "pull_requests": "read"}
@@ -118,8 +124,9 @@ type repoLister func(namespace string) ([]unstructured.Unstructured, error)
 
 // gateChecksScope is the whole gate-checks decision, pure but for the lister so it is tested as a table.
 //
-//   - The caller is a ServiceAccount named gate-orchestrator (TokenReview's system:serviceaccount:<ns>:gate-orchestrator).
-//     Any other ServiceAccount, the promoter's included, is refused.
+//   - The caller is a ServiceAccount named gate-orchestrator (TokenReview's system:serviceaccount:<ns>:gate-orchestrator)
+//     in an app's CI namespace (appCINamespacePattern). Any other ServiceAccount, the promoter's included, and a
+//     gate-orchestrator in any other namespace are refused.
 //   - The repo is the app's own gitops repo in the caller's namespace: the one Repository CR named gitops-<name> beside a
 //     Repository CR named <name> (the pair glidepath-app renders for an app with a gitops repo). An extraGitopsRepos CR
 //     (a shared gitops-cluster-* repo, no app CR beside it) is not the run's repo and is never chosen. None, or more
@@ -132,6 +139,9 @@ func gateChecksScope(caller string, list repoLister, req promoterTokenRequest) (
 		return promoterScope{}, http.StatusForbidden, fmt.Errorf("%s may not ask for gate-checks tokens (only a %s ServiceAccount may)", caller, gateOrchestratorSA)
 	}
 	namespace := parts[2]
+	if !appCINamespacePattern.MatchString(namespace) {
+		return promoterScope{}, http.StatusForbidden, fmt.Errorf("%s is not in an app's CI namespace (%s)", caller, appCINamespacePattern)
+	}
 	items, err := list(namespace)
 	if err != nil {
 		return promoterScope{}, http.StatusBadGateway, fmt.Errorf("listing Repository CRs in %s: %w", namespace, err)

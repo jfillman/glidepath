@@ -490,7 +490,7 @@ change_for() { # <name> <source.json content or ""> [provenance verdict json]: r
   : > "$P/policies/unreadable"; : > "$P/observability/hangar-prod.yaml"
   jq -n --argjson prov "${3:-null}" '{owner: "o", repo: "gitops-shop", pr: 7, head: ("a" * 40), base: ("b" * 40), author: "cicd-pac[bot]",
     files: [{filename: "hangar-prod/prod/values.yaml", status: "modified", additions: 1, deletions: 1}], looksAgent: false,
-    provenance: $prov, checkRuns: [], policyCommit: ""}' > "$P/meta.json"
+    provenance: $prov, checkRuns: [], checksWait: {outcome: "complete"}, policyCommit: ""}' > "$P/meta.json"
   [[ -n "$2" ]] && printf '%s' "$2" > "$P/source.json"
   echo "hangar-prod|prod|default|true" > "$P/plan.txt"
   gate_chain "$d/task.yaml" "$d/rtask.yaml" clearance-gate "$w" shop

@@ -157,19 +157,29 @@ release would register `ci: pending` and hold at tier 2. The fetch task's `wait-
   only for Clearance's own App checks (`agent-identity`, `agent-scope`), and those do not depend on this gate.
 - **Queued behind this gate:** with a Pipelines-as-Code `concurrency_limit` on the gitops repository (apron
   `glidepath.gateConcurrency`), the waiting run holds a slot, and the other gates' runs sit pending, their check runs
-  `queued`, until a slot frees. With a limit of 1 nothing could start until this run ended. When every open check has been
-  `queued` (none in progress, waiting or requested) for `stallSeconds` (default 120), the wait stops.
-- A wait that ends with checks still open (the timeout, a stall, or GitHub unreadable) registers `ci: pending`, as before.
-  The step never fails the gate. `meta.json`'s `checksWait` records how the wait ended (`complete`, `timeout`, `stalled`,
-  `incomplete`, `skipped`), and the PR comment says so.
+  `queued`, until a slot frees. A queued check (or one waiting for approval, or requested) has not started: it is waited
+  for while any check progresses, but see the second stall reason below.
+- **Stalled:** a check that has started (`in_progress`) and shows no change (its status, start time, and its output's title
+  and sizes) for `stallSeconds` (default 600; `0` never stops early) ends the wait `stalled`. A change in its output starts
+  the window again. A second reason, with the same `stallSeconds`: every open check is queued, waiting or requested and none
+  is `in_progress`, continuously for the window, which restarts when any check is in progress or the open set or a status
+  changes. At a concurrency limit of 1 or 2 this gate holds the slot the queued checks need, so waiting the full limit
+  would only fail late; the wait ends `stalled` early, with the same unregistered, failed-check outcome.
+- **Registered only after a complete wait (OPS-7, glidepath#335).** The register step registers the change only when the
+  wait ended `complete`, so the first registration of a change carries CI's final `ci`. Clearance keeps the tier of a change
+  id it has seen: a change registered `ci: pending` stayed at tier 2 even after a `/retest` with every check green. On
+  `stalled`, `timeout` or `incomplete` (or no recorded wait) nothing is registered and no join is written; the check fails,
+  and the PR comment and the check's summary name the checks still pending and say to comment `/retest clearance-gate-`
+  once they finish. `meta.json`'s `checksWait` records how the wait ended (`complete`, `timeout`, `stalled`,
+  `incomplete`, `skipped`). With `timeoutSeconds: 0`, or a budget the step cannot read, there is no wait: the gate then
+  registers only when the other checks had already completed.
 - Every page of check runs is read (GitHub returns 100 per page). A partial list is never judged complete. If a page
   can't be read, there are more than 10 pages, or no time is left to read the pages behind a full first one, the wait
-  ends `incomplete` and the decide task registers `ci: pending`.
+  ends `incomplete`, which is not registered.
 
 Each reason that raised an environment above tier 1 is stated in plain words under the table (**Why it is above tier 1**),
 with the table's rule names kept. For `checks:<names>`, each named check gets its own line with its value and its cause,
-for example: "raised to tier 2: ci was pending when the gate ran (another check had not finished: `Glidepath / sbom-`; the
-gate waited 20m 0s, its limit, for it)". Tested by `tests/clearance_gate_checks_wait_test.sh` (catalog CI).
+for example: "raised to tier 2: ci was failing when the gate ran (`Glidepath / sbom-` failed)". Tested by `tests/clearance_gate_checks_wait_test.sh` (catalog CI).
 
 ## Green, red, and holding
 

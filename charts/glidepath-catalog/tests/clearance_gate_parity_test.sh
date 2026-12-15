@@ -89,7 +89,7 @@ run() { # <scenario> [observability.yaml content]: lays out what the fetch step 
   echo '{"ttlDays": 3}' > "$WORK/clearance.json"
   jq -n '{owner: "jfillman", repo: "gitops-gate-api", pr: 7, head: ("a" * 40), base: ("b" * 40), author: "dana",
     files: [{filename: "hangar-prod/prod/release.yaml", status: "modified", additions: 1, deletions: 1}], looksAgent: false,
-    provenance: null, checkRuns: [], policyCommit: ""}' > "$WORK/meta.json"
+    provenance: null, checkRuns: [], checksWait: {outcome: "complete"}, policyCommit: ""}' > "$WORK/meta.json"
   echo "hangar-prod|prod|default|true|default" > "$WORK/plan.txt"; echo 2 > "$WORK/plan.version"
   pipe "$1"
   [[ "$(cat "$WORK/render.rc")$(cat "$WORK/ingest.rc")" == 00 ]] || { echo "-- $1: render log:"; cat "$WORK/render.log"; echo "-- ingest log:"; cat "$WORK/ingest.log"; }
@@ -289,7 +289,7 @@ PY
     echo '{"ttlDays": 3}' > "$WORK/clearance.json"
     jq -n '{owner: "jfillman", repo: "gitops-gate-api", pr: 7, head: ("a" * 40), base: ("b" * 40), author: "dana",
       files: [{filename: "hangar-prod/prod/release.yaml", status: "modified", additions: 1, deletions: 1}], looksAgent: false,
-      provenance: null, checkRuns: [], policyCommit: ""}' > "$WORK/meta.json"
+      provenance: null, checkRuns: [], checksWait: {outcome: "complete"}, policyCommit: ""}' > "$WORK/meta.json"
     echo "hangar-prod|prod|default|true|default" > "$WORK/plan.txt"; echo 2 > "$WORK/plan.version"
     printf '%s\n' "$2" > "$WORK/broker/hangar-prod.json"
     # the control-plane cluster is another one (hangar-dev), whose ConfigMap carries a runtime that hangar-prod must NOT take

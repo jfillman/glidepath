@@ -73,13 +73,13 @@ authenticated by TokenReview with the audience `glidepath-promoter`.
 |---|---|---|---|---|
 | `dispatch` | `glidepath-promoter` (`promoter.caller`) | the promoter App | the promoter repo (`promoter.dispatchRepo`) | `actions: write` |
 | `release-pr` | `glidepath-promoter` (`promoter.caller`) | the platform App | the `gitops-<app>` repo in the request | `checks: write`, `pull_requests: write`, `contents: read` |
-| `gate-checks` | a ServiceAccount named `gate-orchestrator` (the orchestrated gate run, in the app's `-cicd` namespace) | the platform App | the caller's own gitops repo: the one PaC Repository CR `gitops-<app>` beside a CR `<app>` in the caller's namespace, owner and repo read from its `spec.url` | `checks: write`, `pull_requests: read` |
+| `gate-checks` | a ServiceAccount named `gate-orchestrator` in an app's CI namespace, `^(app\|infra)-[a-z0-9-]{1,62}-cicd$` (the orchestrated gate run) | the platform App | the caller's own gitops repo: the one PaC Repository CR `gitops-<app>` beside a CR `<app>` in the caller's namespace, owner and repo read from its `spec.url` | `checks: write`, `pull_requests: read` |
 
 `gate-checks` is for the orchestrated gate mode, which posts and patches every
 gate's `Glidepath / <gate>-` check run as the platform App. It does not depend on `promoter.enabled`. The request needs
 only `{"purpose":"gate-checks"}`; an `owner` or `repo` in it must name the same repository, or the request is refused.
-Any other ServiceAccount is refused (403), the promoter's and the namespace's `pipeline-runner` included, and so is a
-namespace with no app gitops Repository CR, or more than one. A repository added through `extraGitopsRepos` (no app CR
+Any other ServiceAccount is refused (403), the promoter's and the namespace's `pipeline-runner` included. So is a
+`gate-orchestrator` outside an app's CI namespace, and a namespace with no app gitops Repository CR, or more than one. A repository added through `extraGitopsRepos` (no app CR
 beside it) is never chosen.
 
 ## The fan-in (phase 3)

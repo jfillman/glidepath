@@ -131,7 +131,7 @@ cp "$fx/gitops/hangar-prod/prod/release.yaml" "$P/repo/hangar-prod/prod/"; cp "$
 printf 'replicas: 1\n' > "$P/repo/hangar-prod/prod/values.yaml"; cp "$P/repo/hangar-prod/prod/values.yaml" "$P/base/hangar-prod/prod/"
 jq -n '{owner: "acme", repo: "gitops-x", pr: 9, head: ("a" * 40), base: ("b" * 40), author: "dana",
   files: [{filename: "hangar-prod/prod/release.yaml", status: "modified", additions: 1, deletions: 1}], looksAgent: false,
-  provenance: null, checkRuns: [], policyCommit: ""}' > "$P/meta.json"
+  provenance: null, checkRuns: [], checksWait: {outcome: "complete"}, policyCommit: ""}' > "$P/meta.json"
 echo "hangar-prod|prod|${W}/vol/inputs/charts/new|true|${W}/vol/inputs/charts/old" > "$P/plan.txt"; echo hangar-prod\|prod\|missing > "$P/declared.txt"; echo 2 > "$P/plan.version"
 gate_chain "$d/task.yaml" "$d/rtask.yaml" clearance-gate "$W" app
 expect "e2e: render and ingest succeed" "$(cat "$W/render.rc")$(cat "$W/ingest.rc")" 00

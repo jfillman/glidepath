@@ -23,6 +23,8 @@ step join-release join | sed -e "s|\$(results.joined.path)|$d/joined|" -e "s|\$(
 mkdir -p "$d/w/eval/hangar-prod-prod" "$d/secret" "$d/bin"
 echo tok > "$d/secret/clearance-token"
 echo plan > "$d/w/plan.txt"
+# The ingest step's CI detail: the wait for the other checks ended complete, so the register step registers (OPS-7).
+echo '{"ci":"pass","total":0,"open":[],"failed":[],"wait":{"outcome":"complete"}}' > "$d/w/checks-detail.json"
 echo '{"cluster":"hangar-prod","env":"prod","pr":7,"treeDigest":"sha256:feed"}' > "$d/w/eval/hangar-prod-prod/change.json"
 
 cat > "$d/bin/curl" <<'STUB'
