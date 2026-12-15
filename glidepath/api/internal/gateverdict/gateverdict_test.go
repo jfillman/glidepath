@@ -37,6 +37,8 @@ type fakeStore struct {
 	patches   int
 	conflicts int // the next N patches lose the race: someone else writes the record first
 	racer     map[string]string
+
+	recordsFailAfterPatch bool // Records fails once something was patched
 }
 
 func (f *fakeStore) PipelineRun(_ context.Context, n, name string) (map[string]any, error) {
@@ -75,6 +77,9 @@ func (f *fakeStore) Pod(_ context.Context, n, name string) (*corev1.Pod, error) 
 func (f *fakeStore) Records(_ context.Context, _ string) ([]corev1.ConfigMap, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.recordsFailAfterPatch && f.patches > 0 {
+		return nil, errors.New("the API server is away")
+	}
 	var out []corev1.ConfigMap
 	for _, r := range f.records {
 		c := r.DeepCopy()

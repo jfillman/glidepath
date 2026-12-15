@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Glidepath API
-  version: 0.18.0
+  version: 0.19.0
   description: |
     Runs, logs, release records, supply-chain evidence and test runs for one app, and Glidepath's
     contract (docs/admin/api.md). Phases 1 and 2 of the Glidepath API spec are reads (tier T0); phase 3
@@ -44,6 +44,7 @@ info:
     task records n/a for the gates that do not apply. Both take only a projected token for audience `glidepath-gate-orchestrator`
     bound to that one pod. recordGateVerdict now also accepts a verdict from a registered child of a gates- run PaC started: the
     gate comes from the registration, the pull request and commit from the parent, nothing from the child.
+    0.19.0 adds `headVerdicts` to recordGatePlan's answer: every gate's newest ledger entry for the commit, which a retest skips on.
 
     Every /v1 call needs a bearer token the cluster's TokenReview accepts, in `Authorization`, or in
     `X-Glidepath-Authorization` when the call comes through the API server's service proxy (which
@@ -1478,11 +1479,21 @@ components:
         notApplicable: { type: array, maxItems: 64, uniqueItems: true, items: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }, description: The gates the plan found not applicable }
     GatePlan:
       type: object
-      required: [sha, pullRequest, prUrl, verdicts, ledger]
+      required: [sha, pullRequest, prUrl, verdicts, ledger, headVerdicts]
       properties:
         sha: { type: string }
         pullRequest: { type: integer }
         prUrl: { type: string }
+        headVerdicts:
+          type: object
+          description: "Every gate's newest ledger entry for this commit after the call, by gate name, listed in the request or not ({} when the pull request has no release record, or the ledger could not be read after the verdicts were written)"
+          additionalProperties:
+            type: object
+            required: [verdict, run, runCreated]
+            properties:
+              verdict: { type: string, enum: [success, failure, n/a] }
+              run: { type: string, description: The PipelineRun that recorded it }
+              runCreated: { type: string, format: date-time }
         verdicts: { type: array, items: { $ref: "#/components/schemas/GateVerdict" }, description: "One per listed gate, in the order listed" }
         ledger: { type: object, additionalProperties: { type: string }, description: "This commit's gate.<sha12>.* entries after the call ({} when the pull request has no release record)" }
         dryRun: { type: boolean }

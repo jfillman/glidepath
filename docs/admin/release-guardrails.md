@@ -491,10 +491,13 @@ that are not already green. Not changed: the promote Pipeline's failure comment 
 `open-release-pr` writes, and the Task logs of `itsm-gate`, `api-compat-gate` and `qa-gate`, which run where the repository's mode is not known
 to them; their comments are corrected on the way out by `comment-pr-check-result`, their raw logs are not.
 
-**Retest.** Re-running `gates-` on the same head skips a gate whose **newest** check run **of the platform App** on that commit is a
-completed `success` (another App's check of the same name does not count, and neither does an older green one under a newer check that
+**Retest.** Re-running `gates-` on the same head skips a gate when two things hold: glidepath-api's gate ledger says `success` for
+it on that commit (`gate-plan`'s `headVerdicts`), and its **newest** check run **of the platform App** on that commit is a
+completed `success`. The ledger is Glidepath's own record. The check run shows what the ledger cannot: a later run that was cancelled
+or is still open records nothing there (another App's check of the same name does not count, and neither does an older green one under a newer check that
 is red, cancelled or still open): its new check run is completed `success` ("Already green on this head") and no child is created. If
-the check runs cannot be read, or do not fit one page, the gate runs. `clearance-gate` is re-run unless every other gate was skipped, because its input is the
+the ledger or the check runs cannot be read, or the check runs do not fit one page, the gate runs. A pull request without a release record
+has no ledger, so every gate that applies runs again. `clearance-gate` is re-run unless every other gate was skipped, because its input is the
 other gates' outcome. Per-gate `/retest <gate>-` does not exist in this mode.
 
 **Superseded.** A run for a head that is no longer the pull request's posts nothing. A running `run-gates` reads the head every
