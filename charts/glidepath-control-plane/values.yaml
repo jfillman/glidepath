@@ -210,23 +210,23 @@ cicdRunAdmission:
 selfManageNamespace: false
 
 # Built and pinned by .github/workflows/platform-images-ci.yaml (immutable sha- tag committed back here).
-doraExporterImage: ghcr.io/jfillman/glidepath-dora-exporter:sha-fcfbaad@sha256:eeb18e08dcd44123f4f7420c18ea9b0ac2ec1fa0ab67ea4102296a514cad9a48
+doraExporterImage: ghcr.io/jfillman/glidepath-dora-exporter:sha-a56b481@sha256:9d77844ffafcc77cf75ed10602ead457fea0a64bf0f3657f8274e0c0df295886
 
 # The cdevents-broker-auth Deployment's image (templates/broker/interceptor.yaml). Not hand-bumped:
 # .github/workflows/broker-image-ci.yaml pushes a `sha-<short-sha>` tag on every push to main touching
 # glidepath/broker/** and commits it to this line; Argo CD's sync of this chart rolls the Deployment.
 # Always an immutable tag: a floating tag with IfNotPresent keeps serving a node's cached image.
-interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-79bd831@sha256:00424be1c8504be2c3ed8de2e2026443b86d1119018a3ceb6ecd75507858c985
+interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-a56b481@sha256:8bdc6b863b1a39ea4b96d24a017c7670c84907874af7c8c932561f7289e27c52
 
 # templates/clusters/glidepath-relay.yaml's image (the release relay, ADR-0021).
 relayImage: ghcr.io/jfillman/glidepath-relay:p4-48fca37
 
 # templates/tekton/tekton-results-relay.yaml's image, built and pinned by platform-images-ci.yaml.
-tektonResultsRelayImage: ghcr.io/jfillman/glidepath-tekton-results-relay:sha-fcfbaad@sha256:e8ed2f2f823add1d156f66e3c4c7a65096205799f4f6bd634e88cfdc6261e462
+tektonResultsRelayImage: ghcr.io/jfillman/glidepath-tekton-results-relay:sha-a56b481@sha256:9dddfa163d792b814a5f63b5607f620b4d5d570fcf8b1db7f4ed7f2ead5599ab
 
 # templates/api/glidepath-api.yaml (docs/admin/api.md). Empty renders nothing; api-ci.yaml sets it
 # to an immutable sha- tag on main after pushing a multi-arch image.
-apiImage: ghcr.io/jfillman/glidepath-api:sha-a992951@sha256:369cff44777c02a7414b8069a31cc408f47e05436faa326b8a812cd932764120
+apiImage: ghcr.io/jfillman/glidepath-api:sha-a56b481@sha256:6fffcc86e35ccf2859f8cea65fbf42f3c2da72add1939a4777729cab549f9820
 # The glidepath-validate image (tools/validate.Containerfile), run beside the API as `glidepath validate --serve
 # 127.0.0.1:8081` for POST /v1/apps/{app}/cicd/validations (docs/admin/api.md#validate-a-cicdyaml-change): the same
 # validator the catalog's cicd-validate check runs, so the API has no second copy of the rules. validate-image-ci sets
