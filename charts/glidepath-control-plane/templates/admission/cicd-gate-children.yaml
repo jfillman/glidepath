@@ -1,0 +1,316 @@
+{{- if .Values.cicdRunAdmission.enabled }}
+{{- $c := .Values.cicdRunAdmission }}
+{{- $params := dict }}
+{{- range $name := $c.gateChildrenPipelines }}{{ $_ := set $params $name (index $c.pipelines $name).params }}{{ end }}
+# Orchestrated gates, GO-3 (hangar specs/glidepath-gate-orchestration/spec.md, S-2 b). The catalog Pipeline gate-orchestrator runs as the
+# ServiceAccount gate-orchestrator and creates one child PipelineRun per gate. RBAC cannot say which Pipelines that account may start,
+# nor which runs its `patch` reaches, so these policies do. Three, all Deny from the start (nothing used the account before):
+#
+#   cicd-gate-children               a PipelineRun CREATED or UPDATED by gate-orchestrator (the user system:serviceaccount:<ns>:gate-orchestrator
+#                                    in a -cicd namespace). CREATE: Pending (spec.status PipelineRunPending: the child is registered with glidepath-api
+#                                    before it is started); a cluster-resolver pipelineRef to one of cicdRunAdmission.gateChildrenPipelines in the catalog
+#                                    namespace; exactly one ownerReference, controlling, to a gates- PipelineRun (not blocking its deletion); run as
+#                                    pipeline-runner; no pipelineSpec; the parameters that Pipeline takes, once each, of the expected shape; per-task accounts
+#                                    only where the cicdRunAdmission lists name the task (as cicd-run-shape does for a .tekton file); workspaces emptyDir or the
+#                                    fixed volumeClaimTemplate; no glidepath.io/ or pipelinesascode.tekton.dev/ annotation and no pipelinesascode.tekton.dev/
+#                                    label (a run that wears PaC's labels gets a verdict through the fanout path: S-2 c). UPDATE: only on a run whose
+#                                    controlling owner is a gates- run, and only spec.status, cleared from PipelineRunPending (start) or set to a cancel
+#                                    value; metadata, ownerReferences and every other field must be as they were. Nothing else of what the Role's `patch` reaches
+#                                    (the gates- run itself, which PaC started) is admitted.
+#   cicd-gate-orchestrator-account   a PipelineRun that names gate-orchestrator anywhere (taskRunTemplate or any taskRunSpecs entry) is the gate-orchestrator
+#                                    Pipeline's (cluster resolver, catalog namespace) AND created by the Pipelines-as-Code controller.
+#   cicd-gate-orchestrator-workloads TaskRuns and Pods that name the account: created only by the Tekton controller (decision on TaskRuns created directly:
+#                                    refused, and the account has no taskruns or pods grant; the Tekton controller makes the TaskRuns and pods of the runs above).
+#
+# v1 only is matched (matchPolicy Equivalent converts a v1beta1 request to v1, so the deprecated v1beta1 spellings of a ServiceAccount are judged as the v1 fields).
+# Every expression is has()-guarded and every matchCondition cannot raise on a missing field: failurePolicy Fail would turn a CEL error into a cluster-wide refusal.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cicd-gate-children
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "admission"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["tekton.dev"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pipelineruns"]
+  matchConditions:
+    - name: made-by-gate-orchestrator-in-a-cicd-namespace
+      expression: >-
+        has(request.userInfo.username) && has(request.namespace) && request.namespace.matches('^(app|infra)-[a-z0-9-]+-cicd$') &&
+        request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':gate-orchestrator'
+  variables:
+    - name: ref
+      expression: "has(object.spec.pipelineRef) ? object.spec.pipelineRef : {}"
+    - name: refParams
+      expression: "has(variables.ref.params) ? variables.ref.params : []"
+    - name: pipelineName
+      expression: >-
+        variables.refParams.exists(p, has(p.name) && p.name == 'name' && has(p.value) && type(p.value) == string) ?
+        variables.refParams.filter(p, has(p.name) && p.name == 'name' && has(p.value) && type(p.value) == string)[0].value : ''
+    - name: catalog
+      expression: {{ $params | toJson | squote }}
+    - name: patterns
+      expression: {{ $c.paramPatterns | toJson | squote }}
+    - name: ps
+      expression: "has(object.spec.params) ? object.spec.params : []"
+    - name: specs
+      expression: "has(object.spec.taskRunSpecs) ? object.spec.taskRunSpecs : []"
+    - name: anns
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: lbls
+      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: owners
+      expression: "has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []"
+    - name: oldOwners
+      expression: "request.operation == 'UPDATE' && has(oldObject.metadata) && has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []"
+    - name: status
+      expression: "has(object.spec.status) && type(object.spec.status) == string ? object.spec.status : ''"
+    - name: oldStatus
+      expression: "request.operation == 'UPDATE' && has(oldObject.spec) && has(oldObject.spec.status) && type(oldObject.spec.status) == string ? oldObject.spec.status : ''"
+    - name: sourceTasks
+      expression: {{ $c.sourceTasks | toJson | squote }}
+    - name: recordWriterTasks
+      expression: {{ $c.recordWriterTasks | default dict | toJson | squote }}
+    - name: clearanceTasks
+      expression: {{ $c.clearanceTasks | default dict | toJson | squote }}
+    # The one controlling owner of a run is a gates- PipelineRun (tekton.dev, same namespace by construction: an ownerReference names no namespace).
+    - name: gatesOwned
+      expression: >-
+        size(variables.owners) == 1 && variables.owners.all(o,
+          has(o.kind) && o.kind == 'PipelineRun' && has(o.apiVersion) && type(o.apiVersion) == string && o.apiVersion.startsWith('tekton.dev/') &&
+          has(o.name) && type(o.name) == string && o.name.matches('^gates-[a-z0-9]([-a-z0-9]*[a-z0-9])?$') &&
+          has(o.uid) && type(o.uid) == string && size(o.uid) > 0 && has(o.controller) && o.controller == true &&
+          !(has(o.blockOwnerDeletion) && o.blockOwnerDeletion == true))
+    - name: oldGatesOwned
+      expression: >-
+        request.operation == 'UPDATE' && size(variables.oldOwners) == 1 && variables.oldOwners.all(o,
+          has(o.kind) && o.kind == 'PipelineRun' && has(o.apiVersion) && type(o.apiVersion) == string && o.apiVersion.startsWith('tekton.dev/') &&
+          has(o.name) && type(o.name) == string && o.name.matches('^gates-[a-z0-9]([-a-z0-9]*[a-z0-9])?$') &&
+          has(o.controller) && o.controller == true)
+    # What an UPDATE may leave different: nothing but spec.status. Every other spec field and the metadata are compared whole.
+    - name: onlyStatusChanged
+      expression: >-
+        request.operation == 'UPDATE' && has(oldObject.spec) && has(object.spec) &&
+        object.spec.all(k, k == 'status' || (k in oldObject.spec && object.spec[k] == oldObject.spec[k])) &&
+        oldObject.spec.all(k, k == 'status' || k in object.spec) &&
+        has(object.metadata) && has(oldObject.metadata) &&
+        (has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+        (has(object.metadata.annotations) ? object.metadata.annotations : {}) == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) &&
+        variables.owners == variables.oldOwners &&
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []) == (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []) &&
+        (has(object.metadata.name) ? object.metadata.name : '') == (has(oldObject.metadata.name) ? oldObject.metadata.name : '')
+  validations:
+    - expression: "request.operation == 'UPDATE' || (has(request.resource) && has(request.resource.version) && request.resource.version == 'v1')"
+      message: "gate-orchestrator creates tekton.dev/v1 PipelineRuns only."
+    # ---- UPDATE: start or cancel a child, nothing else ----
+    - expression: "request.operation != 'UPDATE' || variables.oldGatesOwned"
+      message: "gate-orchestrator may update only a gate child run: a PipelineRun whose controlling ownerReference is a gates- PipelineRun. It may not touch the gates- run itself (Pipelines-as-Code's), or any other run."
+    - expression: "request.operation != 'UPDATE' || variables.onlyStatusChanged"
+      message: "gate-orchestrator may change only spec.status of a gate child run: no metadata, ownerReference or other spec change."
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        (variables.status == variables.oldStatus ||
+         (variables.oldStatus == 'PipelineRunPending' && variables.status in ['', 'Cancelled', 'CancelledRunFinally', 'StoppedRunFinally']) ||
+         (variables.oldStatus == '' && variables.status in ['Cancelled', 'CancelledRunFinally', 'StoppedRunFinally']))
+      message: "spec.status of a gate child run is cleared from PipelineRunPending (to start it) or set to Cancelled, CancelledRunFinally or StoppedRunFinally (to cancel it); it never goes back to pending."
+    # ---- CREATE: the shape of a child ----
+    - expression: "request.operation != 'CREATE' || variables.status == 'PipelineRunPending'"
+      message: "A child run is created Pending (spec.status PipelineRunPending): glidepath-api must register it before it can start."
+    - expression: "request.operation != 'CREATE' || !has(object.spec.pipelineSpec)"
+      message: "A child run may not carry an inline pipelineSpec: it must reference a catalog gate Pipeline."
+    - expression: >-
+        request.operation != 'CREATE' ||
+        (has(object.spec.pipelineRef) && has(variables.ref.resolver) && variables.ref.resolver == 'cluster' &&
+         size(variables.refParams) == 3 &&
+         variables.refParams.exists(p, has(p.name) && p.name == 'kind' && has(p.value) && p.value == 'pipeline') &&
+         variables.refParams.exists(p, has(p.name) && p.name == 'namespace' && has(p.value) && p.value == {{ $c.catalogNamespace | quote }}) &&
+         variables.pipelineName in variables.catalog)
+      message: "pipelineRef must be the cluster resolver for one of the catalog's gate Pipelines (cicdRunAdmission.gateChildrenPipelines), in the catalog namespace."
+    - expression: "request.operation != 'CREATE' || variables.gatesOwned"
+      message: "A child run has exactly one ownerReference: controlling, to a gates- PipelineRun, not blocking its deletion."
+    - expression: >-
+        request.operation != 'CREATE' ||
+        (has(object.spec.taskRunTemplate) && has(object.spec.taskRunTemplate.serviceAccountName) &&
+         object.spec.taskRunTemplate.serviceAccountName == 'pipeline-runner' &&
+         (!has(object.spec.taskRunTemplate.podTemplate) || object.spec.taskRunTemplate.podTemplate.all(k, k == 'hostAliases')))
+      message: "A child run's taskRunTemplate.serviceAccountName must be pipeline-runner (podTemplate: hostAliases only)."
+    - expression: >-
+        request.operation != 'CREATE' ||
+        (variables.pipelineName in variables.catalog &&
+         variables.ps.all(p, has(p.name) && has(p.value) && type(p.value) == string && p.name in variables.catalog[variables.pipelineName] &&
+           p.name in variables.patterns && p.value.matches(variables.patterns[p.name])) &&
+         variables.ps.all(p, variables.ps.filter(q, has(q.name) && q.name == p.name).size() == 1))
+      message: "A child run may pass only the parameters its gate Pipeline takes, once each, with a value of the expected shape."
+    - expression: >-
+        request.operation != 'CREATE' ||
+        (variables.ps.all(p, !has(p.name) || !has(p.value) || type(p.value) != string || p.name != 'app-namespace' || p.value == request.namespace) &&
+         variables.ps.all(p, !has(p.name) || !has(p.value) || type(p.value) != string || p.name != 'app-name' ||
+           request.namespace in ['app-' + p.value + '-cicd', 'infra-' + p.value + '-cicd']))
+      message: "A child run's app-name and app-namespace must be this namespace's own."
+    - expression: >-
+        request.operation != 'CREATE' ||
+        variables.specs.all(s, s.all(k, k in ['pipelineTaskName', 'serviceAccountName']) &&
+          has(s.serviceAccountName) && has(s.pipelineTaskName) && type(s.pipelineTaskName) == string &&
+          variables.specs.filter(t, has(t.pipelineTaskName) && t.pipelineTaskName == s.pipelineTaskName).size() == 1)
+      message: "A child run's taskRunSpecs entries name only a task and a serviceAccountName, once per task."
+    - expression: >-
+        request.operation != 'CREATE' ||
+        variables.specs.all(s, !has(s.serviceAccountName) || !has(s.pipelineTaskName) || type(s.pipelineTaskName) != string ||
+          (s.serviceAccountName == 'source-runner' && variables.pipelineName in variables.sourceTasks &&
+            s.pipelineTaskName in variables.sourceTasks[variables.pipelineName]) ||
+          (s.serviceAccountName == 'release-record-writer' && variables.pipelineName in variables.recordWriterTasks &&
+            s.pipelineTaskName in variables.recordWriterTasks[variables.pipelineName]) ||
+          (s.serviceAccountName == 'clearance-gate' && variables.pipelineName in variables.clearanceTasks &&
+            s.pipelineTaskName in variables.clearanceTasks[variables.pipelineName]))
+      message: "A task of a child run may run as source-runner, release-record-writer or clearance-gate only where cicdRunAdmission.sourceTasks, recordWriterTasks or clearanceTasks list it for that Pipeline; any other task runs as pipeline-runner. Never as gate-orchestrator."
+    - expression: >-
+        request.operation != 'CREATE' || !has(object.spec.workspaces) ||
+        object.spec.workspaces.all(w, w.all(k, k in ['name', 'subPath', 'emptyDir', 'volumeClaimTemplate']) &&
+          (!has(w.volumeClaimTemplate) ||
+            (w.volumeClaimTemplate.all(k, k in ['spec', 'metadata', 'status']) && has(w.volumeClaimTemplate.spec) &&
+             (!has(w.volumeClaimTemplate.metadata) || (w.volumeClaimTemplate.metadata.all(k, k == 'creationTimestamp') &&
+               (!has(w.volumeClaimTemplate.metadata.creationTimestamp) || w.volumeClaimTemplate.metadata.creationTimestamp == null))) &&
+             (!has(w.volumeClaimTemplate.status) || size(w.volumeClaimTemplate.status) == 0) &&
+             w.volumeClaimTemplate.spec.all(k, k in ['accessModes', 'resources', 'storageClassName']) &&
+             has(w.volumeClaimTemplate.spec.accessModes) && w.volumeClaimTemplate.spec.accessModes == ['ReadWriteOnce'] &&
+             has(w.volumeClaimTemplate.spec.resources) && w.volumeClaimTemplate.spec.resources.all(k, k == 'requests') &&
+             has(w.volumeClaimTemplate.spec.resources.requests) && w.volumeClaimTemplate.spec.resources.requests.all(k, k == 'storage') &&
+             has(w.volumeClaimTemplate.spec.resources.requests.storage) && type(w.volumeClaimTemplate.spec.resources.requests.storage) == string &&
+             w.volumeClaimTemplate.spec.resources.requests.storage.matches('^(1|2|5|10|20)Gi$') &&
+             (!has(w.volumeClaimTemplate.spec.storageClassName) || w.volumeClaimTemplate.spec.storageClassName in {{ $c.workspaceStorageClassNames | default list | toJson }}))))
+      message: "A child run's workspaces are emptyDir or a volumeClaimTemplate of the fixed shape (ReadWriteOnce, 1 to 20Gi, no dataSource, volumeName or selector)."
+    - expression: >-
+        request.operation != 'CREATE' ||
+        (!variables.anns.exists(k, k.startsWith('glidepath.io/') || k.startsWith('pipelinesascode.tekton.dev/')) &&
+         !variables.lbls.exists(k, k.startsWith('pipelinesascode.tekton.dev/')))
+      message: "A child run carries no glidepath.io/ annotation and no pipelinesascode.tekton.dev/ label or annotation: those say who started a run and what it is for, and glidepath-api and the release record trust them."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cicd-gate-children
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "admission"
+  {{- if not (has "Deny" $c.gateChildrenRunActions) }}
+  annotations:
+    glidepath.io/enforcement: "NOT ENFORCING: gateChildrenRunActions has no Deny (docs/admin/security.md, 'Pipeline identities')."
+  {{- end }}
+spec:
+  policyName: cicd-gate-children
+  validationActions: {{ $c.gateChildrenRunActions | toJson }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cicd-gate-orchestrator-account
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "admission"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["tekton.dev"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pipelineruns"]
+  matchConditions:
+    - name: a-run-that-names-gate-orchestrator-in-a-cicd-namespace
+      expression: >-
+        has(request.namespace) && request.namespace.matches('^(app|infra)-[a-z0-9-]+-cicd$') && has(object.spec) &&
+        ((has(object.spec.taskRunTemplate) && has(object.spec.taskRunTemplate.serviceAccountName) &&
+          object.spec.taskRunTemplate.serviceAccountName == 'gate-orchestrator') ||
+         (has(object.spec.taskRunSpecs) && object.spec.taskRunSpecs.exists(s, has(s.serviceAccountName) && s.serviceAccountName == 'gate-orchestrator')))
+  variables:
+    - name: ref
+      expression: "has(object.spec.pipelineRef) ? object.spec.pipelineRef : {}"
+    - name: refParams
+      expression: "has(variables.ref.params) ? variables.ref.params : []"
+    - name: specs
+      expression: "has(object.spec.taskRunSpecs) ? object.spec.taskRunSpecs : []"
+  validations:
+    - expression: >-
+        has(object.spec.pipelineRef) && has(variables.ref.resolver) && variables.ref.resolver == 'cluster' &&
+        size(variables.refParams) == 3 &&
+        variables.refParams.exists(p, has(p.name) && p.name == 'kind' && has(p.value) && p.value == 'pipeline') &&
+        variables.refParams.exists(p, has(p.name) && p.name == 'name' && has(p.value) && p.value == 'gate-orchestrator') &&
+        variables.refParams.exists(p, has(p.name) && p.name == 'namespace' && has(p.value) && p.value == {{ $c.catalogNamespace | quote }}) &&
+        !has(object.spec.pipelineSpec)
+      message: "Only the catalog's gate-orchestrator Pipeline (cluster resolver, catalog namespace) may run as the gate-orchestrator account, whoever creates the run and whichever task names it."
+    - expression: >-
+        request.operation != 'CREATE' || (has(request.userInfo.username) && request.userInfo.username == {{ $c.pacControllerUser | quote }})
+      message: "A run as gate-orchestrator is created by the Pipelines-as-Code controller only (the gates- run of a pull request): a child run is created as gate-orchestrator and may not name the account itself."
+    - expression: "variables.specs.all(s, !has(s.serviceAccountName) || s.serviceAccountName != 'gate-orchestrator')"
+      message: "No task of a run overrides its account to gate-orchestrator: the whole run is the account's, or none of it."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cicd-gate-orchestrator-account
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "admission"
+  {{- if not (has "Deny" $c.gateOrchestratorAccountActions) }}
+  annotations:
+    glidepath.io/enforcement: "NOT ENFORCING: gateOrchestratorAccountActions has no Deny (docs/admin/security.md, 'Pipeline identities')."
+  {{- end }}
+spec:
+  policyName: cicd-gate-orchestrator-account
+  validationActions: {{ $c.gateOrchestratorAccountActions | toJson }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cicd-gate-orchestrator-workloads
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "admission"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["tekton.dev"]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["taskruns"]
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: a-taskrun-or-pod-that-names-gate-orchestrator-in-a-cicd-namespace
+      expression: >-
+        has(request.namespace) && request.namespace.matches('^(app|infra)-[a-z0-9-]+-cicd$') && has(object.spec) &&
+        ((has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'gate-orchestrator') ||
+         (has(object.spec.serviceAccount) && object.spec.serviceAccount == 'gate-orchestrator') ||
+         (has(object.spec.taskRunTemplate) && has(object.spec.taskRunTemplate.serviceAccountName) && object.spec.taskRunTemplate.serviceAccountName == 'gate-orchestrator'))
+  validations:
+    - expression: >-
+        has(request.userInfo.username) && request.userInfo.username == {{ $c.gateWorkloadCreatorUser | quote }}
+      message: "A TaskRun or pod that runs as gate-orchestrator is made by the Tekton controller for an admitted gate-orchestrator run, never directly: the account may mint the broker's gate-checks token and glidepath-api's orchestrator token."
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cicd-gate-orchestrator-workloads
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "admission"
+  {{- if not (has "Deny" $c.gateOrchestratorWorkloadActions) }}
+  annotations:
+    glidepath.io/enforcement: "NOT ENFORCING: gateOrchestratorWorkloadActions has no Deny (docs/admin/security.md, 'Pipeline identities')."
+  {{- end }}
+spec:
+  policyName: cicd-gate-orchestrator-workloads
+  validationActions: {{ $c.gateOrchestratorWorkloadActions | toJson }}
+{{- end }}

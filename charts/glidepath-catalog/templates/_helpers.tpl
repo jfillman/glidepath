@@ -1335,3 +1335,81 @@ WRAP
     || fail "${label}: web-flow-signed but the committer is $(grep -m1 '^committer ' <<<"${headers}" | sed -E 's/^committer (.*) [0-9]+ [-+][0-9]{4}$/\1/'), not GitHub <noreply@github.com>"
 }
 {{- end -}}
+
+{{- /*
+glidepath-catalog.gateOrchestratorGates (orchestrated gates, GO-3): the gates the gate-orchestrator Pipeline runs as child PipelineRuns, as a
+JSON array in registry order: { name, pipeline, params (names; app-name and app-namespace are filled from the run's namespace, the others
+from the gates- run's params), workspace (the one `gate` volumeClaimTemplate the render-based gates take), accounts ({task: ServiceAccount}),
+timeouts }. One entry per registry gate that has a Glidepath check run: no gate posted by another App (`check`), and not image-promotion
+(the promote pipeline's). Each child is the gate's existing Pipeline, unchanged, with what the gitops template of the fan-out mode
+(charts/glidepath-app/files/onboarding-templates/gitops-repo/pull-request-<gate>.yaml) passes it: tests/gate_orchestrator_test.py compares
+params, accounts, workspace and timeouts with those files, so the two cannot drift. A registry gate with no shape here gets no child and no
+check run (its required check then holds the PR: fail closed), and the same test fails first.
+*/ -}}
+{{- define "glidepath-catalog.gateOrchestratorGates" -}}
+{{- $root := . -}}
+{{- $std := list "repo-url" "revision" "pr-number" -}}
+{{- $withApp := list "repo-url" "revision" "app-name" "pr-number" -}}
+{{- $t14 := dict "tasks" "14m" "finally" "4m" "pipeline" "18m" -}}
+{{- $clearanceRequired := eq (include "glidepath-catalog.gateRequired" (dict "root" . "gate" "clearance-gate")) "true" -}}
+{{- $itsmRequired := eq (include "glidepath-catalog.gateRequired" (dict "root" . "gate" "itsm")) "true" -}}
+{{- $clearanceAccounts := dict "render" "source-runner" "fetch" "clearance-gate" "join-release" "release-record-writer" -}}
+{{- if $clearanceRequired }}{{ $_ := set $clearanceAccounts "register" "clearance-gate" }}{{ else }}{{ $_ := set $clearanceAccounts "register-advisory" "clearance-gate" }}{{ $_ := set $clearanceAccounts "render-check" "clearance-gate" }}{{ end -}}
+{{- $itsmAccounts := dict -}}
+{{- if eq (include "glidepath-catalog.itsmEnabled" .) "true" }}{{ $_ := set $itsmAccounts (ternary "verify-change" "verify-change-advisory" $itsmRequired) "release-record-writer" }}{{ end -}}
+{{- $shapes := dict
+  "agent-gates" (dict "params" $std "accounts" (dict "agent-gates" "clearance-gate") "timeouts" (dict "tasks" "11m" "finally" "4m" "pipeline" "15m"))
+  "api-compat" (dict "params" $std "timeouts" $t14)
+  "clearance-gate" (dict "params" $withApp "workspace" true "accounts" $clearanceAccounts "timeouts" (dict "tasks" "30m" "finally" "4m" "pipeline" "34m"))
+  "image-scan" (dict "params" $std "timeouts" (dict "tasks" "19m" "finally" "4m" "pipeline" "23m"))
+  "itsm" (dict "params" $std "accounts" $itsmAccounts "timeouts" $t14)
+  "policy-validation" (dict "params" $withApp "workspace" true "accounts" (dict "render" "source-runner") "timeouts" $t14)
+  "provenance" (dict "params" (list "repo-url" "revision" "pr-number" "app-namespace" "app-name") "timeouts" (dict "tasks" "17m" "finally" "4m" "pipeline" "21m"))
+  "qa" (dict "params" $std "timeouts" $t14)
+  "sast" (dict "params" $std "timeouts" $t14)
+  "sbom" (dict "params" $std "timeouts" $t14)
+  "values" (dict "params" $withApp "workspace" true "accounts" (dict "render" "source-runner") "timeouts" (dict "tasks" "12m" "finally" "4m" "pipeline" "16m")) -}}
+{{- $out := list -}}
+{{- range (include "glidepath-catalog.guardrails" . | fromJsonArray) -}}
+{{- if and (not .check) (hasKey $shapes .name) -}}
+{{- $s := index $shapes .name -}}
+{{- $out = append $out (dict "name" .name "pipeline" (printf "%s-check" .name) "params" $s.params "workspace" (hasKey $s "workspace") "accounts" ($s.accounts | default dict) "timeouts" $s.timeouts) -}}
+{{- end -}}
+{{- end -}}
+{{- $out | toJson -}}
+{{- end -}}
+
+{{- /* glidepath-catalog.gateOrchestratorLib: files/lib/gate-orchestrator.sh, spliced into the three gate-orchestrator Tasks' scripts. */ -}}
+{{- define "glidepath-catalog.gateOrchestratorLib" -}}
+{{ .Files.Get "files/lib/gate-orchestrator.sh" }}
+{{- end -}}
+
+{{- /* glidepath-catalog.gateOrchestratorEnv: the env every gate-orchestrator step shares (URLs, token files, the check-run name prefix). */ -}}
+{{- define "glidepath-catalog.gateOrchestratorEnv" -}}
+- { name: NAMESPACE, value: $(context.taskRun.namespace) }
+- { name: PAC_APP_NAME, value: {{ .Values.pipelinesAsCode.applicationName | quote }} }
+- { name: PROMOTER_TOKEN_URL, value: http://cdevents-broker-auth.platform-system.svc.cluster.local:8080/promoter-token }
+- { name: PROMOTER_TOKEN_FILE, value: /var/run/secrets/promoter/token }
+- { name: API_URL, value: {{ .Values.promotion.gateLedger.apiUrl | quote }} }
+- { name: ORCH_TOKEN_FILE, value: /var/run/secrets/orchestrator/token }
+{{- end -}}
+
+{{- /* glidepath-catalog.gateOrchestratorVolumes / ...Mounts: the projected tokens (audiences glidepath-promoter, glidepath-gate-orchestrator). */ -}}
+{{- define "glidepath-catalog.gateOrchestratorPromoterVolume" -}}
+- name: promoter-token
+  projected:
+    sources:
+      - serviceAccountToken:
+          path: token
+          audience: glidepath-promoter
+          expirationSeconds: 3600
+{{- end -}}
+{{- define "glidepath-catalog.gateOrchestratorApiVolume" -}}
+- name: orchestrator-token
+  projected:
+    sources:
+      - serviceAccountToken:
+          path: token
+          audience: glidepath-gate-orchestrator
+          expirationSeconds: 3600
+{{- end -}}

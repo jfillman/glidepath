@@ -1,0 +1,206 @@
+# catalog/tasks/gate-orchestrator-run-gates.yaml
+#
+# Orchestrated gates, GO-3 (hangar specs/glidepath-gate-orchestration/spec.md; docs/admin/release-guardrails.md "Orchestrated mode"): the
+# `run-gates` task of the gate-orchestrator Pipeline. Its name and its Pipeline task's (`run-gates`) are what glidepath-api checks the caller
+# of POST /v1/apps/{app}/pipelineruns/{name}/children against (gateverdict.RegisterTask, RegisterPipelineTask); do not rename them.
+#
+# For each gate the plan says runs (not the skipped ones), at most `parallelism` at once, clearance-gate only after every other gate has ended:
+#   1. create the gate's child PipelineRun PENDING (spec.status PipelineRunPending), an ownerReference to this gates- run, the gate's existing
+#      Pipeline unchanged, as pipeline-runner (with the per-task accounts the fan-out template gives that gate);
+#   2. register it with glidepath-api (POST .../children: the child's name, uid and gate), which is what lets the child's comment-pr task report
+#      a verdict. The ownerReference proves nothing (S-2); this call is the proof, and only this pod may make it;
+#   3. only then start it, by clearing spec.status. A child whose registration failed is cancelled, never started, and its check run FAILS with
+#      the reason. So does one that could not be created or started.
+# The check run (posted by the plan task) goes in_progress when the child starts and completed with the child's outcome when it ends (success,
+# failure, cancelled, timed_out). No Tekton Pipelines-in-Pipelines: the children are ordinary PipelineRuns this script creates.
+#
+# Superseded: every poll the pull request's head is read; when it is no longer this run's commit, every child still open is cancelled and
+# every open check run is concluded `cancelled`. The same happens on SIGTERM (Tekton cancels a TaskRun by stopping its pod: a cancelled
+# gates- run is how PaC supersedes an older push), and when the budget (RUN_BUDGET_SECONDS) runs out (`timed_out`). The cancelled children are
+# the ones this script created; gate-orchestrator cannot touch any other run (cicd-gate-children). It never deletes a run.
+# It exits non-zero only when it could not do its job for some gate (create, register, start, patch): a red gate is not that.
+#
+# Tokens: glidepath-api (audience glidepath-gate-orchestrator) and the broker's gate-checks (glidepath-promoter, re-minted every 40 minutes).
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: gate-orchestrator-run-gates
+  labels:
+    {{- include "glidepath-catalog.labels" . | nindent 4 }}
+    hangar.io/catalog: "true"
+spec:
+  description: Creates each applicable gate's child PipelineRun pending, registers it with glidepath-api, starts it, and keeps its check run current; clearance-gate last.
+  params:
+    - name: repo-url
+      type: string
+    - name: revision
+      type: string
+    - name: plan
+      type: string
+      description: The plan task's result.
+    - name: parallelism
+      type: string
+      default: "3"
+    - name: pipeline-run-name
+      type: string
+      description: The gates- run's name ($(context.pipelineRun.name)).
+    - name: pipeline-run-uid
+      type: string
+      description: The gates- run's uid ($(context.pipelineRun.uid)); the children's ownerReference carries it.
+  volumes:
+    {{- include "glidepath-catalog.gateOrchestratorPromoterVolume" . | nindent 4 }}
+    {{- include "glidepath-catalog.gateOrchestratorApiVolume" . | nindent 4 }}
+  steps:
+    - name: run-gates
+      image: {{ .Values.toolboxImage }}
+      imagePullPolicy: IfNotPresent
+      volumeMounts:
+        - { name: promoter-token, mountPath: /var/run/secrets/promoter, readOnly: true }
+        - { name: orchestrator-token, mountPath: /var/run/secrets/orchestrator, readOnly: true }
+      env:
+        {{- include "glidepath-catalog.gateOrchestratorEnv" . | nindent 8 }}
+        - { name: REPO_URL, value: $(params.repo-url) }
+        - { name: REVISION, value: $(params.revision) }
+        - { name: PLAN, value: $(params.plan) }
+        - { name: PARALLELISM, value: $(params.parallelism) }
+        - { name: PARENT, value: $(params.pipeline-run-name) }
+        - { name: PARENT_UID, value: $(params.pipeline-run-uid) }
+        - { name: CATALOG_NAMESPACE, value: {{ .Release.Namespace | quote }} }
+        - { name: RUN_BUDGET_SECONDS, value: "6300" }
+        - name: GATES_JSON
+          value: {{ include "glidepath-catalog.gateOrchestratorGates" . | squote }}
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        {{- include "glidepath-catalog.gateOrchestratorLib" . | nindent 8 }}
+        POLL_SECONDS="${POLL_SECONDS:-10}"; HEAD_CHECK_SECONDS="${HEAD_CHECK_SECONDS:-30}"; TOKEN_SECONDS="${TOKEN_SECONDS:-2400}"
+        RUN_BUDGET_SECONDS="${RUN_BUDGET_SECONDS:-6300}"
+        [[ "${PARALLELISM}" =~ ^[1-9][0-9]?$ ]] || { orch_log "parallelism ${PARALLELISM} is not a number from 1 to 99"; exit 1; }
+        [[ "${PARENT}" == gates-* && "${PARENT_UID}" =~ ^[0-9a-f-]{36}$ ]] || { orch_log "this is not a gates- run"; exit 1; }
+        parse_repo "${REPO_URL}" || exit 1
+        jq -e '.gates | type == "object"' <<<"${PLAN}" >/dev/null 2>&1 || { orch_log "the plan is not readable"; exit 1; }
+        [[ "$(jq -r '.head' <<<"${PLAN}")" == "${REVISION}" ]] || { orch_log "the plan is for another commit"; exit 1; }
+        if [[ "$(jq -r '.superseded' <<<"${PLAN}")" == true ]]; then echo "superseded: nothing to run"; exit 0; fi
+        PR_NUMBER="$(jq -r '.pr' <<<"${PLAN}")"
+        gate_checks_token || exit 1
+        token_at="${SECONDS}"
+        # this run's own uid, from the cluster: the children are owned by the run that exists, not by a parameter
+        live_uid="$(kubectl get pipelinerun "${PARENT}" -n "${NAMESPACE}" -o jsonpath='{.metadata.uid}')" || { orch_log "cannot read ${PARENT}"; exit 1; }
+        [[ "${live_uid}" == "${PARENT_UID}" ]] || { orch_log "${PARENT} has uid ${live_uid}, not ${PARENT_UID}"; exit 1; }
+
+        work="$(mktemp -d)"; state="${work}/state.json"
+        # state: {<gate>: {check: <id>, a: run|advisory, st: pending|running|done, child, uid}} for the gates that run
+        jq -c '.gates | with_entries(select(.value.a != "skip") | .value |= {check: .id, a: .a, st: "pending"})' <<<"${PLAN}" > "${state}"
+        rc=0
+        st_set() { jq -c --arg g "$1" --arg k "$2" --arg v "$3" '.[$g][$k] = $v' "${state}" > "${state}.n" && mv "${state}.n" "${state}"; }
+        st_get() { jq -r --arg g "$1" --arg k "$2" '.[$g][$k] // empty' "${state}"; }
+        gates_in() { jq -r --arg s "$1" 'to_entries[] | select(.value.st == $s) | .key' "${state}"; }
+        shape() { jq -c --arg g "$1" '[.[] | select(.name == $g)][0]' <<<"${GATES_JSON}"; }
+        refresh_token() { (( SECONDS - token_at < TOKEN_SECONDS )) || { gate_checks_token && token_at="${SECONDS}"; }; }
+
+        conclude() { # <gate> <conclusion> <title> <summary>: the check run is finished, the gate is done
+          check_patch "$(st_get "$1" check)" completed "$2" "$3" "$4" || rc=1
+          st_set "$1" st done
+          echo "${1}: ${2}: ${3}"
+        }
+        cancel_child() { # <child name>: cancelled, never deleted
+          kubectl patch pipelinerun "$1" -n "${NAMESPACE}" --type merge -p '{"spec":{"status":"Cancelled"}}' >/dev/null 2>&1 || orch_log "could not cancel $1"
+        }
+        stop_all() { # <conclusion> <title> <summary>: cancel what is open, close every open check
+          local g c
+          for g in $(gates_in pending) $(gates_in running); do
+            c="$(st_get "${g}" child)"; [[ -z "${c}" ]] || cancel_child "${c}"
+            conclude "${g}" "$1" "$2" "$3"
+          done
+        }
+        on_term() { trap - TERM INT; refresh_token; stop_all cancelled "Cancelled" "The gates- run ${PARENT} was cancelled (a newer push supersedes it, or someone cancelled it) before this gate finished."; exit 143; }
+        trap on_term TERM INT
+
+        child_manifest() { # <gate>
+          jq -n --arg g "$1" --arg parent "${PARENT}" --arg puid "${PARENT_UID}" --arg cat "${CATALOG_NAMESPACE}" --arg ns "${NAMESPACE}" \
+            --arg repo "${REPO_URL}" --arg rev "${REVISION}" --arg pr "${PR_NUMBER}" --arg app "${APP}" --argjson s "$(shape "$1")" '
+            ($s.params | map({name: ., value: (if . == "repo-url" then $repo elif . == "revision" then $rev elif . == "pr-number" then $pr
+                                                elif . == "app-name" then $app elif . == "app-namespace" then $ns else error("unknown param " + .) end)})) as $params
+            | {apiVersion: "tekton.dev/v1", kind: "PipelineRun",
+               metadata: {generateName: ($parent + "-" + $g + "-"), labels: {"hangar.io/gate": $g, "hangar.io/gates-run": $parent},
+                          ownerReferences: [{apiVersion: "tekton.dev/v1", kind: "PipelineRun", name: $parent, uid: $puid, controller: true, blockOwnerDeletion: false}]},
+               spec: ({status: "PipelineRunPending",
+                       pipelineRef: {resolver: "cluster", params: [{name: "kind", value: "pipeline"}, {name: "name", value: $s.pipeline}, {name: "namespace", value: $cat}]},
+                       params: $params, taskRunTemplate: {serviceAccountName: "pipeline-runner"}, timeouts: $s.timeouts}
+                      + (if ($s.accounts | length) > 0 then {taskRunSpecs: ($s.accounts | to_entries | map({pipelineTaskName: .key, serviceAccountName: .value}))} else {} end)
+                      + (if $s.workspace then {workspaces: [{name: "gate", volumeClaimTemplate: {spec: {accessModes: ["ReadWriteOnce"], resources: {requests: {storage: "1Gi"}}}}}]} else {} end))}'
+        }
+
+        start_gate() { # <gate>: create pending, register, start. Never starts an unregistered child.
+          local g="$1" out name uid reg
+          out="$(child_manifest "${g}" | kubectl create -n "${NAMESPACE}" -f - -o json 2>"${work}/err")" || { conclude "${g}" failure "Could not start" "The child PipelineRun could not be created: $(head -c 400 "${work}/err")"; rc=1; return; }
+          name="$(jq -r .metadata.name <<<"${out}")"; uid="$(jq -r .metadata.uid <<<"${out}")"
+          st_set "${g}" child "${name}"; st_set "${g}" uid "${uid}"
+          if ! reg="$(api_post "/v1/apps/${APP}/pipelineruns/${PARENT}/children" "$(jq -nc --arg n "${name}" --arg u "${uid}" --arg g "${g}" '{name: $n, uid: $u, gate: $g}')" 2>&1)"; then
+            cancel_child "${name}"
+            conclude "${g}" failure "Not started" "glidepath-api would not register the child run ${name}, so it was cancelled and never started: ${reg:0:400}"; rc=1; return
+          fi
+          if ! kubectl patch pipelinerun "${name}" -n "${NAMESPACE}" --type merge -p '{"spec":{"status":null}}' >/dev/null 2>"${work}/err"; then
+            cancel_child "${name}"
+            conclude "${g}" failure "Could not start" "The registered child run ${name} could not be started: $(head -c 300 "${work}/err")"; rc=1; return
+          fi
+          st_set "${g}" st running
+          check_patch "$(st_get "${g}" check)" in_progress "" "Running" "Child run ${name} (${g}, $(st_get "${g}" a))." || rc=1
+          echo "${g}: started ${name}"
+        }
+
+        # one pass over the children this script started: finished ones close their checks
+        reap() {
+          local items g name uid cs status reason msg
+          items="$(kubectl get pipelineruns -n "${NAMESPACE}" -l "hangar.io/gates-run=${PARENT}" -o json 2>/dev/null)" || { orch_log "could not list the child runs"; return 1; }
+          for g in $(gates_in running); do
+            name="$(st_get "${g}" child)"; uid="$(st_get "${g}" uid)"
+            cs="$(jq -c --arg n "${name}" --arg u "${uid}" '[.items[] | select(.metadata.name == $n and .metadata.uid == $u)][0] // empty' <<<"${items}")"
+            if [[ -z "${cs}" ]]; then conclude "${g}" failure "Lost" "The child run ${name} is gone."; rc=1; continue; fi
+            read -r status reason <<<"$(child_state "${cs}")"
+            case "${status}" in
+              True) conclude "${g}" success "Passed" "Child run ${name} succeeded." ;;
+              False)
+                msg="$(jq -r '[.status.conditions[]? | select(.type == "Succeeded")][0].message // ""' <<<"${cs}" | head -c 400)"
+                case "${reason}" in
+                  Cancelled|PipelineRunCancelled) conclude "${g}" cancelled "Cancelled" "Child run ${name} was cancelled." ;;
+                  PipelineRunTimeout) conclude "${g}" timed_out "Timed out" "Child run ${name} timed out: ${msg}" ;;
+                  *) conclude "${g}" failure "Failed" "Child run ${name} failed (${reason}): ${msg}" ;;
+                esac ;;
+            esac
+          done
+        }
+
+        deadline=$(( SECONDS + RUN_BUDGET_SECONDS )); last_head="${SECONDS}"; list_fail=0
+        while :; do
+          refresh_token
+          if (( SECONDS - last_head >= HEAD_CHECK_SECONDS )); then
+            last_head="${SECONDS}"
+            head="$(pr_head "${PR_NUMBER}" 2>/dev/null)" || head=""
+            if [[ -n "${head}" && "${head}" != "${REVISION}" ]]; then
+              stop_all cancelled "Superseded" "Pull request #${PR_NUMBER}'s head moved to ${head:0:12}; this run was for ${REVISION:0:12}."
+              break
+            fi
+          fi
+          if reap; then list_fail=0; else list_fail=$(( list_fail + 1 )); fi
+          if (( list_fail >= 10 )); then stop_all failure "Lost" "The child runs could not be read for a long time."; rc=1; break; fi
+          # start: the others first, clearance-gate only when no other gate is pending or running
+          running="$(gates_in running | grep -c . || true)"
+          for g in $(gates_in pending | grep -v '^clearance-gate$' || true); do
+            (( running < PARALLELISM )) || break
+            start_gate "${g}"; [[ "$(st_get "${g}" st)" == running ]] && running=$(( running + 1 ))
+          done
+          others="$( { gates_in pending; gates_in running; } | grep -v '^clearance-gate$' | grep -c . || true)"
+          if (( others == 0 )) && [[ "$(st_get clearance-gate st)" == pending ]]; then
+            start_gate clearance-gate
+          fi
+          open="$( { gates_in pending; gates_in running; } | grep -c . || true)"
+          (( open > 0 )) || break
+          if (( SECONDS >= deadline )); then
+            stop_all timed_out "Timed out" "The gate-orchestrator's time budget (${RUN_BUDGET_SECONDS}s) ran out before this gate finished."; rc=1; break
+          fi
+          sleep "${POLL_SECONDS}"
+        done
+        trap - TERM INT
+        echo "done: $(jq -c 'map_values(.st)' "${state}")"
+        exit "${rc}"

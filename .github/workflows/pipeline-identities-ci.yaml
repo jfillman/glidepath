@@ -32,6 +32,9 @@ jobs:
       - run: python3 charts/glidepath-app/tests/pac_concurrency_test.py
       - run: python3 charts/glidepath-app/tests/pac_provenance_test.py
       - run: python3 charts/glidepath-control-plane/tests/cicd_run_admission_test.py
+      # orchestrated gates (GO-3): cicd-gate-children, cicd-gate-orchestrator-account and -workloads, and the gate-orchestrator account's Role
+      - run: python3 charts/glidepath-control-plane/tests/gate_children_admission_test.py
+      - run: python3 charts/glidepath-app/tests/gate_orchestrator_identity_test.py
       # apiImage is written as sha-<short>@sha256:<digest> (A-35 b): the chart renders it unchanged, api-ci's parse reads it
       - run: charts/glidepath-control-plane/tests/api_image_pin_test.sh
       - run: python3 charts/glidepath-control-plane/tests/values_unique_keys_test.py

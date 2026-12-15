@@ -1,0 +1,192 @@
+# catalog/tasks/gate-orchestrator-plan.yaml
+#
+# Orchestrated gates, GO-3 (hangar specs/glidepath-gate-orchestration/spec.md, Target architecture 1 and 2; docs/admin/release-guardrails.md
+# "Orchestrated mode"): the `plan` task of the gate-orchestrator Pipeline. Its name and its Pipeline task's (`plan`) are what glidepath-api
+# checks the caller of POST /v1/apps/{app}/pipelineruns/{name}/gate-plan against (gateverdict.PlanTask, PlanPipelineTask); do not rename them.
+#
+#   resolve   the pull request (PaC's pull_request_number arrives as template text on a /retest comment: found from the commit) and whether
+#             this run's commit is still the pull request's head (a run for an older head posts nothing)
+#   classify  the catalog's classify-change StepAction, once for the head: glidepath-api's classification, the matrix's answer per gate. Fail
+#             closed as in fanout mode: no answer is image-release, every gate runs
+#   post      every check run at once, as the platform App (the broker's gate-checks token). A gate n/a for this change gets a completed neutral
+#             check "n/a: <change kind>", and its n/a is recorded in the gate ledger through gate-plan; glidepath-api checks each claim against its
+#             own stored classification and the matrix, and a claim it does not accept is a FAILED check, never a neutral one. A gate that will run
+#             gets a queued check, or, when this head already has a green check of that name from this App (a retest), an already-green one and no
+#             child run (clearance-gate is re-run unless every other gate was skipped: its input, the other gates' outcome, changed). With promotion on
+#             and a change that is not an image release, a completed neutral `image-promotion-` check "n/a: not a release PR" (S-1).
+# Result `plan`: {"head","pr","superseded","gates":{<gate>:{"id":<check run id>,"a":"run"|"advisory"|"skip"}}} for run-gates. An n/a gate is not in it.
+#
+# What this pod holds: a projected token for glidepath-api (audience glidepath-gate-orchestrator), one for the broker (glidepath-promoter) and the
+# account's own (classification). Not the github-installation-token audience: the classify step is handed a number, so its GitHub fallback never runs.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: gate-orchestrator-plan
+  labels:
+    {{- include "glidepath-catalog.labels" . | nindent 4 }}
+    hangar.io/catalog: "true"
+spec:
+  description: Classifies the pull request head once, posts every gate's check run, records the n/a gates, and says which gates to run.
+  params:
+    - name: repo-url
+      type: string
+    - name: revision
+      type: string
+    - name: pr-number
+      type: string
+      default: ""
+    - name: pipeline-run-name
+      type: string
+      description: The gates- run's name ($(context.pipelineRun.name)); the check runs carry it as their external id.
+  results:
+    - name: plan
+      description: The plan for run-gates, as JSON (a few hundred bytes).
+  volumes:
+    - name: github-token-broker-token
+      emptyDir: {}
+    {{- include "glidepath-catalog.gateOrchestratorPromoterVolume" . | nindent 4 }}
+    {{- include "glidepath-catalog.gateOrchestratorApiVolume" . | nindent 4 }}
+  steps:
+    - name: resolve
+      image: {{ .Values.toolboxImage }}
+      imagePullPolicy: IfNotPresent
+      results:
+        - name: pr-number
+        - name: superseded
+      volumeMounts:
+        - { name: promoter-token, mountPath: /var/run/secrets/promoter, readOnly: true }
+      env:
+        {{- include "glidepath-catalog.gateOrchestratorEnv" . | nindent 8 }}
+        - { name: REPO_URL, value: $(params.repo-url) }
+        - { name: REVISION, value: $(params.revision) }
+        - { name: PR_NUMBER, value: $(params.pr-number) }
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        {{- include "glidepath-catalog.gateOrchestratorLib" . | nindent 8 }}
+        [[ "${REVISION}" =~ ^[0-9a-f]{40}$ ]] || { orch_log "the revision is not a full commit sha"; exit 1; }
+        parse_repo "${REPO_URL}" || exit 1
+        gate_checks_token || exit 1
+        if [[ ! "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+          PR_NUMBER="$(gh_ "${GITHUB_API}/repos/${OWNER}/${REPO}/commits/${REVISION}/pulls" | jq -r '.[0].number // empty')"
+          [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]] || { orch_log "no pull request number was passed and none was found for ${REVISION:0:12}"; exit 1; }
+        fi
+        head="$(pr_head "${PR_NUMBER}")" || { orch_log "could not read pull request #${PR_NUMBER}"; exit 1; }
+        superseded=false
+        [[ "${head}" == "${REVISION}" ]] || { superseded=true; echo "superseded: #${PR_NUMBER}'s head is ${head:0:12}, this run is for ${REVISION:0:12}"; }
+        printf '%s' "${PR_NUMBER}" > "$(step.results.pr-number.path)"
+        printf '%s' "${superseded}" > "$(step.results.superseded.path)"
+    - name: classify
+      ref:
+        resolver: cluster
+        params:
+          - { name: kind, value: stepaction }
+          - { name: name, value: classify-change }
+          - { name: namespace, value: {{ .Release.Namespace }} }
+      imagePullPolicy: IfNotPresent
+      params:
+        # Any gate's name: the step answers the whole matrix as gate-table, whichever gate asked. sast is locked (run on an image release, never n/a).
+        - { name: gate, value: sast }
+        - { name: repo-url, value: $(params.repo-url) }
+        - { name: revision, value: $(params.revision) }
+        - { name: pr-number, value: $(steps.resolve.results.pr-number) }
+        - { name: namespace, value: $(context.taskRun.namespace) }
+        - { name: token-volume, value: github-token-broker-token }
+        - { name: refuse-multiple-images, value: "false" }
+    - name: post
+      image: {{ .Values.toolboxImage }}
+      imagePullPolicy: IfNotPresent
+      volumeMounts:
+        - { name: promoter-token, mountPath: /var/run/secrets/promoter, readOnly: true }
+        - { name: orchestrator-token, mountPath: /var/run/secrets/orchestrator, readOnly: true }
+      env:
+        {{- include "glidepath-catalog.gateOrchestratorEnv" . | nindent 8 }}
+        - { name: REPO_URL, value: $(params.repo-url) }
+        - { name: REVISION, value: $(params.revision) }
+        - { name: PR_NUMBER, value: $(steps.resolve.results.pr-number) }
+        - { name: SUPERSEDED, value: $(steps.resolve.results.superseded) }
+        - { name: PARENT, value: $(params.pipeline-run-name) }
+        - { name: CHANGE_KIND, value: $(steps.classify.results.change-kind) }
+        - { name: CLASS_SOURCE, value: $(steps.classify.results.classification-source) }
+        - { name: GATE_TABLE, value: $(steps.classify.results.gate-table) }
+        - { name: PROMOTION_ENABLED, value: {{ .Values.promotion.enabled | quote }} }
+        - name: GATES_JSON
+          value: {{ include "glidepath-catalog.gateOrchestratorGates" . | squote }}
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        {{- include "glidepath-catalog.gateOrchestratorLib" . | nindent 8 }}
+        parse_repo "${REPO_URL}" || exit 1
+        gate_checks_token || exit 1
+        result="$(results.plan.path)"
+        enc() { jq -rn --arg n "$1" '$n | @uri'; }
+        if [[ "${SUPERSEDED}" == true ]]; then
+          echo "this run is for a head that is no longer the pull request's: no check runs are posted, nothing runs"
+          jq -nc --arg h "${REVISION}" --argjson pr "${PR_NUMBER}" '{head: $h, pr: $pr, superseded: true, gates: {}}' > "${result}"
+          exit 0
+        fi
+        kind="${CHANGE_KIND:-image-release}"; source_="${CLASS_SOURCE:-fallback}"
+        [[ "${source_}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || source_=fallback
+        jq -e 'type == "object"' <<<"${GATE_TABLE}" >/dev/null 2>&1 || { echo "no gate table from the classify step: every gate runs"; GATE_TABLE='{}'; kind=image-release; source_=fallback; }
+        [[ "${kind}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || kind=image-release
+        echo "change kind ${kind} (source ${source_})"
+
+        # 1. which gates are n/a, and what glidepath-api says to each claim
+        na="$(jq -c --argjson t "${GATE_TABLE}" '[.[] | select(($t[.name] // "run") | startswith("n/a")) | .name]' <<<"${GATES_JSON}")"
+        verdicts='[]'
+        rc=0
+        if [[ "$(jq 'length' <<<"${na}")" -gt 0 ]]; then
+          if out="$(api_post "/v1/apps/${APP}/pipelineruns/${PARENT}/gate-plan" "$(jq -nc --arg k "${kind}" --arg s "${source_}" --argjson n "${na}" '{changeKind: $k, classificationSource: $s, notApplicable: $n}')")"; then
+            verdicts="$(jq -c '.verdicts // []' <<<"${out}")"
+          fi
+        fi
+        echo "n/a gates: ${na}"
+        gates="{}"
+        # 2. the n/a gates' check runs (completed, neutral when glidepath-api recorded the claim, failure when it did not or could not)
+        for g in $(jq -r '.[]' <<<"${na}"); do
+          v="$(jq -r --arg g "${g}" '[.[] | select(.gate == $g)][0].verdict // "failure"' <<<"${verdicts}")"
+          why="$(jq -r --arg g "${g}" '.[$g] // ""' <<<"${GATE_TABLE}" | sed -e 's/^n\/a:*//')"
+          if [[ "${v}" == success ]]; then
+            check_post "${g}" completed neutral "n/a: ${kind}" "n/a: not applicable to a ${kind} change${why:+ (${why})}. Nothing runs for it; glidepath-api recorded that in the gate ledger." "${REVISION}" "${PARENT}" >/dev/null || rc=1
+          else
+            reason="$(jq -r --arg g "${g}" '[.[] | select(.gate == $g)][0].reason // "glidepath-api did not record the n/a claim"' <<<"${verdicts}")"
+            check_post "${g}" completed failure "n/a not accepted" "The plan found this gate not applicable to a ${kind} change, but glidepath-api did not accept that: ${reason}" "${REVISION}" "${PARENT}" >/dev/null || true
+            rc=1
+          fi
+        done
+        # 3. the gates that run: queued, or already green on this head
+        for g in $(jq -r --argjson na "${na}" '.[] | select(.name as $n | $na | index($n) | not) | .name' <<<"${GATES_JSON}"); do
+          a="$(jq -r --arg g "${g}" '(.[$g] // "run") | split(":")[0]' <<<"${GATE_TABLE}")"
+          [[ "${a}" == run || "${a}" == advisory ]] || a=run
+          posted="$(check_post "${g}" queued "" "Queued" "Waiting for the gate-orchestrator to start this gate's run (${a})." "${REVISION}" "${PARENT}")" || { rc=1; continue; }
+          id="${posted%% *}"; app_id="${posted#* }"
+          prev="$(gh_ "${GITHUB_API}/repos/${OWNER}/${REPO}/commits/${REVISION}/check-runs?per_page=100&filter=all&check_name=$(enc "$(check_name "${g}")")" 2>/dev/null \
+            | jq -r --argjson me "${id}" --arg app "${app_id}" '[.check_runs[] | select((.app.id|tostring) == $app and .conclusion == "success" and .id != $me)][0].id // empty')" || prev=""
+          [[ -n "${app_id}" ]] || prev=""
+          gates="$(jq -c --arg g "${g}" --argjson id "${id}" --arg a "${a}" --arg prev "${prev}" '.[$g] = {id: $id, a: (if $prev == "" then $a else "skip" end), prev: $prev}' <<<"${gates}")"
+        done
+        # clearance-gate is skipped only when every other gate is: its input (the other gates' outcome) has not changed
+        if jq -e 'has("clearance-gate") and .["clearance-gate"].a == "skip"' <<<"${gates}" >/dev/null; then
+          if jq -e '[to_entries[] | select(.key != "clearance-gate" and .value.a != "skip")] | length > 0' <<<"${gates}" >/dev/null; then
+            gates="$(jq -c '.["clearance-gate"].a = "run"' <<<"${gates}")"
+          fi
+        fi
+        for g in $(jq -r 'to_entries[] | select(.value.a == "skip") | .key' <<<"${gates}"); do
+          check_patch "$(jq -r --arg g "${g}" '.[$g].id' <<<"${gates}")" completed success "Already green on this head" \
+            "This commit already has a passing ${g} check from the gate-orchestrator (check run $(jq -r --arg g "${g}" '.[$g].prev' <<<"${gates}")), so it was not run again. Push a new commit to run it again." || true
+          echo "skip ${g}: already green on ${REVISION:0:12}"
+        done
+        gates="$(jq -c 'with_entries(.value |= {id, a})' <<<"${gates}")"
+        # 4. S-1: with promotion on, a head that is not an image release has no image to promote: image-promotion is n/a
+        if [[ "${PROMOTION_ENABLED}" == true && "${kind}" != image-release ]]; then
+          ip="$(check_name image-promotion)"
+          if gh_ "${GITHUB_API}/repos/${OWNER}/${REPO}/commits/${REVISION}/check-runs?per_page=100&filter=all&check_name=$(enc "${ip}")" | jq -e '(.check_runs | length) > 0' >/dev/null 2>&1; then
+            echo "image-promotion is already reported on ${REVISION:0:12}"
+          else
+            check_post image-promotion completed neutral "n/a: not a release PR" "n/a: this is a ${kind} change, not an image release. There is no image to promote, so there is nothing for image-promotion to judge." "${REVISION}" "${PARENT}" >/dev/null \
+              && echo "image-promotion n/a posted" || { orch_log "could not post the image-promotion n/a check"; rc=1; }
+          fi
+        fi
+        jq -nc --arg h "${REVISION}" --argjson pr "${PR_NUMBER}" --argjson g "${gates}" '{head: $h, pr: $pr, superseded: false, gates: $g}' > "${result}"
+        cat "${result}"; echo
+        exit "${rc}"

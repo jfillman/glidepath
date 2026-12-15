@@ -37,6 +37,23 @@ cicdRunAdmission:
   # anything but Deny is NOT enforcing (binding annotation, and an alert where prometheus-operator is installed). Only platform values set these.
   shapeActions: [Deny]
   noTaskRunsActions: [Deny]
+  # Orchestrated gates, GO-3 (templates/admission/cicd-gate-children.yaml). Three policies, Deny from the start (nothing used the
+  # gate-orchestrator account before): cicd-gate-children (what a run created or changed AS gate-orchestrator may be), cicd-gate-orchestrator-account
+  # (a PipelineRun that names the account is the PaC-started gate-orchestrator Pipeline's, nothing else) and cicd-gate-orchestrator-workloads (a
+  # TaskRun or Pod that names it is made by the Tekton controller).
+  gateChildrenRunActions: [Deny]
+  gateOrchestratorAccountActions: [Deny]
+  gateOrchestratorWorkloadActions: [Deny]
+  # The user Tekton's controller creates TaskRuns and pods as (own key: the PaC metadata policy keeps its own tektonControllerUser).
+  gateWorkloadCreatorUser: system:serviceaccount:tekton-pipelines:tekton-pipelines-controller
+  # The catalog Pipelines the orchestrator's child runs may reference (pipelineRef, cluster resolver, catalogNamespace): the gate
+  # Pipelines. Their parameters are the entries under `pipelines` below; the chart test compares both with the catalog.
+  gateChildrenPipelines: [agent-gates-check, api-compat-check, clearance-gate-check, image-scan-check, itsm-check, policy-validation-check,
+    provenance-check, qa-check, sast-check, sbom-check, values-check]
+  # A Pipeline that runs as an account other than pipeline-runner (taskRunTemplate.serviceAccountName), by Pipeline name. Every other
+  # Pipeline a .tekton file may start runs as pipeline-runner. gate-orchestrator's account may be named by no other run (cicd-gate-orchestrator-account).
+  pipelineAccounts:
+    gate-orchestrator: gate-orchestrator
   # Pipeline trust T4 step 5 (templates/admission/release-record-writes.yaml): who may write a release record (release-record-writes) and a gate
   # report (gate-report-writes) in a -cicd namespace. [Audit] by default: nothing is refused, the API server records each write that would
   # be. Set [Deny] (hangar-dev first; prod on the owner's OK) once every app has resynced and no active run uses the old pipeline-runner
@@ -137,6 +154,8 @@ cicdRunAdmission:
     api-compat-check: { params: [repo-url, revision, pr-number] }
     bypass-merge-check: { params: [repo-url, revision] }
     cicd-validate-check: { params: [repo-url, revision, pr-number] }
+    # Orchestrated gates (GO-3): one run per pull request, as gate-orchestrator (pipelineAccounts above). Started by a gitops template (GO-4).
+    gate-orchestrator: { params: [repo-url, revision, pr-number, parallelism] }
     clearance-gate-check: { params: [repo-url, revision, app-name, pr-number] }
     image-scan-check: { params: [repo-url, revision, pr-number] }
     itsm-check: { params: [repo-url, revision, pr-number] }
@@ -162,6 +181,7 @@ cicdRunAdmission:
     git-revision: '^[0-9a-f]{40}$'
     before: '^[0-9a-f]{40}$'
     pr-number: '^[0-9]{1,9}$'
+    parallelism: '^[1-9][0-9]?$'
     git-tag: '^refs/tags/[A-Za-z0-9._/-]{1,200}$'
     image-repo: '^[a-z0-9][a-z0-9.-]*(:[0-9]+)?/[a-z0-9._/-]{1,200}$'
     pr-tag-only: '^(true|false)$'

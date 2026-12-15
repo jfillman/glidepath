@@ -4,6 +4,27 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### catalog: the `gate-orchestrator` Pipeline (gate orchestration GO-3)
+
+- New catalog Pipeline `gate-orchestrator` with Tasks `gate-orchestrator-plan`, `gate-orchestrator-run-gates` and `gate-orchestrator-finalize`:
+  one PaC run per pull request classifies the head once, posts every gate's `Glidepath / <gate>-` check run as the platform App (n/a gates
+  neutral and recorded through `gate-plan`, with `image-promotion-` neutral on a non-release head when promotion is on), runs each applicable gate as
+  a child PipelineRun of its existing Pipeline (created Pending, registered with glidepath-api, then started; at most `parallelism` at once;
+  `clearance-gate` last), keeps the check runs current, and closes any still open when the run ends, is superseded or cancelled. A retest skips gates
+  already green on the head. Nothing starts it until the GO-4 gitops template, and fan-out mode is unchanged (docs/admin/release-guardrails.md,
+  "Orchestrated mode"). The existing gate Pipelines are reused unchanged: the children still ask glidepath-api for the (stored) classification
+  rather than take a plan result on trust.
+- glidepath-app: the ServiceAccount `gate-orchestrator` with a Role of PipelineRuns `create/get/list/watch/patch` and `classifications` `get/create`
+  in each -cicd namespace (`identity/gate-orchestrator.yaml`).
+- glidepath-control-plane: ValidatingAdmissionPolicies `cicd-gate-children` (what the orchestrator may create: a Pending child of a catalog gate
+  Pipeline owned by one `gates-` run; and its updates: only `spec.status` of a gate child), `cicd-gate-orchestrator-account` (only the PaC-started
+  `gate-orchestrator` Pipeline may name the account) and `cicd-gate-orchestrator-workloads` (TaskRuns and pods that name it come from the Tekton
+  controller), Deny from the start (`cicdRunAdmission.gateChildrenRunActions`, `gateOrchestratorAccountActions`, `gateOrchestratorWorkloadActions`,
+  `gateWorkloadCreatorUser`, `gateChildrenPipelines`); `cicd-run-shape` admits `gate-orchestrator` as the run account of that one Pipeline
+  (`pipelineAccounts`, new `parallelism` parameter) and of no other.
+- Tests: `gate_orchestrator_test.py` (the Tasks' real bash against fakes), `gate_children_admission_test.py` (the policies' CEL, with refusals),
+  `gate_orchestrator_identity_test.py`; `vap-compile` compiles the new policies.
+
 ### broker: `gate-checks` purpose on `/promoter-token` (gate orchestration GO-2)
 
 - `/promoter-token` serves a new purpose, `gate-checks`: a platform App installation token with `checks: write` and
