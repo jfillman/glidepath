@@ -756,7 +756,8 @@ paths:
         that uid and have exactly one controlling ownerReference, to `{name}` (uid included); otherwise 422 GP-GV-422. The
         registration is written once to the ConfigMap `gate-children-<name>` of the app's namespace (key: the child's name, value:
         `<uid> <gate>`; its only owner is the gates- run, so it is deleted with that run; at most 64 children), as glidepath-api's
-        own account. The same registration again answers `already-registered`; the name registered with another uid or gate is 409
+        own account. The same registration again answers `already-registered` while the child exists (the child is checked first, so
+        a retry after it is deleted is 404); the name registered with another uid or gate is 409
         GP-GV-409. With `dryRun=true` nothing is written.
       x-glidepath-tier: T1
       parameters:

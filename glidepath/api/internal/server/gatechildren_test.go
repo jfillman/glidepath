@@ -35,7 +35,7 @@ func withGateChildren(t *testing.T) (*Server, *fake.Clientset) {
 	parent := obj(map[string]any{"apiVersion": "tekton.dev/v1", "kind": "PipelineRun",
 		"metadata": map[string]any{"name": "gates-abcde", "namespace": ns, "uid": gcParentUID, "creationTimestamp": "2026-10-25T11:55:00Z",
 			"labels":      map[string]any{"pipelinesascode.tekton.dev/pull-request": "12"},
-			"annotations": map[string]any{"pipelinesascode.tekton.dev/sha": gvSha, "pipelinesascode.tekton.dev/repo-url": "https://github.com/jfillman/gitops-shop"}}})
+			"annotations": map[string]any{"pipelinesascode.tekton.dev/sha": gvSha, "pipelinesascode.tekton.dev/repo-url": "https://github.com/example-org/gitops-shop"}}})
 	child := obj(map[string]any{"apiVersion": "tekton.dev/v1", "kind": "PipelineRun",
 		"metadata": map[string]any{"name": "gates-abcde-sast", "namespace": ns, "uid": gcChildUID,
 			"ownerReferences": []any{map[string]any{"apiVersion": "tekton.dev/v1", "kind": "PipelineRun", "name": "gates-abcde", "uid": gcParentUID, "controller": true}}}})

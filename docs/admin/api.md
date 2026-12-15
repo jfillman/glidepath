@@ -828,7 +828,7 @@ child's verdict is accepted only for a registered name and uid. API 0.18.0. Fano
   `gate-children-<name>` of the app's namespace, labelled `hangar.io/subcomponent=gate-children`, key the child's name, value
   `<uid> <gate>`, at most 64 children. Its only owner is the gates- run, so Kubernetes deletes it with that run (PaC prunes old runs);
   a later gates- run has its own. Answer `{outcome, parent, child, uid, gate, store}`: `registered`, or `already-registered` for the
-  same registration again; the same name with another uid or gate is 409 `GP-GV-409`.
+  same registration again while the child exists (the child is checked first: once it is deleted, a retry is 404); the same name with another uid or gate is 409 `GP-GV-409`.
 - **A child's verdict** is the same `POST .../pipelineruns/{child}/gate-verdict` call from its `comment-pr` pod, with every rule
   above (token, pod binding, verdict rule, once per run, superseded). A run with a PipelineRun ownerReference is a child; it is
   accepted only when its one controlling ownerReference names a gates- run that exists with that uid, that run's store registered
