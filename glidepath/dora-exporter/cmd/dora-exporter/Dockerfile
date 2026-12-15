@@ -1,6 +1,6 @@
 # Build context is platform/dora-exporter/:
 #   docker build -f cmd/dora-exporter/Dockerfile -t ghcr.io/<owner>/glidepath-dora-exporter:latest .
-FROM --platform=$BUILDPLATFORM golang:1.22-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src

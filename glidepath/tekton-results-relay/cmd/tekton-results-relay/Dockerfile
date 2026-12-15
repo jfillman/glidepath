@@ -1,6 +1,6 @@
 # Build context is platform/tekton-results-relay/:
 #   docker build -f cmd/tekton-results-relay/Dockerfile -t ghcr.io/<owner>/glidepath-tekton-results-relay:latest .
-FROM --platform=$BUILDPLATFORM golang:1.22-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
