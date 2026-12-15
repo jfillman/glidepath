@@ -171,6 +171,12 @@ spec:
             s.pipelineTaskName in variables.clearanceTasks[variables.pipelineName]))
       message: "A task of a child run may run as source-runner, release-record-writer or clearance-gate only where cicdRunAdmission.sourceTasks, recordWriterTasks or clearanceTasks list it for that Pipeline; any other task runs as pipeline-runner. Never as gate-orchestrator."
     - expression: >-
+        request.operation != 'CREATE' || !(variables.pipelineName in variables.sourceTasks) ||
+        variables.sourceTasks[variables.pipelineName].all(t,
+          variables.specs.exists(s, has(s.pipelineTaskName) && s.pipelineTaskName == t &&
+            has(s.serviceAccountName) && s.serviceAccountName == 'source-runner'))
+      message: "A child run of a Pipeline that runs the repository's code must give each task cicdRunAdmission.sourceTasks lists for it to source-runner (taskRunSpecs): left out, that code would run as pipeline-runner."
+    - expression: >-
         request.operation != 'CREATE' || !has(object.spec.workspaces) ||
         object.spec.workspaces.all(w, w.all(k, k in ['name', 'subPath', 'emptyDir', 'volumeClaimTemplate']) &&
           (!has(w.volumeClaimTemplate) ||

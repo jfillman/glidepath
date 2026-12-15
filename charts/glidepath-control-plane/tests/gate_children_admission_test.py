@@ -144,7 +144,22 @@ class GateChildren(unittest.TestCase):
                 params.append({"name": "app-name", "value": "sample"})
             if n == "provenance-check":
                 params.append({"name": "app-namespace", "value": NS})
-            self.ok(self.kids, child(gate, params=params), ORCH)
+            specs = [{"pipelineTaskName": "render", "serviceAccountName": "source-runner"}] if n in self.RENDERS else None
+            self.ok(self.kids, child(gate, params=params, taskRunSpecs=specs), ORCH)
+
+    RENDERS = ("policy-validation-check", "clearance-gate-check", "values-check")
+
+    def test_a_child_that_runs_the_repositorys_code_must_run_it_as_source_runner(self):
+        fetch = {"pipelineTaskName": "fetch", "serviceAccountName": "clearance-gate"}
+        for n in self.RENDERS:
+            gate = n[: -len("-check")]
+            self.no(self.kids, child(gate), ORCH, "left out, that code would run as pipeline-runner")
+            self.no(self.kids, child(gate, taskRunSpecs=[]), ORCH, "left out, that code would run as pipeline-runner")
+        self.no(self.kids, child("clearance-gate", taskRunSpecs=[fetch]), ORCH, "left out, that code would run as pipeline-runner")
+        self.no(self.kids, child("clearance-gate", taskRunSpecs=[{"pipelineTaskName": "render", "serviceAccountName": "clearance-gate"}]), ORCH, "only where")
+        self.ok(self.kids, child("image-scan"), ORCH)
+        # starting or cancelling one is an update of spec.status: the rule is about the create
+        self.ok(self.kids, with_status(child("values"), None), ORCH, old=child("values"), operation="UPDATE")
 
     def test_the_clearance_gate_child_with_its_accounts_and_workspace_is_admitted(self):
         c = child("clearance-gate", params=[{"name": "repo-url", "value": REPO}, {"name": "revision", "value": SHA},

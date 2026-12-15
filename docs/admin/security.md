@@ -401,6 +401,26 @@ What each part does.
     and the two artifact builds; `test`: `run-integration-script`; the list is `cicdRunAdmission.sourceTasks` and the policy's message is
     rendered from it) must give those tasks to `source-runner`, and `push-image` (`cicdRunAdmission.pusherTasks`) to `image-pusher`. A PR that
     deletes those lines from its `.tekton` file is refused, not obeyed. `cicdRunAdmission.sourceIsolationActions` sets what a refusal does.
+  - `cicd-pac-metadata` (gate orchestration GO-3, S-2 c; Deny from the start, `cicdRunAdmission.pacMetadataActions`): glidepath-api
+    takes a gate verdict's pull request, commit and repository from a run's `pipelinesascode.tekton.dev/` labels and annotations, and
+    `cicd-run-shape` judges only runs the PaC controller creates, so a run another identity created was never checked. `pipeline-trigger`
+    (the Triggers' account, which the cdevents broker can impersonate) may create PipelineRuns in a -cicd namespace, and one carrying
+    those keys could get a verdict accepted. The policy refuses, in a -cicd namespace, a CREATE that carries any key of that prefix
+    unless the PaC controller (`pacControllerUser`) sent it, and an UPDATE that adds, changes or removes one (compared with `oldObject`)
+    unless the PaC controller, the PaC watcher (`pacWatcherUser`) or the Tekton pipelines controller (`tektonControllerUser`) sent it.
+    An update that leaves those keys as they were (cancel, finalizers, owner references, the stall label, status) is admitted from
+    anyone, so the other writers below keep working. Who legitimately sets these keys, from the manifests and source at the pinned
+    versions (Pipelines-as-Code v0.52.0, Tekton Pipelines v1.15.0) and this repository:
+    the PaC controller (`pipelines-as-code-controller`, create and patch on PipelineRuns) creates them; the PaC watcher
+    (`pipelines-as-code-watcher`, update and patch) moves the `state` label and annotation and clears the pending status when a
+    concurrency slot frees (a separate ServiceAccount, so it has its own value); the Tekton controller never sets these keys but may
+    update the run (spec.md names it), so it is allowed on UPDATE only; the PaC webhook has no PipelineRun access. No other platform
+    identity sets one: glidepath-api's re-run copies only four `hangar.io/`/`platform.io/` labels and the origin annotations and drops
+    every PaC key (`pipelineruns.Body`), its cancel patches `spec.status`, Tower goes through glidepath-api, the cloud deployer and the
+    release tasks create no run, the Triggers templates and the onboarding bootstrap Job (as `pipeline-trigger`) set none, the
+    stalled-pipeline detector patches only `hangar.io/stall-alerted`, Tekton Chains and Tekton Results add finalizers and
+    `chains.`/`results.` keys, and the pruner, the garbage collector and the retention jobs DELETE, which the policy does not match.
+    A cluster-admin who sets one by hand is refused too; the break-glass is the binding's `Audit` action or an edit of the three values.
   Every expression is `has()`-guarded and the match conditions cannot raise, so a CEL error cannot refuse requests cluster-wide.
 - **A gitops repository's `.tekton/` files are read from its default branch.** `pipelinesAsCode.gitopsRepoProvenance: default_branch`
   (control plane: the same key; Apron: `glidepath.gitopsRepoProvenance`) sets `spec.settings.pipelinerun_provenance` on the
@@ -479,8 +499,8 @@ the start, `cicdRunAdmission.gateChildrenRunActions`, `gateOrchestratorAccountAc
 - **`cicd-gate-orchestrator-workloads`**: TaskRuns and Pods that name the account may be created only by the Tekton controller (`gateWorkloadCreatorUser`).
   Decision on TaskRuns created directly: refused, because the account's tokens (glidepath-api's orchestrator audience, the broker's `gate-checks`) are
   worth having, glidepath-api re-checks the TaskRun and pod it came from, and the controller is the only legitimate maker. The v1beta1 spellings of
-  these fields are judged as v1 (`matchPolicy: Equivalent`). The broker and glidepath-api additionally require the namespace pattern
-  `^(app|infra)-...-cicd$` and the TaskRun that owns the pod.
+  these fields are judged as v1 (`matchPolicy: Equivalent`). The broker and glidepath-api additionally require the TaskRun that owns the pod and an
+  app's CI namespace: `^(app|infra)-[a-z0-9-]{1,62}-cicd$` in the broker, `^(?:app|infra)-([a-z0-9][a-z0-9-]{0,62})-cicd$` in glidepath-api.
 
 What this does not close: a pod created by an identity that can create pods in the namespace outside Tekton is covered only by the workloads policy;
 the S-2 (c) policy for `pipelinesascode.tekton.dev/` keys on any run is its own (`cicd-pac-metadata`).

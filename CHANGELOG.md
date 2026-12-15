@@ -48,12 +48,15 @@ Notable changes to Glidepath. Newest first.
   `release-log-emit`: before, a promotion would have been refused as `neutral`. The plan task accepts glidepath-api's `n/a` verdict for an
   n/a claim (it had looked for `success`, so every accepted claim would have become a failed check). Tests: `clearance_gate_checks_wait_test.sh`,
   `promotion_fan_in_test.sh`, `detect_bypass_merge_test.sh`, `gate_orchestrator_test.py`.
+- Failure paths of the orchestrator: a skipped gate whose check run cannot be completed runs instead; no child starts, and no registration waits, past
+  `run-gates`' time budget; `finalize` tries the child cleanup three times and fails when it cannot list or cancel them (the check runs are closed
+  either way). `cicd-gate-children` refuses a child that leaves a `sourceTasks` task (`render`) without `source-runner`.
 - New catalog Pipeline `gate-orchestrator` with Tasks `gate-orchestrator-plan`, `gate-orchestrator-run-gates` and `gate-orchestrator-finalize`:
   one PaC run per pull request classifies the head once, posts every gate's `Glidepath / <gate>-` check run as the platform App (n/a gates
   neutral and recorded through `gate-plan`, with `image-promotion-` neutral on a non-release head when promotion is on), runs each applicable gate as
   a child PipelineRun of its existing Pipeline (created Pending, registered with glidepath-api, then started; at most `parallelism` at once;
   `clearance-gate` last), keeps the check runs current, and closes any still open when the run ends, is superseded or cancelled. A retest skips gates
-  already green on the head. Nothing starts it until the GO-4 gitops template, and fan-out mode is unchanged (docs/admin/release-guardrails.md,
+  whose newest check on the head is green. Nothing starts it until the GO-4 gitops template, and fan-out mode is unchanged (docs/admin/release-guardrails.md,
   "Orchestrated mode"). The existing gate Pipelines are reused unchanged: the children still ask glidepath-api for the (stored) classification
   rather than take a plan result on trust.
 - glidepath-app: the ServiceAccount `gate-orchestrator` with a Role of PipelineRuns `create/get/list/watch/patch` and `classifications` `get/create`
@@ -66,6 +69,16 @@ Notable changes to Glidepath. Newest first.
   (`pipelineAccounts`, new `parallelism` parameter) and of no other.
 - Tests: `gate_orchestrator_test.py` (the Tasks' real bash against fakes), `gate_children_admission_test.py` (the policies' CEL, with refusals),
   `gate_orchestrator_identity_test.py`; `vap-compile` compiles the new policies.
+
+### control-plane: only PaC may set Pipelines-as-Code metadata on PipelineRuns (GO-3, S-2 c)
+
+- New admission policy `cicd-pac-metadata` (Deny, `cicdRunAdmission.pacMetadataActions`): in a -cicd namespace a PipelineRun
+  carrying a `pipelinesascode.tekton.dev/` label or annotation is created only by the PaC controller, and on update such a key is
+  added, changed or removed only by the PaC controller, the PaC watcher or the Tekton pipelines controller (new values
+  `pacWatcherUser`, `tektonControllerUser`; `pacControllerUser` is reused). Updates that leave those keys as they were (cancel,
+  finalizers, status, labels of other prefixes) pass for every identity. Closes the gap where `pipeline-trigger`, which the cdevents
+  broker can impersonate, could create a run with PaC labels that no policy checked and get its gate verdict accepted through the
+  comment-pr path. Tests: `pac_metadata_policy_test.py` (14), in `pipeline-identities-ci`; compiled by `vap-compile-ci`.
 
 ### broker-image-ci: the image bump survives a concurrent push to main
 

@@ -66,16 +66,28 @@ check_patch() {
 # pr_head <number>: the pull request's current head commit
 pr_head() { gh_ "${GITHUB_API}/repos/${OWNER}/${REPO}/pulls/$1" | jq -er '.head.sha'; }
 
-# api_post <path> <json>: POST to glidepath-api with the orchestrator token; prints the body, returns 0 only on HTTP 200. 502/503 are retried.
+# api_post <path> <json>: POST to glidepath-api with the orchestrator token; prints the body, returns 0 only on HTTP 200. 502/503/504 and
+# no answer are retried. With API_DEADLINE set (a value of $SECONDS) no try starts, or waits, past it, and neither does the pause between tries.
 api_post() {
-  local raw code i
+  local raw code=000 i max pause
   for i in 1 2 3 4 5; do
-    raw="$(curl --silent --show-error --max-time 60 -w '\n%{http_code}' -X POST "${API_URL}$1" \
+    max=60
+    if [[ -n "${API_DEADLINE:-}" ]]; then
+      (( SECONDS < API_DEADLINE )) || break
+      (( API_DEADLINE - SECONDS >= max )) || max=$(( API_DEADLINE - SECONDS ))
+    fi
+    raw="$(curl --silent --show-error --max-time "${max}" -w '\n%{http_code}' -X POST "${API_URL}$1" \
       -H "Authorization: Bearer $(cat "${ORCH_TOKEN_FILE:-/var/run/secrets/orchestrator/token}")" -H "Content-Type: application/json" -d "$2")" || raw=$'\n000'
     code="${raw##*$'\n'}"
     case "${code}" in
       200) printf '%s' "${raw%$'\n'*}"; return 0 ;;
-      000|502|503|504) sleep "${API_RETRY_SECONDS:-2}" ;;
+      000|502|503|504)
+        pause="${API_RETRY_SECONDS:-2}"
+        if [[ -n "${API_DEADLINE:-}" ]]; then
+          (( SECONDS < API_DEADLINE )) || break
+          (( API_DEADLINE - SECONDS >= pause )) || pause=$(( API_DEADLINE - SECONDS ))
+        fi
+        sleep "${pause}" ;;
       *) printf '%s' "${raw%$'\n'*}" >&2; orch_log "glidepath-api answered HTTP ${code} to POST $1"; return 1 ;;
     esac
   done
