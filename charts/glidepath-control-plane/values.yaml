@@ -216,7 +216,7 @@ doraExporterImage: ghcr.io/jfillman/glidepath-dora-exporter:sha-fcfbaad@sha256:e
 # .github/workflows/broker-image-ci.yaml pushes a `sha-<short-sha>` tag on every push to main touching
 # glidepath/broker/** and commits it to this line; Argo CD's sync of this chart rolls the Deployment.
 # Always an immutable tag: a floating tag with IfNotPresent keeps serving a node's cached image.
-interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-79bd831@sha256:00424be1c8504be2c3ed8de2e2026443b86d1119018a3ceb6ecd75507858c985
+interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-a56b481@sha256:8bdc6b863b1a39ea4b96d24a017c7670c84907874af7c8c932561f7289e27c52
 
 # templates/clusters/glidepath-relay.yaml's image (the release relay, ADR-0021).
 relayImage: ghcr.io/jfillman/glidepath-relay:p4-48fca37
