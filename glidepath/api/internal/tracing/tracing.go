@@ -56,7 +56,16 @@ func Setup(ctx context.Context, version string) (func(context.Context) error, er
 func Handler(h http.Handler) http.Handler {
 	return otelhttp.NewHandler(h, "glidepath-api", otelhttp.WithFilter(func(r *http.Request) bool {
 		return r.URL.Path != "/healthz" && r.URL.Path != "/readyz"
-	}))
+	}), otelhttp.WithSpanNameFormatter(spanName))
+}
+
+// spanName keeps the operation's id as the span's name. otelhttp asks for a name twice: when the span starts, and again
+// after the handler when the mux matched a route, which by default replaces the name the server set with "GET /v1/...".
+func spanName(operation string, r *http.Request) string {
+	if span, ok := trace.SpanFromContext(r.Context()).(sdktrace.ReadOnlySpan); ok && r.Pattern != "" {
+		return span.Name()
+	}
+	return operation
 }
 
 // Transport traces an outbound call only inside a traced one: the live hub's polls and the cache warmers run on
