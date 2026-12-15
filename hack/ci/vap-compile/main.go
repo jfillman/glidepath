@@ -1,7 +1,8 @@
 // vap-compile compiles every CEL expression of every ValidatingAdmissionPolicy in the YAML it is given, with the Kubernetes API server's own
 // compiler (k8s.io/apiserver's plugin/cel, the composited compiler the admission plugin uses, strict type checking, the NewExpressions environment
 // the API validation uses when a policy is created). cel-python accepts what this refuses (it does not type-check map literals or reject an invalid
-// string escape the way the API server does), so a policy that passes the behaviour tests can still leave a cluster unable to sync it.
+// string escape the way the API server does), so a policy that passes the behaviour tests can still leave a cluster unable to sync it. It also checks
+// the names the API server validates on a policy (matchConditions: a qualified name, at most 63 bytes, used once; auditAnnotations keys likewise).
 //
 //	helm template ... | go run . [-minor 36] [files...]      (stdin when there are no files)
 //
@@ -18,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/google/cel-go/cel"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/version"
 	plugincel "k8s.io/apiserver/pkg/admission/plugin/cel"
 	"k8s.io/apiserver/pkg/cel/environment"
@@ -135,7 +137,18 @@ func check(envSet *environment.EnvSet, p policy) int {
 	}
 	opts := plugincel.OptionalVariableDeclarations{HasParams: p.Spec.ParamKind != nil, HasAuthorizer: true}
 	// matchConditions run without `variables`, in their own environment; variables, validations and the rest compose
+	seen := map[string]bool{}
+	name := func(where, n, qualified string) {
+		for _, e := range validation.IsQualifiedName(qualified) {
+			report(where, fmt.Errorf("invalid name %q: %s", n, e))
+		}
+		if seen[where[:strings.Index(where, "[")]+"/"+n] {
+			report(where, fmt.Errorf("duplicate name %q", n))
+		}
+		seen[where[:strings.Index(where, "[")]+"/"+n] = true
+	}
 	for i, m := range p.Spec.MatchConditions {
+		name(fmt.Sprintf("matchConditions[%d].name", i), m.Name, m.Name)
 		r := compiler.CompileCELExpression(expr{name: m.Name, text: m.Expression, ret: []*cel.Type{cel.BoolType}}, plugincel.OptionalVariableDeclarations{HasParams: opts.HasParams, HasAuthorizer: true}, environment.NewExpressions)
 		if r.Error != nil {
 			report(fmt.Sprintf("matchConditions[%d] (%s)", i, m.Name), r.Error)
@@ -160,6 +173,7 @@ func check(envSet *environment.EnvSet, p policy) int {
 		}
 	}
 	for i, a := range p.Spec.AuditAnnotations {
+		name(fmt.Sprintf("auditAnnotations[%d].key", i), a.Key, p.Metadata.Name+"/"+a.Key)
 		r := compiler.CompileCELExpression(expr{text: a.ValueExpression, ret: []*cel.Type{cel.StringType, cel.NullType}}, opts, environment.NewExpressions)
 		if r.Error != nil {
 			report(fmt.Sprintf("auditAnnotations[%d] (%s)", i, a.Key), r.Error)
