@@ -204,8 +204,9 @@ spec:
       content="$(jq -c --arg o "${outcome}" '. + {outcome: $o}' <<<"${content}")"
     fi
 
-    # Every Kubernetes read below has --request-timeout: kubectl has no deadline by default, and a stalled API
-    # connection must neither block the first send nor stop the re-sends and the final verdict.
+    # Every Kubernetes read below runs under timeout: kubectl has no deadline by default, and a stalled API connection
+    # must neither block the first send nor stop the re-sends and the final verdict. Never kubectl's own
+    # --request-timeout: in a pod it makes kubectl ignore the in-cluster config and call localhost:8080.
     # Is a next stage expected to start from this event? Only asked when confirm-successor is "true". The answer comes
     # from this run itself (its flow labels and is-flow-terminal spec param, the same facts the stalled-pipeline detector
     # reads), never from a parameter. Anything that cannot be read leaves "no", which is the old fire-and-forget send.
@@ -214,7 +215,7 @@ spec:
       outcome_in_content="$(jq -r '.outcome // ""' <<<"${content}" 2>/dev/null || true)"
       run_json=""
       for _ in 1 2 3; do
-        run_json="$(kubectl get pipelinerun --request-timeout=10s -n "${NAMESPACE}" "${TEKTON_PIPELINE_RUN}" -o json 2>/dev/null)" && break
+        run_json="$(timeout -k 2 10 kubectl get pipelinerun -n "${NAMESPACE}" "${TEKTON_PIPELINE_RUN}" -o json 2>/dev/null)" && break
         run_json=""
         sleep 2
       done
@@ -262,8 +263,8 @@ spec:
     resends="${CONFIRM_RESENDS}"; [[ "${resends}" =~ ^[0-9]+$ ]] || resends=3
     poll="${CONFIRM_POLL_SECONDS:-3}"
 
-    find_successor() {   # find_successor <request-timeout-seconds>
-      kubectl get pipelinerun --request-timeout="${1}s" -n "${NAMESPACE}" -l "hangar.io/flow=${successor_flow},hangar.io/step-index=${successor_index}" \
+    find_successor() {   # find_successor <timeout-seconds>
+      timeout -k 2 "${1}" kubectl get pipelinerun -n "${NAMESPACE}" -l "hangar.io/flow=${successor_flow},hangar.io/step-index=${successor_index}" \
         -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null \
         | while IFS= read -r n; do
             if [[ "${n}" == "${want_prefix}"*"${want_suffix}" ]]; then echo "${n}"; break; fi

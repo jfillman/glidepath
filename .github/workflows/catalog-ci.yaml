@@ -238,6 +238,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 charts/glidepath-catalog/tests/pipefail_early_exit_test.py
+      - run: python3 charts/glidepath-catalog/tests/kubectl_in_cluster_test.py
 
   # The cicd-validate check's validate step, against the real validator (docs/admin/contract.md).
   cicd-validate:

@@ -51,6 +51,8 @@ esac
 STUB
 cat > "$d/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
+# as in a pod: --request-timeout makes kubectl ignore the in-cluster config
+[[ " $* " != *" --request-timeout"* ]] || { echo "The connection to the server localhost:8080 was refused" >&2; exit 1; }
 [[ -f "$FX/pipelinerun.json" ]] && cat "$FX/pipelinerun.json" || exit 1
 STUB
 cat > "$d/bin/sleep" <<'STUB'

@@ -20,6 +20,7 @@ Run:  python3 charts/glidepath-catalog/tests/gate_orchestrator_test.py     (need
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -66,6 +67,8 @@ def load():
     return json.load(open(S)) if os.path.exists(S) else {"runs": {}}
 def save(st): json.dump(st, open(S, "w"))
 a = sys.argv[1:]
+if any(x.startswith("--request-timeout") for x in a):  # as in a pod: the flag makes kubectl ignore the in-cluster config
+    print("The connection to the server localhost:8080 was refused", file=sys.stderr); sys.exit(1)
 st = load()
 if a[0] == "get" and a[1] == "pipelinerun" and "-o" in a and a[a.index("-o") + 1].startswith("jsonpath"):
     print(os.environ.get("FAKE_PARENT_UID", "")); sys.exit(0)
@@ -116,6 +119,12 @@ print("unexpected: " + " ".join(a), file=sys.stderr); sys.exit(2)
 '''
 
 
+FAKE_TIMEOUT = r'''#!/usr/bin/env bash
+[[ "$1" == -k ]] && shift 2
+exec perl -e 'alarm shift; exec @ARGV' "$@"
+'''
+
+
 class World:
     """The fakes of one scenario: a server for the broker, GitHub and glidepath-api, a fake kubectl, scratch files."""
 
@@ -130,6 +139,11 @@ class World:
         with open(k, "w") as f:
             f.write(FAKE_KUBECTL)
         os.chmod(k, os.stat(k).st_mode | stat.S_IEXEC)
+        if not shutil.which("timeout"):  # macOS: a stand-in for coreutils timeout (the toolbox has it)
+            t = os.path.join(self.dir, "bin", "timeout")
+            with open(t, "w") as f:
+                f.write(FAKE_TIMEOUT)
+            os.chmod(t, os.stat(t).st_mode | stat.S_IEXEC)
         for n in ("promoter", "orch"):
             with open(os.path.join(self.dir, n + "-token"), "w") as f:
                 f.write("projected-%s-token" % n)
