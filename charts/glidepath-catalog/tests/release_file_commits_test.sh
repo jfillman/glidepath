@@ -175,6 +175,7 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$r/bin/kubectl"; chmod +x "$r/bin/"*
 export REQS="$r/reqs"
 comment() { # <source.json content or ""> [<change.json extra fields>] -> the report; the requests sent are in $REQS
   echo "hangar-prod|prod|default|true" > "$r/w/plan.txt"; echo "hangar-prod|prod|true" > "$r/w/declared.txt"
+  echo '{"ci":"pass","total":0,"open":[],"failed":[],"wait":{"outcome":"complete"}}' > "$r/w/checks-detail.json"  # OPS-7: registered after a complete wait
   local x="${2:-}"; [[ -n "$x" ]] || x='{}'
   : > "${REQS}"
   jq -nc --argjson x "$x" '{cluster: "hangar-prod", env: "prod", pr: 7, treeDigest: "sha256:feed", proposerKind: "unknown"} + $x' > "$r/w/eval/hangar-prod-prod/change.json"
