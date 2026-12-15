@@ -20,6 +20,20 @@ Notable changes to Glidepath. Newest first.
 - `timeoutSeconds: 0`, or a tasks budget the step cannot read, still means no wait; the gate then registers only when the other checks had already completed.
 - Tests: `clearance_gate_checks_wait_test.sh` (complete registers; stalled, timeout, incomplete and no recorded wait do not, and fail with the reason; all-queued past the window stalls, a queued check that starts in time does not; a started check's changing output resets the window). The other gate tests' fixtures record a complete wait. Docs: `clearance-gate.md` ("CI's state").
 
+### glidepath-api 0.18.0: gate verdicts from orchestrated child runs (GO-1)
+
+- `POST /v1/apps/{app}/pipelineruns/{name}/children`: the run-gates task of a `gates-` run registers each child PipelineRun it
+  created (name, uid, gate). `POST /v1/apps/{app}/pipelineruns/{name}/gate-plan`: its plan task records n/a for the gates that
+  do not apply, each checked against the stored classification and the matrix (else `failure`). Both take only a projected
+  token for audience `glidepath-gate-orchestrator`, bound to that one pod, as `api.gateOrchestrator.serviceAccounts` (default
+  `gate-orchestrator`).
+- `gate-verdict` accepts a verdict from a child run only when its gates- run registered its name and uid; the gate comes from
+  the registration and the pull request and commit from the PaC-started parent, never from the child. Fanout runs are unchanged,
+  except that a run carrying a gates- run's PaC labels, or a registered child name without its owner, is refused.
+- Registrations live in `gate-children-<gates-run>` ConfigMaps owned by the gates- run; the new control-plane policy
+  `gate-children-writes` (Deny, `cicdRunAdmission.gateChildrenActions`) lets only glidepath-api write them, write-once.
+- `api/openapi.yaml` now validates as OpenAPI 3.0 (seven descriptions with an unquoted comma were parsed as extra keys).
+
 ### platform images: `doraExporterImage` and `tektonResultsRelayImage` are pinned by digest (A-35 b, 4/4)
 
 - `platform-images-ci` now writes `doraExporterImage` and `tektonResultsRelayImage` as

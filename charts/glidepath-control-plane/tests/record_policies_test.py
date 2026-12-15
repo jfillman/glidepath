@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for the release-record-writes and gate-report-writes admission policies (pipeline trust T4, step 5), and gate-ledger-writes
-(W-8: glidepath-api's own gate ledger patch).
+"""Tests for the release-record-writes and gate-report-writes admission policies (pipeline trust T4, step 5), gate-ledger-writes
+(W-8: glidepath-api's own gate ledger patch), change-kind-writes (CG-1) and gate-children-writes (GO-1: the gate child registrations).
 
 Renders the chart, then evaluates the policies' own CEL (matchConditions, variables, validations) over fixtures with the same real CEL
 implementation (cel-python) cicd_run_admission_test.py uses, for each of the three task accounts, so a typo or a has()-less field access
@@ -431,6 +431,130 @@ class ChangeKindWrites(unittest.TestCase):
                   {"metadata": {"name": "change-kind-pr-7", "annotations": {}, "ownerReferences": [], "finalizers": []}, "immutable": False, "binaryData": {}}]
         for new in shapes:
             self.assertIsInstance(self.ev(copy.deepcopy(new), operation="CREATE"), (list, type(None)))
+            for old in shapes:
+                self.assertIsInstance(self.ev(copy.deepcopy(new), old=copy.deepcopy(old), operation="UPDATE"), (list, type(None)))
+
+
+CHILD_UID = "22222222-2222-4222-8222-222222222222"
+GC = "system:serviceaccount:kube-system:generic-garbage-collector"
+NSC = "system:serviceaccount:kube-system:namespace-controller"
+KCM = "system:kube-controller-manager"
+
+
+class GateChildrenWrites(unittest.TestCase):
+    """gate-children-writes: only glidepath-api writes gate-children-<gates-run>, owned by that run, only by adding keys (GO-1)."""
+
+    @classmethod
+    def setUpClass(cls):
+        docs = render()
+        cls.pol = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "ValidatingAdmissionPolicy"}["gate-children-writes"]
+        cls.bind = {d["metadata"]["name"]: d for d in docs if d["kind"] == "ValidatingAdmissionPolicyBinding"}["gate-children-writes"]
+        cls.ledger = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "ValidatingAdmissionPolicy"}["gate-ledger-writes"]
+
+    def ev(self, new, old=None, **kw):
+        kw.setdefault("username", API)
+        return evaluate(self.pol, new, old=old, **kw)
+
+    @staticmethod
+    def store(data=None, run="gates-x7k2p", name=None, labels=None, owners=None):
+        return cm(name or "gate-children-" + run,
+                  {LABEL: "gate-children", "glidepath.io/gates-run": run} if labels is None else labels,
+                  {run + "-sast": CHILD_UID + " sast"} if data is None else data,
+                  [{"apiVersion": "tekton.dev/v1", "kind": "PipelineRun", "name": run, "uid": "11111111-1111-4111-8111-111111111111"}]
+                  if owners is None else owners)
+
+    def test_deny_from_the_start_and_fail_closed_on_delete_too(self):
+        self.assertEqual(self.bind["spec"]["validationActions"], ["Deny"])
+        self.assertNotIn("annotations", self.bind["metadata"])
+        self.assertEqual(self.pol["failurePolicy"], "Fail")
+        self.assertEqual(self.pol["matchConstraints"]["resourceRules"][0]["operations"], ["CREATE", "UPDATE", "DELETE"])
+        b = {d["metadata"]["name"]: d for d in render("--set", "cicdRunAdmission.gateChildrenActions={Audit}")
+             if d["kind"] == "ValidatingAdmissionPolicyBinding"}["gate-children-writes"]
+        self.assertIn("NOT ENFORCING", b["metadata"]["annotations"]["glidepath.io/enforcement"])
+
+    def test_glidepath_api_creates_and_adds_keys(self):
+        self.assertEqual(self.ev(self.store()), [])
+        more = self.store({"gates-x7k2p-sast": CHILD_UID + " sast", "gates-x7k2p-sbom": "33333333-3333-4333-8333-333333333333 sbom"})
+        self.assertEqual(self.ev(more, self.store()), [])
+        self.assertEqual(self.ev(self.store(), namespace="infra-queue-cicd"), [])
+
+    def test_the_garbage_collector_may_orphan_it(self):
+        self.assertEqual(self.ev(self.store(owners=[]), self.store(), username=GC), [])
+        self.assertEqual(self.ev(self.store(owners=[]), self.store(), username=KCM), [])
+        # ... but nothing else with it
+        self.assertTrue(self.ev(self.store({}, owners=[]), self.store(), username=GC))
+        self.assertTrue(self.ev(self.store(labels={LABEL: "gate-children"}, owners=[]), self.store(), username=GC))
+
+    def test_nobody_else_may_orphan_it(self):
+        for who in (RUNNER, WRITER, "kubernetes-admin", user("gate-orchestrator"), API, "system:serviceaccount:kube-system:replicaset-controller"):
+            got = self.ev(self.store(owners=[]), self.store(), username=who)
+            self.assertTrue(got, who)
+
+    def test_only_the_collectors_and_glidepath_api_delete_it(self):
+        for who in (GC, NSC, KCM, API):
+            self.assertEqual(self.ev(None, self.store(), username=who, operation="DELETE"), [], who)
+        for who in (RUNNER, WRITER, "kubernetes-admin", user("gate-orchestrator"), user("pipeline-trigger")):
+            got = self.ev(None, self.store(), username=who, operation="DELETE")
+            self.assertTrue(got, who)
+        # a DELETE of any other ConfigMap is not this policy's
+        self.assertIsNone(self.ev(None, record(), username=RUNNER, operation="DELETE"))
+        self.assertIsNone(self.ev(None, cm("app-config", {}, {"a": "b"}), username=RUNNER, operation="DELETE"))
+
+    def test_anything_else_is_refused(self):
+        old = self.store()
+        owner = {"apiVersion": "tekton.dev/v1", "kind": "PipelineRun", "name": "gates-x7k2p", "uid": "11111111-1111-4111-8111-111111111111"}
+        cases = [
+            (self.store(), None, {"username": RUNNER}),                                                    # another writer
+            (self.store({"gates-x7k2p-sast": CHILD_UID + " sast", "x": CHILD_UID + " qa"}), old, {"username": RUNNER}),
+            (self.store(), None, {"username": "kubernetes-admin"}),
+            (self.store({"gates-x7k2p-sast": "33333333-3333-4333-8333-333333333333 sast"}), old, {}),     # a uid changed
+            (self.store({"gates-x7k2p-sast": CHILD_UID + " sbom"}), old, {}),                              # a gate changed
+            (self.store({}), old, {}),                                                                     # removed
+            (self.store({"gates-x7k2p-sast": "not-a-uid sast"}), None, {}),                                # a malformed value
+            (self.store({"Gates_X": CHILD_UID + " sast"}), None, {}),                                      # not a run name
+            (self.store({"c%d" % i: CHILD_UID + " sast" for i in range(65)}), None, {}),                   # too many
+            (self.store(name="gate-children-sast-abcde", run="sast-abcde"), None, {}),                     # not a gates- run
+            (self.store(name="gate-children-gates-other"), None, {}),                                      # named for another run
+            (self.store(labels={}), None, {}),                                                             # not labelled
+            (self.store(owners=[]), None, {}),                                                             # no owner
+            (self.store(owners=[dict(owner, name="gates-other")]), None, {}),                              # another owner
+            (self.store(owners=[dict(owner, kind="ConfigMap")]), None, {}),
+            (self.store(owners=[owner, dict(owner, name="gates-other")]), None, {}),                       # two owners
+            (self.store(owners=[dict(owner, controller=True)]), None, {}),                                 # a controller
+            (self.store(owners=[dict(owner, blockOwnerDeletion=True)]), None, {}),
+            (self.store(owners=[dict(owner, uid="11111111-1111-4111-8111-999999999999")]), old, {}),       # owner changed
+            (self.store({"gates-x7k2p-sast": CHILD_UID + " sast", "x": CHILD_UID + " qa"}, owners=[]), old, {}),  # unowned and added to
+        ]
+        frozen = self.store(); frozen["immutable"] = True
+        cases.append((frozen, None, {}))
+        annotated = self.store(); annotated["metadata"]["annotations"] = {"a": "b"}
+        cases.append((annotated, None, {}))
+        for new, o, kw in cases:
+            got = self.ev(new, o, **kw)
+            self.assertIsInstance(got, list, (new, kw))
+            self.assertTrue(got, (new, kw))
+
+    def test_only_gate_children_stores_in_a_cicd_namespace(self):
+        self.assertIsNone(self.ev(record(), username=RUNNER))
+        self.assertIsNone(self.ev(cm("change-kind-pr-7", {LABEL: "change-kind"}, {SHA12: "{}"})))
+        for ns in ("app-sample-prod", "platform-system", ""):
+            self.assertIsNone(self.ev(self.store(), username=RUNNER, namespace=ns), ns)
+
+    def test_gate_ledger_writes_does_not_match_it(self):
+        self.assertIsNone(evaluate(self.ledger, self.store(), username=API))
+        self.assertIsNone(evaluate(self.ledger, self.store({"gates-x7k2p-sast": CHILD_UID + " sast", "b": CHILD_UID + " qa"}),
+                                   old=self.store(), username=API))
+        # and still refuses glidepath-api creating anything else
+        self.assertTrue(evaluate(self.ledger, cm("gate-childrenx"), username=API))
+
+    def test_sparse_objects_do_not_raise(self):
+        shapes = [{}, {"metadata": {}}, {"metadata": {"name": 3}}, {"metadata": {"name": "gate-children-gates-a"}},
+                  {"metadata": {"name": "gate-children-gates-a", "labels": {}}}, {"metadata": {"name": "gate-children-gates-a"}, "data": {}},
+                  {"metadata": {"name": "gate-children-gates-a", "ownerReferences": [{}]}},
+                  {"metadata": {"name": "gate-children-gates-a", "annotations": {}, "ownerReferences": [], "finalizers": []}, "immutable": False, "binaryData": {}}]
+        for new in shapes:
+            self.assertIsInstance(self.ev(copy.deepcopy(new), operation="CREATE"), (list, type(None)))
+            self.assertIsInstance(self.ev(None, old=copy.deepcopy(new), operation="DELETE"), (list, type(None)))
             for old in shapes:
                 self.assertIsInstance(self.ev(copy.deepcopy(new), old=copy.deepcopy(old), operation="UPDATE"), (list, type(None)))
 

@@ -1480,7 +1480,7 @@
   ],
   "api": {
     "spec": "api/openapi.yaml",
-    "version": "0.17.0",
+    "version": "0.18.0",
     "actions": [
       {
         "operationId": "whoami",
@@ -1670,6 +1670,20 @@
         "path": "/v1/apps/{app}/pipelineruns/{name}/gate-verdict",
         "tier": "T1",
         "summary": "Record a gate run's verdict in the release record's gate ledger (the gate's own comment-pr task only)"
+      },
+      {
+        "operationId": "registerGateChild",
+        "method": "POST",
+        "path": "/v1/apps/{app}/pipelineruns/{name}/children",
+        "tier": "T1",
+        "summary": "Register a gate child PipelineRun of a gates- run (that run's run-gates task only)"
+      },
+      {
+        "operationId": "recordGatePlan",
+        "method": "POST",
+        "path": "/v1/apps/{app}/pipelineruns/{name}/gate-plan",
+        "tier": "T1",
+        "summary": "Record n/a for the gates a gates- run's plan found not applicable (that run's plan task only)"
       },
       {
         "operationId": "getPullRequestClassification",

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Glidepath API
-  version: 0.17.0
+  version: 0.18.0
   description: |
     Runs, logs, release records, supply-chain evidence and test runs for one app, and Glidepath's
     contract (docs/admin/api.md). Phases 1 and 2 of the Glidepath API spec are reads (tier T0); phase 3
@@ -39,6 +39,11 @@ info:
     run. Its pipeline opens a pull request on the app repository that changes one line of cicd.yaml
     (`# glidepath-resync: <version>`); a person merges it, and the merge fires the app's existing onboarding-resync trigger. The API
     pushes, merges and opens nothing itself.
+    0.18.0 adds orchestrated gates (GO-1): POST /v1/apps/{app}/pipelineruns/{name}/children, where the run-gates task of a
+    gates- run registers each child PipelineRun it created, and POST /v1/apps/{app}/pipelineruns/{name}/gate-plan, where its plan
+    task records n/a for the gates that do not apply. Both take only a projected token for audience `glidepath-gate-orchestrator`
+    bound to that one pod. recordGateVerdict now also accepts a verdict from a registered child of a gates- run PaC started: the
+    gate comes from the registration, the pull request and commit from the parent, nothing from the child.
 
     Every /v1 call needs a bearer token the cluster's TokenReview accepts, in `Authorization`, or in
     `X-Glidepath-Authorization` when the call comes through the API server's service proxy (which
@@ -709,6 +714,12 @@ paths:
         (`<created> <run> <uid>`) into the release record whose prUrl is that pull request, with the record's resourceVersion (retried on
         a conflict), as glidepath-api's own account: once per run (`already-recorded` after that), and never over the entry of a
         run created later (`superseded`). No record: `no-record`. `ledger` is this commit's `gate.<sha12>.*` entries after the call.
+        Orchestrated gates (GO-1): a run with a PipelineRun ownerReference is a child of a gates- run. Its verdict is accepted only
+        when it has exactly one controlling ownerReference, to a gates- run PaC started (uid included), and that run's run-gates task
+        registered the child's name and uid (registerGateChild); the gate is the registration's, the pull request, commit and
+        repository the parent's PaC labels and annotations, and nothing is read from the child's labels or params (403 GP-GV-403
+        otherwise, the ownerReference being only a consistency check). A run without such an owner that carries a gates- run's PaC
+        labels, or whose name a gates- run registered, is refused (403).
         A gate that does not apply to the head's change kind is recorded as `n/a`: when a green run's classify step claims it, the verdict is
         `n/a` only if glidepath-api's own stored classification of the head and the release-guardrails matrix agree, else `failure` with
         the reason `classification mismatch`.
@@ -721,6 +732,77 @@ paths:
         - { $ref: "#/components/parameters/DryRunHeader" }
       responses:
         "200": { description: What was recorded, content: { application/json: { schema: { $ref: "#/components/schemas/GateVerdict" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{app}/pipelineruns/{name}/children:
+    post:
+      operationId: registerGateChild
+      summary: Register a gate child PipelineRun of a gates- run (that run's run-gates task only)
+      description: >-
+        Orchestrated gates (GO-1). Not for people or agents: the run-gates task of the gates- run `{name}` (catalog Pipeline
+        gate-orchestrator) calls it for each child PipelineRun it created, before the child can report its verdict. Authentication is a
+        projected ServiceAccount token for audience `glidepath-gate-orchestrator`, checked by a TokenReview for that audience (any other
+        token is 401). The caller must be one of the chart's `api.gateOrchestrator.serviceAccounts` (default gate-orchestrator) of the
+        app's own namespace, and the token's pod (claims pod-name, pod-uid) must be the run-gates pod of `{name}`: labels
+        tekton.dev/pipelineRun `{name}`, tekton.dev/pipelineTask run-gates, tekton.dev/task gate-orchestrator-run-gates,
+        tekton.dev/memberOf tasks, and a TaskRun that run owns which ran in that pod (403 GP-GV-403 otherwise). No
+        X-Glidepath-On-Behalf-Of. `{name}` must be a `gates-` run that Pipelines-as-Code started for a pull request (its
+        pull-request label, sha and repo-url annotations), `gate` a gate of the release-guardrails matrix, and the child must exist with
+        that uid and have exactly one controlling ownerReference, to `{name}` (uid included); otherwise 422 GP-GV-422. The
+        registration is written once to the ConfigMap `gate-children-<name>` of the app's namespace (key: the child's name, value:
+        `<uid> <gate>`; its only owner is the gates- run, so it is deleted with that run; at most 64 children), as glidepath-api's
+        own account. The same registration again answers `already-registered` while the child exists (the child is checked first, so
+        a retry after it is deleted is 404); the name registered with another uid or gate is 409
+        GP-GV-409. With `dryRun=true` nothing is written.
+      x-glidepath-tier: T1
+      parameters:
+        - { $ref: "#/components/parameters/App" }
+        - { $ref: "#/components/parameters/RunName" }
+        - { $ref: "#/components/parameters/DryRun" }
+        - { $ref: "#/components/parameters/DryRunHeader" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/GateChildRequest" } } }
+      responses:
+        "200": { description: The registration, content: { application/json: { schema: { $ref: "#/components/schemas/GateChildRegistration" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{app}/pipelineruns/{name}/gate-plan:
+    post:
+      operationId: recordGatePlan
+      summary: Record n/a for the gates a gates- run's plan found not applicable (that run's plan task only)
+      description: >-
+        Orchestrated gates (GO-1). Not for people or agents: the plan task of the gates- run `{name}` calls it once it has classified
+        the head. Authentication as for registerGateChild, but the pod must be the plan pod of `{name}` (tekton.dev/pipelineTask
+        plan, tekton.dev/task gate-orchestrator-plan, tekton.dev/memberOf tasks). `{name}` must be a gates- run PaC started (422
+        GP-GV-422 otherwise) and every listed gate a gate of the release-guardrails matrix (422). The body is the plan's claim, never
+        believed as is: for each gate in `notApplicable`, the verdict is `n/a` only when glidepath-api's own stored classification of
+        the head (pull request and commit from `{name}`'s PaC labels) and the release-guardrails matrix agree with it, as for a fanout
+        gate run's classify step; otherwise `failure` with the reason `classification mismatch`. Each gate is written as
+        recordGateVerdict writes (`gate.<sha12>.<gate>` and `gateRun.<sha12>.<gate>` stamped with `{name}`, once per run, never over
+        the entry of a run created later). With `dryRun=true` nothing is written.
+      x-glidepath-tier: T1
+      parameters:
+        - { $ref: "#/components/parameters/App" }
+        - { $ref: "#/components/parameters/RunName" }
+        - { $ref: "#/components/parameters/DryRun" }
+        - { $ref: "#/components/parameters/DryRunHeader" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/GatePlanRequest" } } }
+      responses:
+        "200": { description: What was recorded for each gate, content: { application/json: { schema: { $ref: "#/components/schemas/GatePlan" } } } }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -1144,10 +1226,10 @@ components:
       type: object
       required: [pr, application, namespace, sync, health, createdAt]
       properties:
-        pr: { type: integer, description: The PR number (the Application's hangar.io/env label, pr-<number>) }
+        pr: { type: integer, description: "The PR number (the Application's hangar.io/env label, pr-<number>)" }
         prUrl: { type: string, description: "https://github.com/<owner>/<app>/pull/<pr>; absent without GITHUB_OWNER" }
-        application: { type: string, description: The Argo CD Application, <app>-pr-<pr> }
-        namespace: { type: string, description: Where it runs, app-<app>-pr-<pr> }
+        application: { type: string, description: "The Argo CD Application, <app>-pr-<pr>" }
+        namespace: { type: string, description: "Where it runs, app-<app>-pr-<pr>" }
         image: { type: string, description: "The PR's image, <ground>/<owner>/<app>-pr:<12-char head sha>" }
         headSha: { type: string, description: The PR head the preview's values are read at }
         sync: { type: string, description: "Argo CD's sync status: Synced, OutOfSync, or Unknown before its first report" }
@@ -1315,7 +1397,7 @@ components:
         base: { type: string, description: The pull request's base commit the comparison started from }
         head: { type: string }
         kind: { type: string, enum: [image-release, rollback, config, no-op] }
-        reason: { type: string, description: Why, for the PR comment }
+        reason: { type: string, description: "Why, for the PR comment" }
         renderCheck: { type: string, enum: [none, required], description: "required: only a render can show whether images changed (a chart pin, an own chart, a remote kustomize base)" }
         failClosed: { type: boolean, description: "image-release because of a doubt (reason says which), not because an image changed" }
         computedAt: { type: string, format: date-time }
@@ -1367,6 +1449,43 @@ components:
         reason: { type: string }
         dryRun: { type: boolean }
         ledger: { type: object, additionalProperties: { type: string }, description: "This commit's gate.<sha12>.* entries: of the record after the call (recorded, already-recorded, superseded); with dryRun, what the record would hold (nothing is written); {} for deferred and no-record" }
+    GateChildRequest:
+      type: object
+      additionalProperties: false
+      required: [name, uid, gate]
+      properties:
+        name: { type: string, pattern: "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$", description: The child PipelineRun's name }
+        uid: { type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", description: The child PipelineRun's metadata.uid }
+        gate: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$", description: The gate the child runs; a gate of the release-guardrails matrix }
+    GateChildRegistration:
+      type: object
+      required: [outcome, parent, child, uid, gate, store]
+      properties:
+        outcome: { type: string, enum: [registered, already-registered] }
+        parent: { type: string, description: The gates- run }
+        child: { type: string }
+        uid: { type: string }
+        gate: { type: string }
+        store: { type: string, description: "The registration store's ConfigMap name, gate-children-<parent>" }
+        dryRun: { type: boolean }
+    GatePlanRequest:
+      type: object
+      additionalProperties: false
+      required: [changeKind, classificationSource, notApplicable]
+      properties:
+        changeKind: { type: string, pattern: "^[a-z][a-z0-9-]{0,31}$", description: "The head's change kind as the plan read it (image-release, rollback, config, no-op)" }
+        classificationSource: { type: string, pattern: "^[a-z][a-z0-9-]{0,31}$", description: "Where the plan's classification came from: api (glidepath-api's answer) or fallback; only api can make n/a" }
+        notApplicable: { type: array, maxItems: 64, uniqueItems: true, items: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }, description: The gates the plan found not applicable }
+    GatePlan:
+      type: object
+      required: [sha, pullRequest, prUrl, verdicts, ledger]
+      properties:
+        sha: { type: string }
+        pullRequest: { type: integer }
+        prUrl: { type: string }
+        verdicts: { type: array, items: { $ref: "#/components/schemas/GateVerdict" }, description: "One per listed gate, in the order listed" }
+        ledger: { type: object, additionalProperties: { type: string }, description: "This commit's gate.<sha12>.* entries after the call ({} when the pull request has no release record)" }
+        dryRun: { type: boolean }
     ReleasePlan:
       type: object
       required: [order, orderSource, lower, upper]
@@ -1467,7 +1586,7 @@ components:
       description: Exactly one of patch and content.
       properties:
         patch: { type: object, description: "An RFC 7386 JSON merge patch on the file at baseRef: keys to set, null to delete" }
-        content: { type: string, description: The whole cicd.yaml after the change, as YAML }
+        content: { type: string, description: "The whole cicd.yaml after the change, as YAML" }
         baseRef: { type: string, description: "The branch, tag or commit the file is read at; unset is the default branch", pattern: "^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$" }
         agent: { type: boolean, default: false, description: Also apply the GP-SCOPE rules (what an agent may change) to the change from the base }
     CicdProblem:
@@ -1573,7 +1692,7 @@ components:
               approverCanPush: { type: object, additionalProperties: { type: boolean }, description: "GitHub's authorCanPushToRepository for each approver; only an approval from an account that may push counts" }
               reviewed: { type: boolean }
               missing: { type: string }
-        openers: { type: array, items: { type: string }, description: Distinct, sorted }
+        openers: { type: array, items: { type: string }, description: "Distinct, sorted" }
         mergers: { type: array, items: { type: string } }
         approvers: { type: array, items: { type: string } }
         unreviewed:
@@ -1602,7 +1721,7 @@ components:
           required: [repo, ref, present]
           properties:
             repo: { type: string, description: owner/repo the file was read from }
-            ref: { type: string, description: The ref asked for, or HEAD }
+            ref: { type: string, description: "The ref asked for, or HEAD" }
             sha: { type: string, description: The commit that ref resolved to }
             present: { type: boolean, description: false when there was no cicd.yaml at the base }
         resulting: { type: string, description: "The cicd.yaml after the change: the file as it was, with only the patched lines changed (comments, order, quoting and blank lines kept); from content, content itself" }
@@ -1733,7 +1852,7 @@ components:
         prUrl: { type: string, description: The closed pull request }
         state: { type: string, enum: [proposed, closed] }
         eligible: { type: boolean, description: Whether a reissue would be accepted now }
-        reason: { type: string, description: Why not, when eligible is false }
+        reason: { type: string, description: "Why not, when eligible is false" }
         hint: { type: string }
     ReissueResult:
       type: object

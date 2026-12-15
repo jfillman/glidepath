@@ -19,6 +19,8 @@
 #     Its one write of a ConfigMap is the gate ledger (POST /v1/apps/{app}/pipelineruns/{name}/gate-verdict): configmaps
 #     patch, granted per app by glidepath-app (identity/glidepath-api-gate-ledger.yaml) in that app's -cicd namespace only,
 #     not here, and limited to the ledger keys of an existing release record by admission/gate-ledger-writes.yaml.
+#     The gate child registrations (POST /v1/apps/{app}/pipelineruns/{name}/children) use the same create and patch, limited to
+#     gate-children-<gates-run> ConfigMaps owned by that run by admission/gate-children-writes.yaml.
 #   - glidepath-api-reader: who may READ through the API. A virtual group, glidepath.hangar.io, that
 #     nothing in the cluster serves; the API asks a SubjectAccessReview against it in the app's
 #     namespace. Bound cluster-wide to api.readers. An app-scoped grant is a RoleBinding to the same
@@ -412,6 +414,9 @@ spec:
             # POST /v1/apps/{app}/pipelineruns/{name}/gate-verdict: the task accounts whose comment-pr pod may ask.
             - name: GATE_VERDICT_SERVICE_ACCOUNTS
               value: {{ join "," (.Values.api.gateVerdict | default dict).serviceAccounts | quote }}
+            # POST /v1/apps/{app}/pipelineruns/{name}/children and gate-plan: the task accounts whose gates- run pods may ask.
+            - name: GATE_ORCHESTRATOR_SERVICE_ACCOUNTS
+              value: {{ join "," ((.Values.api.gateOrchestrator | default dict).serviceAccounts | default (list "gate-orchestrator")) | quote }}
             # POST /v1/apps/{app}/cicd/validations asks the validator sidecar below, on the pod's loopback.
             - name: VALIDATOR_URL
               value: http://127.0.0.1:8081

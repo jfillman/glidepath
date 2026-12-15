@@ -98,3 +98,42 @@ func (k KubeStore) Guardrails(ctx context.Context) ([]byte, error) {
 	}
 	return []byte(cm.Data[GuardrailsKey]), nil
 }
+
+// ChildStore, ChildStores, CreateChildStore and PatchChildStore are the gate child registrations (children.go), written as
+// glidepath-api's own account (glidepath-app's Roles glidepath-api-change-kind: configmaps create, and glidepath-api-gate-ledger:
+// patch), limited by the control plane's gate-children-writes admission policy.
+func (k KubeStore) ChildStore(ctx context.Context, ns, name string) (*corev1.ConfigMap, error) {
+	cm, err := k.CS.CoreV1().ConfigMaps(ns).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	return cm, err
+}
+
+func (k KubeStore) ChildStores(ctx context.Context, ns string) ([]corev1.ConfigMap, error) {
+	l, err := k.CS.CoreV1().ConfigMaps(ns).List(ctx, metav1.ListOptions{LabelSelector: labelSubcomponent + "=" + ChildStoreSubcomponent})
+	if err != nil {
+		return nil, err
+	}
+	return l.Items, nil
+}
+
+func (k KubeStore) CreateChildStore(ctx context.Context, ns string, cm *corev1.ConfigMap) error {
+	_, err := k.CS.CoreV1().ConfigMaps(ns).Create(ctx, cm, metav1.CreateOptions{FieldManager: "glidepath-api-gate-children"})
+	if apierrors.IsAlreadyExists(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (k KubeStore) PatchChildStore(ctx context.Context, ns, name, rv string, data map[string]string) error {
+	body, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": rv}, "data": data})
+	if err != nil {
+		return err
+	}
+	_, err = k.CS.CoreV1().ConfigMaps(ns).Patch(ctx, name, types.MergePatchType, body, metav1.PatchOptions{FieldManager: "glidepath-api-gate-children"})
+	if apierrors.IsConflict(err) {
+		return ErrConflict
+	}
+	return err
+}
