@@ -52,8 +52,8 @@ spec:
         # (three tries each; what still fails makes this task fail, after the check runs are closed all the same)
         rc=0
         retry3() { local i; for i in 1 2 3; do "$@" && return 0; (( i < 3 )) && sleep "${RETRY_SECONDS:-2}"; done; return 1; }
-        list_children() { items="$(kubectl get pipelineruns --request-timeout=30s -n "${NAMESPACE}" -l "hangar.io/gates-run=${PARENT}" -o json 2>/dev/null)"; }
-        cancel_child() { kubectl patch pipelinerun "$1" --request-timeout=30s -n "${NAMESPACE}" --type merge -p '{"spec":{"status":"Cancelled"}}' >/dev/null 2>&1; }
+        list_children() { items="$(timeout -k 2 30 kubectl get pipelineruns -n "${NAMESPACE}" -l "hangar.io/gates-run=${PARENT}" -o json 2>/dev/null)"; }
+        cancel_child() { timeout -k 2 30 kubectl patch pipelinerun "$1" -n "${NAMESPACE}" --type merge -p '{"spec":{"status":"Cancelled"}}' >/dev/null 2>&1; }
         retry3 list_children || { orch_log "could not list the child runs of ${PARENT}: any still unfinished keep running"; items='{"items":[]}'; rc=1; }
         for c in $(jq -r '.items[] | select(([.status.conditions[]? | select(.type == "Succeeded")][0].status // "Unknown") == "Unknown" and (.spec.status // "") != "Cancelled") | .metadata.name' <<<"${items}"); do
           if retry3 cancel_child "${c}"; then echo "cancelled ${c}"; else orch_log "could not cancel ${c}: it keeps running"; rc=1; fi
