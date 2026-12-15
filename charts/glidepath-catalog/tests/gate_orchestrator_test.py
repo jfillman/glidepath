@@ -130,6 +130,7 @@ class World:
                 f.write("projected-%s-token" % n)
         self.checks = {}          # id -> check run
         self.next_id = 1000
+        self.extra_total = 0       # check runs GitHub counts but does not return (a second page)
         self.head = SHA
         self.plan_verdicts = None  # gate -> (verdict, reason); default n/a, what glidepath-api answers for an accepted claim
         self.refuse_register = set()
@@ -210,7 +211,7 @@ class World:
                     m = re.match(r"^/repos/%s/%s/commits/([0-9a-f]{40})/check-runs$" % (OWNER, REPO), u.path)
                     if m:
                         runs = [c for c in w.checks.values() if c["head_sha"] == m.group(1) and ("check_name" not in q or c["name"] == q["check_name"][0])]
-                        return self._send(200, {"total_count": len(runs), "check_runs": runs})
+                        return self._send(200, {"total_count": len(runs) + w.extra_total, "check_runs": runs})
                 self._send(404, {})
 
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -488,6 +489,39 @@ class OrchestratorTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         created = [e["gate"] for e in self.w.events_list() if e["t"] == "create"]
         self.assertNotIn("sast", created); self.assertNotIn("sbom", created); self.assertIn("qa", created)
+
+    def test_an_older_green_check_under_a_newer_red_one_is_not_a_green_gate(self):
+        def end(**red):  # conclude this round's open checks: success, except the gates named
+            for g in self.names:
+                c = self.last(g)
+                if c["status"] != "completed":
+                    c.update(status="completed", conclusion=red.get(g.replace("-", "_"), "success"))
+        self.run_plan(); end(sbom="failure")                       # round 1: all green except sbom (clearance-gate green too)
+        p, plan = self.run_plan()                                  # round 2: sbom and clearance-gate run; clearance-gate ends red
+        self.assertEqual(sorted(g for g, v in plan["gates"].items() if v["a"] != "skip"), ["clearance-gate", "sbom"])
+        end(clearance_gate="failure")
+        p, plan = self.run_plan()                                  # round 3: only the red clearance-gate runs, and its check stays open
+        self.assertEqual([g for g, v in plan["gates"].items() if v["a"] != "skip"], ["clearance-gate"])
+        self.assertEqual(self.last("clearance-gate")["status"], "queued")
+        end()
+        p, plan = self.run_plan()                                  # round 4: its newest check is green now, so everything is skipped
+        self.assertEqual([g for g, v in plan["gates"].items() if v["a"] != "skip"], [])
+
+    def test_only_a_completed_success_as_the_newest_check_is_a_green_gate(self):
+        for status, conclusion in (("in_progress", None), ("completed", "cancelled"), ("completed", "failure")):
+            with self.subTest(status=status, conclusion=conclusion):
+                self.w.checks.clear()
+                self.run_plan(); self.last("sast").update(status="completed", conclusion="success")
+                self.run_plan()                                    # posts a newer sast check (a skip); make it what the subtest says
+                self.last("sast").update(status=status, conclusion=conclusion)
+                p, plan = self.run_plan()
+                self.assertEqual(plan["gates"]["sast"]["a"], "run")
+
+    def test_a_check_list_longer_than_one_page_is_not_judged(self):
+        self.run_plan(); self.last("sast").update(status="completed", conclusion="success")
+        self.w.extra_total = 1
+        p, plan = self.run_plan()
+        self.assertEqual(plan["gates"]["sast"]["a"], "run")
 
     def test_a_green_check_of_another_app_is_not_a_green_gate(self):
         self.run_plan()

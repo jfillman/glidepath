@@ -19,7 +19,7 @@ Notable changes to Glidepath. Newest first.
   neutral and recorded through `gate-plan`, with `image-promotion-` neutral on a non-release head when promotion is on), runs each applicable gate as
   a child PipelineRun of its existing Pipeline (created Pending, registered with glidepath-api, then started; at most `parallelism` at once;
   `clearance-gate` last), keeps the check runs current, and closes any still open when the run ends, is superseded or cancelled. A retest skips gates
-  already green on the head. Nothing starts it until the GO-4 gitops template, and fan-out mode is unchanged (docs/admin/release-guardrails.md,
+  whose newest check on the head is green. Nothing starts it until the GO-4 gitops template, and fan-out mode is unchanged (docs/admin/release-guardrails.md,
   "Orchestrated mode"). The existing gate Pipelines are reused unchanged: the children still ask glidepath-api for the (stored) classification
   rather than take a plan result on trust.
 - glidepath-app: the ServiceAccount `gate-orchestrator` with a Role of PipelineRuns `create/get/list/watch/patch` and `classifications` `get/create`
