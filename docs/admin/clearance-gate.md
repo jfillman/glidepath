@@ -158,10 +158,13 @@ release would register `ci: pending` and hold at tier 2. The fetch task's `wait-
 - **Queued behind this gate:** with a Pipelines-as-Code `concurrency_limit` on the gitops repository (apron
   `glidepath.gateConcurrency`), the waiting run holds a slot, and the other gates' runs sit pending, their check runs
   `queued`, until a slot frees. A queued check (or one waiting for approval, or requested) has not started: it is waited
-  for up to the limit and never ends the wait early.
+  for while any check progresses, but see the second stall reason below.
 - **Stalled:** a check that has started (`in_progress`) and shows no change (its status, start time, and its output's title
   and sizes) for `stallSeconds` (default 600; `0` never stops early) ends the wait `stalled`. A change in its output starts
-  the window again.
+  the window again. A second reason, with the same `stallSeconds`: every open check is queued, waiting or requested and none
+  is `in_progress`, continuously for the window, which restarts when any check is in progress or the open set or a status
+  changes. At a concurrency limit of 1 or 2 this gate holds the slot the queued checks need, so waiting the full limit
+  would only fail late; the wait ends `stalled` early, with the same unregistered, failed-check outcome.
 - **Registered only after a complete wait (OPS-7, glidepath#335).** The register step registers the change only when the
   wait ended `complete`, so the first registration of a change carries CI's final `ci`. Clearance keeps the tier of a change
   id it has seen: a change registered `ci: pending` stayed at tier 2 even after a `/retest` with every check green. On

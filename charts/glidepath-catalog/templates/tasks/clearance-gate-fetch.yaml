@@ -32,9 +32,10 @@
 #                                image-promotion's (the promotion fan-in starts it only once the required gates, this one among
 #                                them where it is required, are green: waiting for it could never end). OPS-7 (glidepath#335):
 #                                a queued check (not started: a Pipelines-as-Code concurrency_limit can hold the other gates
-#                                behind this run) is waited for up to the limit; it never ends the wait early. The wait stops
-#                                early (`stalled`) only when a check that has started (in_progress) shows no change for
-#                                checks-wait-stall seconds. The decide task registers the change only when the wait ends
+#                                behind this run) is waited for while any check progresses. The wait stops
+#                                early (`stalled`) for one of two reasons, each lasting checks-wait-stall seconds: a check that
+#                                has started (in_progress) shows no change; or every open check is queued/waiting/requested and
+#                                none in progress (at a concurrency limit of 1 or 2 this gate holds the slot they need). The decide task registers the change only when the wait ends
 #                                `complete`; on `stalled`, `timeout` or `incomplete` it registers nothing and fails the check,
 #                                naming the checks still pending, for a `/retest clearance-gate-` once they finish (meta.json
 #                                checksWait).
@@ -91,7 +92,7 @@ spec:
     - name: checks-wait-stall
       type: string
       default: {{ .Values.clearanceGate.checksWait.stallSeconds | toString | quote }}
-      description: "Seconds a started (in_progress) check may show no change before wait-checks stops, stalled (clearanceGate.checksWait.stallSeconds); 0 never stops early. A queued check never counts: it is waited for up to the limit."
+      description: "Seconds a started (in_progress) check may show no change before wait-checks stops, stalled (clearanceGate.checksWait.stallSeconds); 0 never stops early. Also the seconds every open check may stay queued (none in progress) before it stops, stalled: a concurrency limit holding them behind this run."
     - name: checks-wait-reserve
       type: string
       default: {{ .Values.clearanceGate.checksWait.reserveSeconds | toString | quote }}
@@ -701,7 +702,11 @@ spec:
         # was first seen. A check whose showing has not changed for `stall` seconds is stuck, and the wait ends stalled (OPS-7). A
         # queued, waiting or requested check has not started: it is not tracked, and the wait goes on for it up to the limit (with a
         # concurrency limit it is queued behind this run, and starts as a slot frees). stall 0 never ends the wait early.
-        since='{}'
+        # The second stall reason: every open check is queued, waiting or requested and none is in_progress, continuously for `stall`
+        # seconds (qat = when that began; qfp = the open set it began with). At a concurrency limit of 1 or 2 this gate holds the slot
+        # the queued checks need, so waiting the whole limit only to fail is waste. Any in_progress check, or any change in the open
+        # set or a status, starts the window again.
+        since='{}'; qfp=""; qat=0; qwhy=""
         while :; do
           open="$(open_of <<<"${runs}")"
           n="$(jq length <<<"${open}")"
@@ -711,7 +716,14 @@ spec:
             | from_entries' <<<"${open}")" || since='{}'
           if (( stall > 0 )); then
             stuck="$(jq -r --argjson now "$(elapsed)" --argjson s "${stall}" '[to_entries[] | select($now - .value.at >= $s) | .key] | sort | join(", ")' <<<"${since}")"
-            if [[ -n "${stuck}" ]]; then outcome=stalled; break; fi
+            if [[ -n "${stuck}" ]]; then outcome=stalled; qwhy=""; break; fi
+            fp="$(jq -r 'map("\(.name)|\(.status)") | sort | join(",")' <<<"${open}")"
+            if (( n > 0 )) && [[ "$(jq '[.[] | select(.status == "in_progress")] | length' <<<"${open}")" == 0 ]]; then
+              if [[ "${fp}" != "${qfp}" ]]; then qfp="${fp}"; qat="$(elapsed)"; fi
+              if (( $(elapsed) - qat >= stall )); then
+                stuck="$(jq -r 'map(.name) | sort | join(", ")' <<<"${open}")"; outcome=stalled; qwhy=queued; break
+              fi
+            else qfp=""; fi
           fi
           if (( $(elapsed) + interval > limit )); then outcome=timeout; break; fi
           echo "$(elapsed)s: waiting for ${n} check(s)$([[ "${partial}" == true ]] && echo ' and the rest of the check runs'): $(jq -r 'map("\(.name) (\(.status))") | join(", ")' <<<"${open}")"
@@ -730,7 +742,9 @@ spec:
         open="$(jq -c 'map({name, status})' <<<"${open}")"
         case "${outcome}" in
           complete) note complete "every other check run on the head had completed" ;;
-          stalled) note stalled "a started check showed no change for ${stall}s: ${stuck}" "${open}" ;;
+          stalled)
+            if [[ "${qwhy}" == queued ]]; then note stalled "every open check was queued, none started, for ${stall}s (a concurrency limit holding them behind this run): ${stuck}" "${open}"
+            else note stalled "a started check showed no change for ${stall}s: ${stuck}" "${open}"; fi ;;
           timeout) note timeout "the open checks had not finished within the wait's limit of ${limit}s" "${open}" ;;
           incomplete) note incomplete "the check runs could not all be read (a page unreadable, or more than 1000)" "${open}" ;;
         esac

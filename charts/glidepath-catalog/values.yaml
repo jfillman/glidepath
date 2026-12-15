@@ -256,8 +256,9 @@ clearanceGate:
   # settled state (checks.ci), not the `pending` of the gates that started with it (Clearance clears tier 1 by policy only
   # with ci=pass). The check runs are read every intervalSeconds, for at most timeoutSeconds, and never past the PipelineRun's
   # tasks timeout less reserveSeconds (kept for render, decide and the comment). A queued check (a Pipelines-as-Code
-  # concurrency limit holding it behind this gate) is waited for up to that limit. The wait stops early only when a check that
-  # has started (in_progress) shows no change for stallSeconds (0: never early). OPS-7: the change is registered only when every
+  # concurrency limit holding it behind this gate) is waited for while any check progresses. The wait stops early (stalled) for
+  # one of two reasons, each lasting stallSeconds (0: never early): a started (in_progress) check shows no change; or every
+  # open check is queued/waiting/requested and none is in progress (at a limit of 1 or 2 this gate holds the slot they need). OPS-7: the change is registered only when every
   # other check has completed; a wait that ends with checks still open (timeout, stalled, or GitHub unreadable) registers
   # nothing and fails the check, naming the checks still pending, for a `/retest clearance-gate-` once they finish
   # (docs/admin/clearance-gate.md, "CI's state"). timeoutSeconds: 0 does not wait, so the gate then registers only when the

@@ -5,8 +5,9 @@
 # program) on what the wait left, then the real register step against a stub Clearance, and holds:
 #   - wait, then pass: a check in progress at the first read and completed at the next gives checks.ci = pass
 #   - timeout: a check still open at the wait's limit gives checks.ci = pending, and the wait says timeout
-#   - OPS-7: queued checks (a concurrency limit behind this gate) never end the wait early: it waits for them up to the limit;
-#     only a started (in_progress) check showing no change for the stall window ends it, stalled; a change in its output resets it
+#   - OPS-7: two stall reasons end the wait early, stalled: a started (in_progress) check showing no change for the stall window
+#     (a change in its output resets it); or every open check queued, none in progress, for the window (a concurrency limit this
+#     gate itself holds). A queued check that starts before the window ends does not stall
 #   - the run's tasks timeout caps the wait (a repo on an older, shorter .tekton file never times out red)
 #   - this gate's own check runs and image-promotion's (the fan-in starts it after the gates) are never waited for, nor counted
 #   - the PR comment states each escalation reason in plain words ("raised to tier 2: ci was failing when the gate ran (...)")
@@ -141,24 +142,32 @@ decide
 expect "failed: checks.ci = fail" "$(ci)" fail
 expect "failed: the detail names it" "$(jq -r '.failed | join(",")' "$FX/w/checks-detail.json")" "Glidepath / sbom-"
 
-# ---- OPS-7: queued only (a concurrency limit of 1: they wait for this run's slot), none started. Not a stall: the wait goes on to
-# its limit, and ends timeout (which the register step does not register).
+# ---- OPS-7: queued only (a concurrency limit of 1: they wait for the slot this gate holds), none started, for the stall window:
+# the wait ends stalled early (the register step does not register it).
 scenario queued "$(cr clearance-gate in_progress)" "$(cr sbom queued)" "$(cr values queued)"
 answer 1 "$(cr clearance-gate in_progress)" "$(cr sbom queued)" "$(cr values queued)"
 wait_step WAIT_STALL=45 WAIT_TIMEOUT=120
-expect "queued: a queued check does not trip stalled; the wait ends timeout" "$(waitout)" timeout
-expect "queued: it waited to the limit, past the stall window" "$(awk '{s+=$1} END {print s}' "$FX/sleeps")" 120
+expect "queued: all queued for the stall window ends the wait stalled" "$(waitout)" stalled
+# 45s, or one 15s read more when the step's wall clock ticked a second between its first look and the window's start
+expect "queued: it stopped at the stall window, well before the limit (120s)" "$(awk '{s+=$1} END {print (s >= 45 && s <= 60) ? "ok" : s}' "$FX/sleeps")" ok
+expect "queued: the detail names the reason and the queued checks" "$(jq -r .checksWait.detail "$FX/w/meta.json")" "every open check was queued, none started, for 45s (a concurrency limit holding them behind this run): Glidepath / sbom-, Glidepath / values-"
 expect "queued: both queued checks are named open" "$(jq -r '.checksWait.open | map(.name) | join(",")' "$FX/w/meta.json")" "Glidepath / sbom-,Glidepath / values-"
 decide
 expect "queued: checks.ci = pending" "$(ci)" pending
-# queued past the stall window, then started as a slot frees, then done: complete
+# stall 0 never stops early, queued or not: the wait runs to its limit
+scenario queued-stall0 "$(cr sbom queued)"; answer 1 "$(cr sbom queued)"
+wait_step WAIT_STALL=0 WAIT_TIMEOUT=120
+expect "queued-stall0: ends timeout, not stalled" "$(waitout)" timeout
+# queued, then one starts (slot freed) before the window ends: the window restarts, and the wait completes
+# (reads are 15s apart: read 3 is at 45s, the stall window)
 scenario queued-starts "$(cr sbom queued)" "$(cr values queued)"
 answer 1 "$(cr sbom queued)" "$(cr values queued)"
-answer 4 "$(cr sbom in_progress)" "$(cr values queued)"
+answer 3 "$(cr sbom in_progress)" "$(cr values queued)"
+answer 4 "$(cr sbom completed success)" "$(cr values queued)"
 answer 5 "$(cr sbom completed success)" "$(cr values in_progress)"
 answer 7 "$(cr sbom completed success)" "$(cr values completed success)"
 wait_step WAIT_STALL=45
-expect "queued-starts: queued for longer than the stall window, then started: complete" "$(waitout)" complete
+expect "queued-starts: a queued check that starts before the window ends does not stall: complete" "$(waitout)" complete
 decide
 expect "queued-starts: checks.ci = pass" "$(ci)" pass
 
@@ -209,10 +218,10 @@ expect "no-budget: limit 0" "$(jq -r .checksWait.limit "$FX/w/meta.json")" 0
 expect "no-budget: no poll" "$(cat "$FX/polls" 2>/dev/null || echo 0)" 0
 grep -q "could not be read" "$FX/wait.log" || { echo "FAIL no-budget: not reported"; fail=1; }
 
-# ---- a check waiting for approval has not started: never a stall.
+# ---- a check waiting for approval has not started: it is not a started-check stall, and it completes before the queued window ends.
 scenario waiting "$(cr sbom waiting)" "$(cr values queued)"
 answer 1 "$(cr sbom waiting)" "$(cr values queued)"
-answer 4 "$(cr sbom completed success)" "$(cr values completed success)"
+answer 2 "$(cr sbom completed success)" "$(cr values completed success)"
 wait_step WAIT_STALL=30
 expect "waiting: not a stall, it completes" "$(waitout)" complete
 decide
