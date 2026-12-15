@@ -277,6 +277,26 @@ class GateChildren(unittest.TestCase):
         self.ok(self.acct, gates_run(), PAC)
         self.ok(self.shape, gates_run(), PAC)
 
+    def test_the_delivered_gitops_template_is_admitted_as_it_stands(self):
+        """GO-4: the real file the resync delivers (pull-request-gates.yaml), with what PaC fills in, passes every policy that judges a gates- run."""
+        path = os.path.join(ROOT, "charts", "glidepath-app", "files", "onboarding-templates", "gitops-repo-orchestrated", "pull-request-gates.yaml")
+        text = open(path).read()
+        for k, v in {"{{ repo_url }}": REPO, "{{ revision }}": SHA, "{{ pull_request_number }}": "17", "<APP_NAME>": "sample", "<GATES_PARALLELISM>": "3"}.items():
+            text = text.replace(k, v)
+        run = yaml.safe_load(text)
+        self.assertEqual(run["metadata"]["generateName"], "gates-")
+        self.assertEqual(run["spec"]["taskRunTemplate"]["serviceAccountName"], "gate-orchestrator")
+        self.assertEqual(run["metadata"]["annotations"]["pipelinesascode.tekton.dev/cancel-in-progress"], "true")
+        # PaC adds its own annotations and labels at creation; the file's own go with them
+        ref = gates_run()
+        run["metadata"]["annotations"].update(ref["metadata"]["annotations"])
+        run["metadata"]["labels"].update(ref["metadata"]["labels"])
+        self.assertEqual(run["spec"]["params"], ref["spec"]["params"])
+        for pol in (self.acct, self.shape):
+            self.ok(pol, run, PAC)
+        # not by anyone else, and not with a changed account or Pipeline
+        self.no(self.acct, run, TRIGGER, "Pipelines-as-Code controller")
+
     def test_gate_orchestrator_belongs_to_the_gate_orchestrator_pipeline_started_by_pac(self):
         a = self.acct
         for name in ("sast-check", "build", "release", "promote"):

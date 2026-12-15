@@ -135,6 +135,15 @@ spec:
               pipelinesAsCode:
                 {{- toYaml . | nindent 16 }}
               {{- end }}
+              {{- /* Gate orchestration (GO-4): how every app's gitops repository runs its pull request gates; only the keys that are set. */}}
+              {{- $gates := dict }}
+              {{- range $k := list "mode" "parallelism" }}
+              {{- if not (kindIs "invalid" (index ($.Values.gates | default dict) $k)) }}{{ $_ := set $gates $k (index $.Values.gates $k) }}{{ end }}
+              {{- end }}
+              {{- with $gates }}
+              gates:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
               {{- with (.Values.aws | default dict).accountId }}
               # The fleet's AWS account (clusters.yaml aws:): glidepath-app's cloud deploy identity.
               cloudIdentity:

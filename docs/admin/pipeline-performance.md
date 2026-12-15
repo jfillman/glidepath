@@ -119,6 +119,9 @@ How it behaves (Pipelines-as-Code v0.52.0, Tekton Pipelines v1.15.0):
 - **`/retest <gate>-` creates new runs through the same path**, so they queue behind what is running. `/cancel`
   patches `spec.status: CancelledRunFinally`, which Tekton accepts on a pending run, so a queued run can be cancelled and
   its slot goes to the next. PaC's cancel-in-progress is not supported with a concurrency limit and stays off here.
+  Orchestrated mode's `gates-` template asks for it (`cancel-in-progress: "true"`) and PaC v0.52.0 then ignores it on a repository with a
+  limit (logging "cancel in progress is not supported with concurrency limit"): see
+  [release-guardrails.md](release-guardrails.md#switching-modes-gatesmode).
 - **A rerun through glidepath-api bypasses the queue (known limit).** The API's rerun drops `spec.status` and the
   Pipelines-as-Code annotations and labels, and the watcher only manages runs that carry the state label. A rerun
   starts at once and is not counted against the limit. Do not rerun ten gates through the API at once; use `/retest`.

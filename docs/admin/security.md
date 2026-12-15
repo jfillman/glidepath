@@ -415,7 +415,8 @@ What each part does.
   it costs: a resync pull request's own checks run the files on `main`, not the ones it delivers (the delivered files take effect for
   every open pull request when it merges, so merge a resync when no gate run is in flight). The app repository is not changed (its
   `.tekton/` build file is meant to change in a pull request, and `cicd-run-shape` bounds what it may do). `extraGitopsRepos` are not
-  changed either. Unset keeps today's behaviour (`source`).
+  changed either. Unset keeps today's behaviour (`source`). `gates.mode: orchestrated` requires `default_branch` (the render fails without it): the pull request that switches a repository's
+  gate files is judged by the files on `main`, which is what lets it report the checks `main` requires in either direction.
 
 #### Limits of reading pipelines from the default branch
 

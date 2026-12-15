@@ -145,9 +145,11 @@ spec:
           # Task-level equivalent - a TaskRun always runs in the same namespace as its
           # owning PipelineRun.
           value: $(context.taskRun.namespace)
+        {{- include "glidepath-catalog.gatesRunEnv" . | nindent 8 }}
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
+        {{- include "glidepath-catalog.retestGateFn" . | nindent 8 }}
         source "${PLATFORM_LIB}/github-app.sh"
         {{- include "glidepath-catalog.redactSecrets" . | nindent 8 }}
 {{- if eq (include "glidepath-catalog.gateReportTransport" .) "log" }}
@@ -347,9 +349,12 @@ spec:
               recommendation="See the log excerpt above for detail."
               ;;
           esac
+          # Orchestrated mode: every per-gate `/retest <gate>-` the gate's own advice or log carries is `/retest gates-` here (fan-out: unchanged).
+          recommendation="$(printf '%s' "${recommendation}" | retest_fix)"
+          log_excerpt="$(printf '%s' "${log_excerpt}" | retest_fix)"
 
           body="$(printf '### ❌ `%s` failed\n\n**What happened:**\n```\n%s\n```\n\n**Recommendation:** %s\n\n**To retry:** comment `/retest %s-` on this PR once the underlying issue is fixed (the check name with its dash: PaC matches the PipelineRun generateName).' \
-            "${GATE_NAME}" "${log_excerpt}" "${recommendation}" "${GATE_NAME}")"
+            "${GATE_NAME}" "${log_excerpt}" "${recommendation}" "${RETEST_GATE}")"
         fi
 
         # A gate whose full report does not fit a Task result (4096 bytes) leaves it in a ConfigMap owned by its
@@ -376,7 +381,7 @@ spec:
           if [[ "${body}" == "### ❌"* ]]; then
             # The report stays last: a gate may end it with a machine-readable line (api-compat's verdict marker).
             body="$(printf '### ❌ `%s` failed\n\n**Recommendation:** %s\n\n**To retry:** comment `/retest %s-` on this PR once the underlying issue is fixed (the check name with its dash: PaC matches the PipelineRun generateName).' \
-              "${GATE_NAME}" "${recommendation}" "${GATE_NAME}")"$'\n\n'"${report}"
+              "${GATE_NAME}" "${recommendation}" "${RETEST_GATE}")"$'\n\n'"${report}"
           else
             body="${report}"
           fi
@@ -547,6 +552,7 @@ spec:
         - { name: GATE_NAME, value: $(params.gate-name) }
         - { name: PIPELINE_RUN_NAME, value: $(params.pipeline-run-name) }
         - { name: NAMESPACE, value: $(context.taskRun.namespace) }
+        {{- include "glidepath-catalog.gatesRunEnv" . | nindent 8 }}
 {{- if eq (include "glidepath-catalog.gateLedgerWriter" .) "api" }}
         - { name: GLIDEPATH_API_URL, value: {{ .Values.promotion.gateLedger.apiUrl | quote }} }
 {{- end }}
@@ -557,6 +563,7 @@ spec:
       script: |
         #!/usr/bin/env bash
         set -uo pipefail
+        {{- include "glidepath-catalog.retestGateFn" . | nindent 8 }}
         source "${PLATFORM_LIB}/github-app.sh"
         {{- include "glidepath-catalog.advisoryGatesByApp" . | nindent 8 }}
         {{- include "glidepath-catalog.naLookup" . | nindent 8 }}
@@ -581,7 +588,7 @@ spec:
               echo "${PIPELINE_RUN_NAME} is past its tasks timeout by $(( -left ))s: Tekton ends it timed out, recorded as a failure"
               verdict=failure
             elif (( left < 60 )); then
-              echo "${PIPELINE_RUN_NAME} is ${left}s from its tasks timeout and may end timed out: nothing recorded, no promotion asked (\`/retest ${GATE_NAME}-\` asks again)"
+              echo "${PIPELINE_RUN_NAME} is ${left}s from its tasks timeout and may end timed out: nothing recorded, no promotion asked (\`/retest ${RETEST_GATE}-\` asks again)"
               exit 0
             fi
           fi
@@ -651,7 +658,7 @@ spec:
           api_verdict="$(jq -r '.verdict // empty' "${gv}")"
           ledger="$(jq -c '.ledger // {}' "${gv}")"
           case "${outcome}" in
-            deferred) echo "gate ledger: glidepath-api deferred ${key}: $(jq -r '.reason // empty' "${gv}") (\`/retest ${GATE_NAME}-\` asks again)"; exit 0 ;;
+            deferred) echo "gate ledger: glidepath-api deferred ${key}: $(jq -r '.reason // empty' "${gv}") (\`/retest ${RETEST_GATE}-\` asks again)"; exit 0 ;;
             superseded) echo "gate ledger: $(jq -r '.reason // empty' "${gv}"): that run decides, not this one"; exit 0 ;;
             no-record) echo "no release record for ${pr_url}: deciding from the check runs alone" ;;
             recorded|already-recorded) echo "gate ledger: ${outcome} ${key}=${api_verdict} (record $(jq -r '.record // empty' "${gv}"))" ;;
@@ -701,7 +708,7 @@ spec:
         na_image_promotion() { # <why>
           local runs
           runs="$(gh_ "https://api.github.com/repos/${owner}/${repo}/commits/${head_sha}/check-runs?per_page=100&check_name=$(jq -rn --arg n "${ip_name}" '$n | @uri')")" \
-            || { echo "warn: could not read the check runs on ${head_sha:0:7}: image-promotion n/a not posted (\`/retest ${GATE_NAME}-\` asks again)" >&2; return 0; }
+            || { echo "warn: could not read the check runs on ${head_sha:0:7}: image-promotion n/a not posted (\`/retest ${RETEST_GATE}-\` asks again)" >&2; return 0; }
           if jq -e --arg n "${ip_name}" '[.check_runs[] | select(.name == $n)] | length > 0' >/dev/null <<<"${runs}"; then
             echo "image-promotion is already reported on ${head_sha:0:7}"; return 0
           fi
@@ -710,7 +717,7 @@ spec:
               '{name: $n, head_sha: $sha, external_id: $id, status: "completed", conclusion: "neutral",
                 output: {title: "n/a: not a release PR", summary: ("n/a: " + $why + ". There is no image to promote, so there is nothing for image-promotion to judge.")}}')" >/dev/null \
             && echo "image-promotion n/a posted on ${head_sha:0:7}" \
-            || echo "warn: could not post the image-promotion n/a check on ${head_sha:0:7} (\`/retest ${GATE_NAME}-\` asks again)" >&2
+            || echo "warn: could not post the image-promotion n/a check on ${head_sha:0:7} (\`/retest ${RETEST_GATE}-\` asks again)" >&2
         }
         # n/a only on a CONFIRMED non-release result (glidepath-api answered with a non-release kind). The release-* branch rule
         # may decide whether to ask for a promotion, but with no answer from glidepath-api it never proves that none is needed: a
@@ -737,7 +744,7 @@ spec:
               '([$h | keys[] as $k | select($h[$k] != $b[$k])] + [$b | keys[] as $k | select($h[$k] == null)]) | length > 0')"
         } 2>/dev/null
         [[ "${release_changed}" == true || "${release_changed}" == false ]] \
-          || { echo "warn: could not read #${pr_number}'s release files (git trees of ${head_sha:0:7} and its merge base, or a tree too large) from GitHub: no promotion asked, no n/a posted (\`/retest ${GATE_NAME}-\` asks again)" >&2; exit 0; }
+          || { echo "warn: could not read #${pr_number}'s release files (git trees of ${head_sha:0:7} and its merge base, or a tree too large) from GitHub: no promotion asked, no n/a posted (\`/retest ${RETEST_GATE}-\` asks again)" >&2; exit 0; }
         if [[ "${release_changed}" == false ]]; then
           echo "#${pr_number} changes no <cluster>/<env>/release.yaml: nothing to promote"
           na_image_promotion "#${pr_number} changes no <cluster>/<env>/release.yaml in ${head_sha:0:7}, so it is not a release PR"; exit 0

@@ -1420,3 +1420,37 @@ check run (its required check then holds the PR: fail closed), and the same test
           audience: glidepath-gate-orchestrator
           expirationSeconds: 3600
 {{- end -}}
+
+{{/*
+Orchestrated gates (GO-4): which retest command is right for a gate's own advice text. A gate run as a child of a `gates-` run (gates.mode:
+orchestrated, charts/glidepath-app) carries the label hangar.io/gates-run (set by gate-orchestrator-run-gates); a fan-out gate run does not. Tekton
+copies a PipelineRun's labels to its TaskRuns and their pods, so the downward API hands the label to a step as GATES_RUN: empty in fan-out mode.
+In orchestrated mode no per-gate PaC template exists, so `/retest <gate>-` starts nothing; `/retest gates-` is the command, and it re-runs only the
+gates that are not already green.
+*/}}
+{{- define "glidepath-catalog.gatesRunEnv" -}}
+- name: GATES_RUN
+  valueFrom:
+    fieldRef:
+      fieldPath: "metadata.labels['hangar.io/gates-run']"
+{{- end }}
+
+{{/* RETEST_CG: the command to quote for clearance-gate, in a bash step that has GATES_RUN (above). Fan-out text is unchanged. */}}
+{{- define "glidepath-catalog.retestCmdClearanceGate" -}}
+RETEST_CG="/retest clearance-gate-"; [[ -z "${GATES_RUN:-}" ]] || RETEST_CG="/retest gates-"
+{{- end }}
+
+{{/*
+RETEST_GATE and retest_fix for a bash step that has GATES_RUN (glidepath-catalog.gatesRunEnv): the name to put in `/retest <name>-` for this
+step's gate (the gate's own in fan-out mode, `gates` in orchestrated mode), and a filter that rewrites any `/retest <gate>-` in a text to
+`/retest gates-` (the advice a gate's own log or recommendation carries). In fan-out mode (GATES_RUN empty) the name is GATE_NAME and the filter
+is `cat`: the text is exactly what it always was.
+*/}}
+{{- define "glidepath-catalog.retestGateFn" -}}
+RETEST_GATE="${GATE_NAME}"
+retest_fix() { cat; }
+if [[ -n "${GATES_RUN:-}" ]]; then
+  RETEST_GATE=gates
+  retest_fix() { sed -E 's#/retest [a-z][a-z-]*-#/retest gates-#g'; }
+fi
+{{- end }}
