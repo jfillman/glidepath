@@ -847,7 +847,10 @@ child's verdict is accepted only for a registered name and uid. API 0.18.0. Fano
   already holds in each app's namespace (`glidepath-api-change-kind`, `glidepath-api-gate-ledger`). The control plane's
   `gate-children-writes` policy (Deny, `cicdRunAdmission.gateChildrenActions`) lets only glidepath-api create or add a key to a
   `gate-children-*` ConfigMap, never change or remove one, and requires the name, label, one owner (the gates- run it is named
-  for) and `<uid> <gate>` values; `gate-ledger-writes` does not match these stores.
+  for) and `<uid> <gate>` values. It deletes only from the garbage collector (with the gates- run), the namespace controller and
+  glidepath-api, so a registered name can never be registered again with another uid; only the garbage collector may remove the
+  owner (orphan propagation). `gate-ledger-writes` does not match these stores. A `gates-` run that itself has a PipelineRun owner
+  is not one PaC started: both routes answer 422.
 
 ## Change classification
 

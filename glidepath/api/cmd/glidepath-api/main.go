@@ -361,6 +361,7 @@ func main() {
 			// Orchestrated gates (GO-1): the gates- run's child registrations, and the accounts of its plan and run-gates pods.
 			Children:             gateverdict.KubeStore{Dyn: dyn, CS: cs},
 			OrchestratorAccounts: splitList(env("GATE_ORCHESTRATOR_SERVICE_ACCOUNTS", "gate-orchestrator")),
+			Log:                  logger,
 		},
 		Events: store,
 		Tap: &events.Tap{

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -151,6 +152,11 @@ func orchestrator(run map[string]any, name string) (*Answer, error) {
 	if !strings.HasPrefix(name, ParentPrefix) {
 		return nil, NotGate{fmt.Sprintf("%s is not a %s run (the gate-orchestrator run of a pull request)", name, ParentPrefix)}
 	}
+	// PaC starts a gates- run from the gitops repository's .tekton file: it has no PipelineRun owner. One that has is a child of
+	// something (a copy, or a run some other run created), never the orchestrator of a pull request.
+	if _, owned := runOwner(run); owned {
+		return nil, NotGate{fmt.Sprintf("%s has a PipelineRun owner: a gates- run Pipelines-as-Code started has none", name)}
+	}
 	a, err := derivePR(run)
 	if err != nil {
 		return nil, NotGate{fmt.Sprintf("%s was not started by Pipelines-as-Code for a pull request: %v", name, err)}
@@ -174,7 +180,7 @@ func (s *Service) matrixGates(ctx context.Context) (map[string]bool, error) {
 	}
 	raw, err := s.Matrix.Guardrails(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("the release-guardrails matrix could not be read: %w", err)
+		return nil, s.hide("the release-guardrails matrix could not be read", err)
 	}
 	var m matrix
 	if err := json.Unmarshal(raw, &m); err != nil || len(m.Gates) == 0 {
@@ -220,6 +226,10 @@ func (s *Service) Register(ctx context.Context, c *auth.Caller, ns, parent strin
 	}
 	puid := str(prun, "metadata", "uid")
 	child, err := s.Store.PipelineRun(ctx, ns, req.Name)
+	var nf NotFound
+	if err != nil && !errors.As(err, &nf) {
+		return nil, s.hide("the child PipelineRun could not be read", err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +244,7 @@ func (s *Service) Register(ctx context.Context, c *auth.Caller, ns, parent strin
 	for attempt := 1; ; attempt++ {
 		cm, err := s.Children.ChildStore(ctx, ns, reg.Store)
 		if err != nil {
-			return nil, err
+			return nil, s.hide("the gate child registration store could not be read", err)
 		}
 		if cm != nil && !storeOf(cm, parent, puid) {
 			return nil, NotGate{fmt.Sprintf("ConfigMap %s is not this %s run's registration store (an earlier run of the same name owns it; it goes with that run)", reg.Store, parent)}
@@ -270,7 +280,7 @@ func (s *Service) Register(ctx context.Context, c *auth.Caller, ns, parent strin
 			return reg, nil
 		}
 		if !errors.Is(err, ErrConflict) || attempt == maxAttempts {
-			return nil, err
+			return nil, s.hide("the gate child registration could not be written", err)
 		}
 	}
 }
@@ -302,7 +312,7 @@ func (s *Service) deriveChild(ctx context.Context, ns string, run map[string]any
 	}
 	cm, err := s.Children.ChildStore(ctx, ns, ChildStorePrefix+o.name)
 	if err != nil {
-		return nil, err
+		return nil, s.hide("the gate child registration store could not be read", err)
 	}
 	v, ok := "", false
 	if cm != nil && storeOf(cm, o.name, puid) {
@@ -337,7 +347,7 @@ func (s *Service) deriveFanout(ctx context.Context, ns string, run, tr map[strin
 	if s.Children != nil {
 		stores, err := s.Children.ChildStores(ctx, ns)
 		if err != nil {
-			return nil, err
+			return nil, s.hide("the gate child registration stores could not be listed", err)
 		}
 		for _, cm := range stores {
 			if _, ok := cm.Data[name]; ok {
@@ -404,4 +414,15 @@ func (s *Service) GatePlan(ctx context.Context, c *auth.Caller, ns, name string,
 		}
 	}
 	return pa, nil
+}
+
+// hide logs err, a cluster read or write that failed, and returns what for the client: the API server's message stays in the log
+// (it can name objects and accounts the caller has no business seeing). The answer is 502, retryable.
+func (s *Service) hide(what string, err error) error {
+	log := s.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	log.Error(what, "error", err.Error())
+	return errors.New(what + "; retry (glidepath-api's log has the cause)")
 }

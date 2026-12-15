@@ -478,3 +478,81 @@ func TestGatePlanOnlyFromThatRunsPlanPod(t *testing.T) {
 		t.Fatal("a refused plan wrote")
 	}
 }
+
+func TestAGatesRunThatHasAPipelineRunOwnerIsNotAnOrchestrator(t *testing.T) {
+	// A gates- run created by another run (an ownerReference to any PipelineRun) is never one PaC started: it may neither register
+	// children nor record a plan, even from a pod with the right labels and PaC labels copied onto it.
+	for _, ref := range []map[string]any{ownerRef("gates-elder", otherUID, true), ownerRef("gates-elder", otherUID, false)} {
+		f, c := orchWorld()
+		f.runs[parent]["metadata"].(map[string]any)["ownerReferences"] = []any{ref}
+		s := orchSvc(f, c)
+		s.Classifications = fakeClassifications{c: configPR("manifest")}
+		_, err := s.Register(context.Background(), runGates, ns, parent, sastChild, false)
+		var ng NotGate
+		if !errors.As(err, &ng) || !strings.Contains(err.Error(), "has a PipelineRun owner") {
+			t.Fatalf("Register: %v", err)
+		}
+		_, err = s.GatePlan(context.Background(), planner, ns, parent, PlanRequest{ChangeKind: "config", ClassificationSource: "api", NotApplicable: []string{"sast"}}, false)
+		if !errors.As(err, &ng) || !strings.Contains(err.Error(), "has a PipelineRun owner") {
+			t.Fatalf("GatePlan: %v", err)
+		}
+		if len(c.stores) != 0 || f.records["release-tracking-a"].Data[key] != "" {
+			t.Fatal("an owned gates- run wrote")
+		}
+	}
+}
+
+// failingMatrix and failingChildren fail as the API server would, with a message naming cluster objects.
+type failingMatrix struct{}
+
+func (failingMatrix) Guardrails(context.Context) ([]byte, error) {
+	return nil, errors.New(`configmaps "release-guardrails" is forbidden: User "system:serviceaccount:platform-system:glidepath-api" cannot get resource`)
+}
+
+type failingChildren struct{ fakeChildren }
+
+func (*failingChildren) ChildStore(context.Context, string, string) (*corev1.ConfigMap, error) {
+	return nil, errors.New(`etcdserver: request timed out reading /registry/configmaps/app-shop-cicd/gate-children-gates-x7k2p`)
+}
+
+func TestClusterErrorsAreLoggedNotReturned(t *testing.T) {
+	f, c := orchWorld()
+	s := orchSvc(f, c)
+	s.Matrix = failingMatrix{}
+	_, err := s.Register(context.Background(), runGates, ns, parent, sastChild, false)
+	if err == nil || strings.Contains(err.Error(), "forbidden") || strings.Contains(err.Error(), "serviceaccount") {
+		t.Fatalf("the client sees a generic message, not the API server's: %v", err)
+	}
+	f2, _ := orchWorld()
+	s2 := orchSvc(f2, &fakeChildren{})
+	s2.Children = &failingChildren{}
+	_, err = s2.Register(context.Background(), runGates, ns, parent, sastChild, false)
+	if err == nil || strings.Contains(err.Error(), "etcd") || strings.Contains(err.Error(), "/registry/") {
+		t.Fatalf("the client sees a generic message, not the API server's: %v", err)
+	}
+	_, err = s2.Record(context.Background(), childComment, ns, child, false)
+	if err == nil || strings.Contains(err.Error(), "etcd") {
+		t.Fatalf("a child verdict too: %v", err)
+	}
+}
+
+// Known case, by design of fanout mode (spec S-2 c): a PipelineRun created by someone other than PaC that copies a fanout gate run's
+// PaC labels and annotations, has no original-prname of a gates- run, no PipelineRun owner and no registration, takes the fanout
+// path and is judged by the existing fanout trust model (the comment-pr pod binding, the PaC labels on the run). glidepath-api cannot
+// tell it from a run PaC started. GO-3's admission policy closes it: only the PaC controller may set pipelinesascode.tekton.dev/
+// labels or annotations on a PipelineRun. This test pins the API's half: such a run is treated exactly as a fanout run is today, so
+// when that policy lands nothing here changes.
+func TestKnownCaseACopiedFanoutRunIsTheFanoutTrustModel(t *testing.T) {
+	f, c := orchWorld()
+	md := f.runs[run]["metadata"].(map[string]any)
+	if _, has := md["ownerReferences"]; has {
+		t.Fatal("the fanout fixture has no owner")
+	}
+	if mapOf(f.runs[run], "metadata", "labels")[pacOriginalPRName] != "" {
+		t.Fatal("the copy carries no gates- original-prname")
+	}
+	a, err := orchSvc(f, c).Record(context.Background(), runner, ns, run, false)
+	if err != nil || a.Outcome != Recorded {
+		t.Fatalf("the fanout path, unchanged: %+v %v", a, err)
+	}
+}

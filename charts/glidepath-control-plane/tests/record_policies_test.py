@@ -437,6 +437,8 @@ class ChangeKindWrites(unittest.TestCase):
 
 CHILD_UID = "22222222-2222-4222-8222-222222222222"
 GC = "system:serviceaccount:kube-system:generic-garbage-collector"
+NSC = "system:serviceaccount:kube-system:namespace-controller"
+KCM = "system:kube-controller-manager"
 
 
 class GateChildrenWrites(unittest.TestCase):
@@ -461,11 +463,11 @@ class GateChildrenWrites(unittest.TestCase):
                   [{"apiVersion": "tekton.dev/v1", "kind": "PipelineRun", "name": run, "uid": "11111111-1111-4111-8111-111111111111"}]
                   if owners is None else owners)
 
-    def test_deny_from_the_start_and_fail_closed_never_on_delete(self):
+    def test_deny_from_the_start_and_fail_closed_on_delete_too(self):
         self.assertEqual(self.bind["spec"]["validationActions"], ["Deny"])
         self.assertNotIn("annotations", self.bind["metadata"])
         self.assertEqual(self.pol["failurePolicy"], "Fail")
-        self.assertEqual(self.pol["matchConstraints"]["resourceRules"][0]["operations"], ["CREATE", "UPDATE"])
+        self.assertEqual(self.pol["matchConstraints"]["resourceRules"][0]["operations"], ["CREATE", "UPDATE", "DELETE"])
         b = {d["metadata"]["name"]: d for d in render("--set", "cicdRunAdmission.gateChildrenActions={Audit}")
              if d["kind"] == "ValidatingAdmissionPolicyBinding"}["gate-children-writes"]
         self.assertIn("NOT ENFORCING", b["metadata"]["annotations"]["glidepath.io/enforcement"])
@@ -478,9 +480,25 @@ class GateChildrenWrites(unittest.TestCase):
 
     def test_the_garbage_collector_may_orphan_it(self):
         self.assertEqual(self.ev(self.store(owners=[]), self.store(), username=GC), [])
+        self.assertEqual(self.ev(self.store(owners=[]), self.store(), username=KCM), [])
         # ... but nothing else with it
         self.assertTrue(self.ev(self.store({}, owners=[]), self.store(), username=GC))
         self.assertTrue(self.ev(self.store(labels={LABEL: "gate-children"}, owners=[]), self.store(), username=GC))
+
+    def test_nobody_else_may_orphan_it(self):
+        for who in (RUNNER, WRITER, "kubernetes-admin", user("gate-orchestrator"), API, "system:serviceaccount:kube-system:replicaset-controller"):
+            got = self.ev(self.store(owners=[]), self.store(), username=who)
+            self.assertTrue(got, who)
+
+    def test_only_the_collectors_and_glidepath_api_delete_it(self):
+        for who in (GC, NSC, KCM, API):
+            self.assertEqual(self.ev(None, self.store(), username=who, operation="DELETE"), [], who)
+        for who in (RUNNER, WRITER, "kubernetes-admin", user("gate-orchestrator"), user("pipeline-trigger")):
+            got = self.ev(None, self.store(), username=who, operation="DELETE")
+            self.assertTrue(got, who)
+        # a DELETE of any other ConfigMap is not this policy's
+        self.assertIsNone(self.ev(None, record(), username=RUNNER, operation="DELETE"))
+        self.assertIsNone(self.ev(None, cm("app-config", {}, {"a": "b"}), username=RUNNER, operation="DELETE"))
 
     def test_anything_else_is_refused(self):
         old = self.store()
@@ -536,6 +554,7 @@ class GateChildrenWrites(unittest.TestCase):
                   {"metadata": {"name": "gate-children-gates-a", "annotations": {}, "ownerReferences": [], "finalizers": []}, "immutable": False, "binaryData": {}}]
         for new in shapes:
             self.assertIsInstance(self.ev(copy.deepcopy(new), operation="CREATE"), (list, type(None)))
+            self.assertIsInstance(self.ev(None, old=copy.deepcopy(new), operation="DELETE"), (list, type(None)))
             for old in shapes:
                 self.assertIsInstance(self.ev(copy.deepcopy(new), old=copy.deepcopy(old), operation="UPDATE"), (list, type(None)))
 

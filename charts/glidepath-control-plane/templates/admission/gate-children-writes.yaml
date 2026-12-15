@@ -12,10 +12,12 @@
 # PipelineRun names with "<uid> <gate>" values, and on an UPDATE keep every key it had with the value it had, its labels, owners and
 # the rest of the object as they were.
 #
-# The one other UPDATE admitted, from anyone, removes the ownerReference and changes nothing else: Kubernetes' garbage collector does
-# that when the gates- run is deleted with orphan propagation, and refusing it would leave that deletion stuck. A store without its
-# owner is no longer that run's (glidepath-api checks the owner's uid), so the removal can only refuse a verdict, never admit one.
-# DELETE is not matched: the garbage collector deletes the store with its gates- run, and a namespace being deleted deletes it too.
+# The one other UPDATE admitted removes the ownerReference and changes nothing else, and only from the garbage collector (or the
+# controller manager's own user): it does that when the gates- run is deleted with orphan propagation, and refusing it would leave
+# that deletion stuck. A store without its owner is no longer that run's (glidepath-api checks the owner's uid), so the removal can
+# only refuse a verdict, never admit one. A DELETE is admitted only from the garbage collector (the store goes with its gates- run),
+# the namespace controller (the namespace goes) and glidepath-api: a store dropped early would let a registered child name be
+# registered again with another uid.
 #
 # Deny from the start (cicdRunAdmission.gateChildrenActions): nothing wrote these ConfigMaps before the route. Every expression is
 # has()-guarded and the matchCondition cannot raise, so a CEL error cannot refuse a request beyond these ConfigMaps
@@ -33,7 +35,7 @@ spec:
     resourceRules:
       - apiGroups: [""]
         apiVersions: ["v1"]
-        operations: ["CREATE", "UPDATE"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["configmaps"]
   matchConditions:
     - name: a-gate-children-store-in-a-cicd-namespace
@@ -41,32 +43,31 @@ spec:
         has(request.namespace) && request.namespace.matches(r'^(app|infra)-[a-z0-9-]+-cicd$') &&
         ((request.operation != 'DELETE' && has(object.metadata) && has(object.metadata.name) &&
           type(object.metadata.name) == string && object.metadata.name.startsWith('gate-children-')) ||
-         (request.operation == 'UPDATE' && has(oldObject.metadata) && has(oldObject.metadata.name) &&
+         (request.operation != 'CREATE' && has(oldObject.metadata) && has(oldObject.metadata.name) &&
           type(oldObject.metadata.name) == string && oldObject.metadata.name.startsWith('gate-children-')))
   variables:
     - name: user
       expression: "has(request.userInfo) && has(request.userInfo.username) ? request.userInfo.username : ''"
     - name: name
-      expression: >-
-        has(object.metadata) && has(object.metadata.name) && type(object.metadata.name) == string ? object.metadata.name : ''
+      expression: "request.operation != 'DELETE' && has(object.metadata) && has(object.metadata.name) && type(object.metadata.name) == string ? object.metadata.name : ''"
     - name: newData
-      expression: "has(object.data) ? object.data : {}"
+      expression: "request.operation != 'DELETE' && has(object.data) ? object.data : {}"
     - name: oldData
       expression: "request.operation == 'UPDATE' && has(oldObject.data) ? oldObject.data : {}"
     - name: newLabels
-      expression: "has(object.metadata) && has(object.metadata.labels) ? object.metadata.labels : {}"
+      expression: "request.operation != 'DELETE' && has(object.metadata) && has(object.metadata.labels) ? object.metadata.labels : {}"
     - name: oldLabels
       expression: "request.operation == 'UPDATE' && has(oldObject.metadata) && has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
     - name: newImmutable
-      expression: "has(object.immutable) && object.immutable == true"
+      expression: "request.operation != 'DELETE' && has(object.immutable) && object.immutable == true"
     - name: newBinary
-      expression: "has(object.binaryData) ? object.binaryData : {}"
+      expression: "request.operation != 'DELETE' && has(object.binaryData) ? object.binaryData : {}"
     - name: newAnnotations
-      expression: "has(object.metadata) && has(object.metadata.annotations) ? object.metadata.annotations : {}"
+      expression: "request.operation != 'DELETE' && has(object.metadata) && has(object.metadata.annotations) ? object.metadata.annotations : {}"
     - name: newOwners
-      expression: "has(object.metadata) && has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []"
+      expression: "request.operation != 'DELETE' && has(object.metadata) && has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []"
     - name: newFinalizers
-      expression: "has(object.metadata) && has(object.metadata.finalizers) ? object.metadata.finalizers : []"
+      expression: "request.operation != 'DELETE' && has(object.metadata) && has(object.metadata.finalizers) ? object.metadata.finalizers : []"
     - name: oldImmutable
       expression: "request.operation == 'UPDATE' && has(oldObject.immutable) && oldObject.immutable == true"
     - name: oldBinary
@@ -77,10 +78,16 @@ spec:
       expression: "request.operation == 'UPDATE' && has(oldObject.metadata) && has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []"
     - name: oldFinalizers
       expression: "request.operation == 'UPDATE' && has(oldObject.metadata) && has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []"
-    # Everything but the ownerReferences is as it was, and the owner is gone: the garbage collector orphaning the store.
+    # The garbage collector and the namespace controller: their own ServiceAccounts when kube-controller-manager runs with
+    # --use-service-account-credentials, else kube-controller-manager's own user.
+    - name: collectors
+      expression: >-
+        ['system:serviceaccount:kube-system:generic-garbage-collector', 'system:serviceaccount:kube-system:namespace-controller',
+         'system:kube-controller-manager']
+    # A collector removes the ownerReferences and nothing else: the garbage collector orphaning the store.
     - name: orphaning
       expression: >-
-        request.operation == 'UPDATE' && size(variables.newOwners) == 0 && size(variables.oldOwners) > 0 &&
+        request.operation == 'UPDATE' && variables.user in variables.collectors && size(variables.newOwners) == 0 && size(variables.oldOwners) > 0 &&
         variables.oldData == variables.newData && variables.oldLabels == variables.newLabels &&
         variables.oldImmutable == variables.newImmutable && variables.oldBinary == variables.newBinary &&
         variables.oldAnnotations == variables.newAnnotations && variables.oldFinalizers == variables.newFinalizers
@@ -88,31 +95,35 @@ spec:
       expression: >-
         'glidepath.io/gates-run' in variables.newLabels ? variables.newLabels['glidepath.io/gates-run'] : ''
   validations:
-    - expression: "variables.orphaning || variables.user == 'system:serviceaccount:platform-system:glidepath-api'"
+    - expression: >-
+        request.operation != 'DELETE' || variables.user in variables.collectors ||
+        variables.user == 'system:serviceaccount:platform-system:glidepath-api'
+      message: "a gate child registration store is deleted only with its gates- run (the garbage collector), with its namespace (the namespace controller) or by glidepath-api: a store deleted early would let a registered name be registered again with another uid."
+    - expression: "request.operation == 'DELETE' || variables.orphaning || variables.user == 'system:serviceaccount:platform-system:glidepath-api'"
       message: "only glidepath-api writes a gate child registration store (gate-children-*): POST /v1/apps/{app}/pipelineruns/{name}/children registers a gates- run's children."
     - expression: >-
-        variables.orphaning ||
+        request.operation == 'DELETE' || variables.orphaning ||
         (variables.name.matches(r'^gate-children-gates-[a-z0-9]([-a-z0-9]*[a-z0-9])?$') &&
          variables.name == 'gate-children-' + variables.gatesRun &&
          'hangar.io/subcomponent' in variables.newLabels && variables.newLabels['hangar.io/subcomponent'] == 'gate-children')
       message: "a gate child registration store is named gate-children-<gates- run>, labelled hangar.io/subcomponent=gate-children and glidepath.io/gates-run=<that run>."
     - expression: >-
-        variables.orphaning ||
+        request.operation == 'DELETE' || variables.orphaning ||
         (size(variables.newOwners) == 1 && variables.newOwners.all(o,
           has(o.kind) && o.kind == 'PipelineRun' && has(o.apiVersion) && o.apiVersion.startsWith('tekton.dev/') &&
           has(o.name) && o.name == variables.gatesRun && has(o.uid) && size(o.uid) > 0 &&
           !(has(o.controller) && o.controller == true) && !(has(o.blockOwnerDeletion) && o.blockOwnerDeletion == true)))
       message: "a gate child registration store has exactly one owner, the gates- run it is named for (not a controller, not blocking its deletion)."
     - expression: >-
-        variables.orphaning ||
+        request.operation == 'DELETE' || variables.orphaning ||
         (size(variables.newData) <= 64 &&
          variables.newData.all(k, k.matches(r'^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$') &&
            variables.newData[k].matches(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} [a-z0-9][a-z0-9-]{0,62}$')))
       message: "a gate child registration store holds at most 64 keys, each a PipelineRun name with the value '<uid> <gate>'."
-    - expression: "variables.orphaning || variables.oldData.all(k, k in variables.newData && variables.newData[k] == variables.oldData[k])"
+    - expression: "request.operation == 'DELETE' || variables.orphaning || variables.oldData.all(k, k in variables.newData && variables.newData[k] == variables.oldData[k])"
       message: "a gate child registration is write-once: no key is changed or removed."
     - expression: >-
-        variables.orphaning ||
+        request.operation == 'DELETE' || variables.orphaning ||
         (request.operation == 'UPDATE' ?
           (variables.oldLabels == variables.newLabels && variables.oldOwners == variables.newOwners &&
            variables.oldImmutable == variables.newImmutable && variables.oldBinary == variables.newBinary &&

@@ -53,7 +53,8 @@ cicdRunAdmission:
   changeKindActions: [Deny]
   # gate-children-writes (templates/admission/gate-children-writes.yaml): a gate-children-<gates-run> ConfigMap in a -cicd namespace
   # (orchestrated gates, GO-1: the children a gates- run registered through POST /v1/apps/{app}/pipelineruns/{name}/children) is
-  # written only by glidepath-api, only by adding "<uid> <gate>" keys, and is owned by that gates- run alone. Deny from the start:
+  # written only by glidepath-api, only by adding "<uid> <gate>" keys, is owned by that gates- run alone, and is deleted only by the
+  # garbage collector, the namespace controller or glidepath-api. Deny from the start:
   # nothing wrote these ConfigMaps before the route.
   gateChildrenActions: [Deny]
   # The storage classes a .tekton file's workspace volumeClaimTemplate may name (it may also leave it unset, which is what the onboarding

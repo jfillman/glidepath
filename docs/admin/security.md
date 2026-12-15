@@ -330,8 +330,10 @@ What each part does.
   for a name and uid its gates- run registered, so the store is the proof. The control plane's `gate-children-writes` policy (Deny
   from the start, `cicdRunAdmission.gateChildrenActions`) admits a create or update of such a ConfigMap only from glidepath-api,
   named for and owned by exactly one gates- run, with `<uid> <gate>` values, never changing or removing a key. The one other
-  update it admits, from anyone, only removes the owner (the garbage collector orphaning it), which can only make the store stop
-  counting. `gate-ledger-writes` does not match these stores.
+  update it admits only removes the owner, and only from the garbage collector (orphan propagation), which can only make the
+  store stop counting. A delete is admitted only from the garbage collector, the namespace controller and glidepath-api, so no
+  task account can drop a store and have a registered name registered again with another uid. `gate-ledger-writes` does not
+  match these stores.
 
   The last two ConfigMap writes of `pipeline-runner` are the gate reports of `api-compat-gate` and `policy-validation-gate`
   (`gate-report-<run>`, the full report, too big for a Task result, that `comment-pr-check-result` posts on the PR). With the catalog's

@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"sort"
@@ -120,6 +121,8 @@ type Service struct {
 	// OrchestratorAccounts are the task accounts (names in the app's own -cicd namespace) whose gates- run pods may register
 	// children and record a gate plan.
 	OrchestratorAccounts []string
+	// Log receives the cluster errors the orchestrator routes do not pass to the client (slog.Default when nil).
+	Log *slog.Logger
 }
 
 // Answer is what the route returns.
