@@ -210,7 +210,7 @@ cicdRunAdmission:
 selfManageNamespace: false
 
 # Built and pinned by .github/workflows/platform-images-ci.yaml (immutable sha- tag committed back here).
-doraExporterImage: ghcr.io/jfillman/glidepath-dora-exporter:sha-fcfbaad@sha256:eeb18e08dcd44123f4f7420c18ea9b0ac2ec1fa0ab67ea4102296a514cad9a48
+doraExporterImage: ghcr.io/jfillman/glidepath-dora-exporter:sha-a56b481@sha256:9d77844ffafcc77cf75ed10602ead457fea0a64bf0f3657f8274e0c0df295886
 
 # The cdevents-broker-auth Deployment's image (templates/broker/interceptor.yaml). Not hand-bumped:
 # .github/workflows/broker-image-ci.yaml pushes a `sha-<short-sha>` tag on every push to main touching
@@ -222,7 +222,7 @@ interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-a56b48
 relayImage: ghcr.io/jfillman/glidepath-relay:p4-48fca37
 
 # templates/tekton/tekton-results-relay.yaml's image, built and pinned by platform-images-ci.yaml.
-tektonResultsRelayImage: ghcr.io/jfillman/glidepath-tekton-results-relay:sha-fcfbaad@sha256:e8ed2f2f823add1d156f66e3c4c7a65096205799f4f6bd634e88cfdc6261e462
+tektonResultsRelayImage: ghcr.io/jfillman/glidepath-tekton-results-relay:sha-a56b481@sha256:9dddfa163d792b814a5f63b5607f620b4d5d570fcf8b1db7f4ed7f2ead5599ab
 
 # templates/api/glidepath-api.yaml (docs/admin/api.md). Empty renders nothing; api-ci.yaml sets it
 # to an immutable sha- tag on main after pushing a multi-arch image.
