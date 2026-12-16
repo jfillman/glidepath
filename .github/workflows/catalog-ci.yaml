@@ -23,13 +23,9 @@ on:
       - "catalog/lib/chain-slug.sh"
       - "catalog/lib/cdevents.sh"
       - "charts/glidepath-app/templates/triggers/flow-triggers.yaml"
-      - "hack/ci/chain_slug_test.sh"
-      - "hack/ci/build-exemption-cel/**"
       - "charts/glidepath-app/files/onboarding-templates/app-repo/push-propose-merge-check.yaml"
       - "charts/glidepath-app/files/onboarding-templates/**"
-      - "hack/apply-guardrail-ruleset.sh"
-      - "hack/apply-agent-gates-ruleset.sh"
-      - "hack/lab/**"
+      - "hack/**"
       - "catalog/toolbox/github-web-flow.asc"
   push:
     branches: [main]
@@ -42,13 +38,9 @@ on:
       - "catalog/lib/chain-slug.sh"
       - "catalog/lib/cdevents.sh"
       - "charts/glidepath-app/templates/triggers/flow-triggers.yaml"
-      - "hack/ci/chain_slug_test.sh"
-      - "hack/ci/build-exemption-cel/**"
       - "charts/glidepath-app/files/onboarding-templates/app-repo/push-propose-merge-check.yaml"
       - "charts/glidepath-app/files/onboarding-templates/**"
-      - "hack/apply-guardrail-ruleset.sh"
-      - "hack/apply-agent-gates-ruleset.sh"
-      - "hack/lab/**"
+      - "hack/**"
       - "catalog/toolbox/github-web-flow.asc"
 
 jobs:

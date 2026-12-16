@@ -48,22 +48,55 @@ def has_signoff(args):
     return bool(SIGNOFF.search(QUOTED.sub(" ", args)))
 
 
+def resource_scripts(d):
+    """(label, script) of every step in one rendered resource. A StepAction has its script in spec.script, not in a step list."""
+    name = f"{d['kind']}/{d['metadata']['name']}"
+    spec = d.get("spec") or {}
+    out = [(name, spec["script"])] if d["kind"] == "StepAction" and spec.get("script") else []
+    steps = list(spec.get("steps") or [])
+    for t in (spec.get("tasks") or []) + (spec.get("finally") or []):
+        steps += (t.get("taskSpec") or {}).get("steps") or []
+    return out + [(f"{name} step {s.get('name')}", s["script"]) for s in steps if s.get("script")]
+
+
+def commit_bodies(text):
+    """The whole object around each `parents:` key, plus the rest of the lines it starts and ends on (`{...} + {author: ...}`)."""
+    text = logical(text)
+    for m in re.finditer(r"\bparents[\"']?\s*:", text):
+        start, depth = m.start(), 0
+        while start > 0:
+            start -= 1
+            if text[start] == "}":
+                depth += 1
+            elif text[start] == "{":
+                if depth == 0:
+                    break
+                depth -= 1
+        end, depth = m.end(), 0
+        while end < len(text):
+            if text[end] == "{":
+                depth += 1
+            elif text[end] == "}":
+                if depth == 0:
+                    break
+                depth -= 1
+            end += 1
+        stop = text.find("\n", end)
+        yield text[text.rfind("\n", 0, start) + 1:stop if stop >= 0 else len(text)]
+
+
+def sets_identity(body):
+    return bool(re.search(r"\b(author|committer)\b", body))
+
+
 def scripts():
     """(label, text) of everything that can run git."""
     out = []
     r = subprocess.run(["helm", "template", "c", CATALOG, "-f", os.path.join(CATALOG, "tests", "values.example.yaml")], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     for d in yaml.safe_load_all(r.stdout):
-        if not d:
-            continue
-        name = f"{d['kind']}/{d['metadata']['name']}"
-        spec = d.get("spec") or {}
-        steps = list(spec.get("steps") or [])
-        for t in (spec.get("tasks") or []) + (spec.get("finally") or []):
-            steps += (t.get("taskSpec") or {}).get("steps") or []
-        for s in steps:
-            if s.get("script"):
-                out.append((f"{name} step {s.get('name')}", s["script"]))
+        if d:
+            out += resource_scripts(d)
     for pat in (".github/workflows/*.y*ml", "catalog/**/*.sh", "catalog/**/*.py", "hack/**/*.sh", "hack/**/*.py"):
         for p in glob.glob(os.path.join(ROOT, pat), recursive=True):
             rel = os.path.relpath(p, ROOT)
@@ -98,11 +131,23 @@ class CommitSignoff(unittest.TestCase):
         for label, text in SCRIPTS:
             if not re.search(r"/git/commits[\"'\s]", text) or not re.search(r"\bPOST\b", text):
                 continue
-            body = [ln for ln in logical(text).splitlines() if re.search(r"parents\s*:", ln)]
-            seen += len(body)
-            bad += [f"{label}: {ln.strip()[:90]}" for ln in body if re.search(r"\b(author|committer)\b", ln)]
+            bodies = list(commit_bodies(text))
+            seen += len(bodies)
+            bad += [f"{label}: {b.strip()[:90]}" for b in bodies if sets_identity(b)]
         self.assertGreater(seen, 0, "no Git Data API commit body found: the scan no longer matches")
         self.assertEqual(bad, [], "an API commit with its own author/committer is neither GitHub-signed nor signed off:\n  " + "\n  ".join(bad))
+
+    def test_a_stepaction_script_is_scanned(self):
+        found = resource_scripts({"kind": "StepAction", "metadata": {"name": "x"}, "spec": {"script": "git commit -m x\n"}})
+        self.assertEqual([has_signoff(args) for _, text in found for args, _ in commit_sites(text)], [False])
+
+    def test_the_whole_api_commit_body_is_read(self):
+        body = "jq -n '{\n  message: $m,\n%s  tree: $t,\n  parents: [$p]%s\n}'\necho author\n"
+        self.assertEqual([sets_identity(b) for b in commit_bodies(body % ("", ""))], [False])
+        for field in ("author", "committer"):
+            with self.subTest(field):
+                self.assertEqual([sets_identity(b) for b in commit_bodies(body % (f"  {field}: {{name: $n}},\n", ""))], [True])
+                self.assertEqual([sets_identity(b) for b in commit_bodies(body % ("", f",\n  {field}: {{name: $n}}"))], [True])
 
 
 if __name__ == "__main__":
