@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# relayImage is checked too, but also accepts the hand-made tag it had before broker-image-ci.yaml first pinned it
+# (p4-48fca37, no digest): the test passes before and after that first pin, and after a rollback to the old image.
 # doraExporterImage and tektonResultsRelayImage are written by platform-images-ci.yaml as
 # <repo>:sha-<short>@sha256:<digest> (A-35 b): the chart must render each whole string unchanged, the values must hold
 # a valid form, and the workflow's post-write guard (grep -qxF "<key>: <image>") must accept the new form.
@@ -8,14 +10,15 @@ fail=0
 ok()  { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 digest="sha256:$(printf 'a%.0s' {1..64})"
-check() { # key template container repo
-  local key="$1" tpl="$2" ctr="$3" repo="$4" pinned got want
+default_form='^[^@]+:sha-[0-9a-f]+(@sha256:[0-9a-f]{64})?$'
+check() { # key template container repo [form-regex] [extra --set]
+  local key="$1" tpl="$2" ctr="$3" repo="$4" form="${5:-${default_form}}" extra="${6:-}" pinned got want
   pinned="ghcr.io/example/${repo}:sha-0123abc@${digest}"
-  got="$(helm template t . -f tests/values.example.yaml --set "${key}=${pinned}" --show-only "templates/${tpl}" \
+  got="$(helm template t . -f tests/values.example.yaml --set "${key}=${pinned}" ${extra:+--set "${extra}"} --show-only "templates/${tpl}" \
     | yq "select(.kind == \"Deployment\") | .spec.template.spec.containers[] | select(.name == \"${ctr}\") | .image")"
   [[ "${got}" == "${pinned}" ]] && ok "a tag@digest ${key} renders unchanged" || bad "tag@digest ${key}: '${got}'"
   want="$(yq ".${key}" values.yaml)"
-  [[ "${want}" =~ ^[^@]+:sha-[0-9a-f]+(@sha256:[0-9a-f]{64})?$ ]] && ok "${key} is sha-<short>[@sha256:<digest>]" || bad "${key} form: '${want}'"
+  [[ "${want}" =~ ${form} ]] && ok "${key} has a valid form" || bad "${key} form: '${want}'"
   printf '%s: %s\n' "${key}" "${want}" | grep -qxF "${key}: ${want}" && ok "the post-write guard accepts ${key}" || bad "guard on ${key}"
   local tmp; tmp="$(mktemp)"; printf '%s: %s\n' "${key}" "${pinned}" > "${tmp}"
   grep -qxF "${key}: ${pinned}" "${tmp}" && ok "the post-write guard accepts a pinned ${key}" || bad "guard on pinned ${key}"
@@ -23,4 +26,19 @@ check() { # key template container repo
 }
 check doraExporterImage dora-exporter/deployment.yaml exporter glidepath-dora-exporter
 check tektonResultsRelayImage tekton/tekton-results-relay.yaml relay glidepath-tekton-results-relay
+check relayImage clusters/glidepath-relay.yaml relay glidepath-relay '^[^@]+:(sha-[0-9a-f]+(@sha256:[0-9a-f]{64})?|p4-[0-9a-f]+)$' 'clusters[0].name=remote-one,clusters[0].relaySecretName=relay-remote-one'
+# The pin script broker-image-ci.yaml runs: sets the line, never moves back, replaces a hand-made tag.
+pin="../../hack/ci/pin-image.sh"
+work="$(mktemp -d)"; trap 'rm -rf "${work}"' EXIT
+git -C "${work}" init -q && git -C "${work}" config user.email t@example.com && git -C "${work}" config user.name t
+printf 'relayImage: ghcr.io/example/glidepath-relay:p4-48fca37\ninterceptorImage: x\n' > "${work}/v.yaml"
+git -C "${work}" add v.yaml && git -C "${work}" commit -qm one && c1="$(git -C "${work}" rev-parse HEAD)"
+git -C "${work}" commit -q --allow-empty -m two && c2="$(git -C "${work}" rev-parse HEAD)"
+new="ghcr.io/example/glidepath-relay:sha-${c2:0:7}@${digest}"
+( cd "${work}" && bash "${OLDPWD}/${pin}" v.yaml relayImage "${new}" "${c2}" >/dev/null ) && grep -qxF "relayImage: ${new}" "${work}/v.yaml" \
+  && ok "pin-image.sh replaces a hand-made tag" || bad "pin-image.sh did not replace p4-48fca37"
+old="ghcr.io/example/glidepath-relay:sha-${c1:0:7}@${digest}"
+( cd "${work}" && bash "${OLDPWD}/${pin}" v.yaml relayImage "${old}" "${c1}" >/dev/null ) && grep -qxF "relayImage: ${new}" "${work}/v.yaml" \
+  && ok "pin-image.sh never replaces a newer pin with an older run's" || bad "pin-image.sh moved the pin backwards"
+grep -qxF "interceptorImage: x" "${work}/v.yaml" && ok "pin-image.sh leaves other keys alone" || bad "pin-image.sh touched another key"
 exit "${fail}"

@@ -4,6 +4,29 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### broker-image-ci builds, tests and pins the relay image (`relayImage`)
+
+- `relayImage` was the one platform image still built and pinned by hand (`ghcr.io/<owner>/glidepath-relay:p4-48fca37`,
+  no digest). `broker-image-ci.yaml` now builds `glidepath-relay` beside the interceptor: on a push to main it builds
+  each image whose source changed (a command's own directory rebuilds that image; `glidepath/broker/internal/`, `go.mod`,
+  `go.sum`, the workflow and its `hack/ci/` scripts rebuild both), checks the manifest list holds amd64 and arm64, starts the relay
+  by its pushed digest on both (non-root, read-only filesystem, answers `/healthz`; no cluster is needed, so it does not
+  prove the relay can read a release record), and commits `sha-<short>@sha256:<digest>` to `relayImage` and
+  `interceptorImage` in one commit, applied to main as it is and retried; a run never replaces a pin whose commit it
+  does not contain (`hack/ci/pin-image.sh`).
+- On a pull request the workflow runs the relay's `go vet` and `go test`, builds both images for both architectures
+  without pushing and starts the relay image, with a read-only token.
+- The relay's Dockerfile now cross-compiles (`--platform=$BUILDPLATFORM`, `GOOS/GOARCH`) like the interceptor's; before, an
+  arm64 build ran the Go toolchain under emulation.
+- The first CI build ships everything since `p4-48fca37`: the relay's own Go source is unchanged since then (only its tests,
+  which use `example-prod` names, and its Dockerfile), so the differences are the Go 1.26 toolchain and the bumped
+  indirect dependencies (`golang.org/x/net`, `oauth2`, `sys`, `term`, `text`). No flag, env var, port or API changed.
+- The first run needs write access for the repository on the `glidepath-relay` package. To go back to the old image, set
+  `relayImage: ghcr.io/<owner>/glidepath-relay:p4-48fca37` in the values the control-plane Application uses
+  (an override in the gitops repository; the next rebuild would pin a new image in the chart's own `values.yaml`).
+- Tests: `charts/glidepath-control-plane/tests/platform_images_pin_test.sh` covers `relayImage` (accepts the `p4-` tag and
+  the `sha-` form) and `hack/ci/pin-image.sh`.
+
 ### glidepath-app: `gates.mode` and the `gates-` gitops template (gate orchestration GO-4)
 
 - New value `gates.mode` (`fanout` default, `orchestrated`; any other value fails the render) and `gates.parallelism` (1-99, default 3). In

@@ -89,10 +89,16 @@ platform's PaaS/RBAC posture.
 - **The GitHub App needs a public endpoint.** Pipelines-as-Code's webhook delivery
   can't reach a local/private cluster directly - front the PaC controller with a
   tunnel (`cloudflared`, `ngrok`) for local dev, or real ingress/DNS for anything else.
-- **`token-review-interceptor`/`glidepath-relay` images are `IfNotPresent` +
-  `:latest`.** A source change under `glidepath/broker/cmd/` does nothing to a running
-  cluster until you rebuild, push, and `kubectl rollout restart` the affected
-  Deployment - there's no CI wired to a private cluster to do this automatically.
+- **`token-review-interceptor`/`glidepath-relay` images are `IfNotPresent` and pinned by digest.**
+  `broker-image-ci.yaml` builds both on a push to main (a change to one command's directory builds that one;
+  `glidepath/broker/internal/`, `go.mod` and `go.sum` build both), starts the relay by its pushed digest on amd64 and
+  arm64, and commits `sha-<short>@sha256:<digest>` to `interceptorImage` and `relayImage` in the control plane's
+  `values.yaml`; Argo CD's sync rolls the Deployments, so no hand build, push or `rollout restart` is needed.
+  The `glidepath-relay` package must allow the repository to write to it (package settings, "Manage Actions access"):
+  its images up to `p4-48fca37` were pushed by hand. To go back, set the key to an earlier tag or digest in your
+  gitops values (for example `relayImage: ghcr.io/<owner>/glidepath-relay:p4-48fca37`; an older `sha-` image from the
+  package's version list works the same); the next push to main that rebuilds the image pins a new one, so hold
+  the value with an override in your gitops repository rather than editing the chart's own `values.yaml`.
 - **Image builds need Pod Security `baseline`, a binfmt handler, and seccompDefault off.**
   `build-image` runs rootless BuildKit as UID 1000; it creates a user namespace, so a
   namespace enforcing `restricted` rejects it, and a kubelet with `seccompDefault: true`
