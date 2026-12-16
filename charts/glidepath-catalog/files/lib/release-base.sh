@@ -36,6 +36,7 @@ release_base() { # <cluster> <env>
         and (.chart | type == "object" and (keys - ["repoURL", "path", "chart", "targetRevision", "resolvedCommit"] == [])
              and (.repoURL | s("^https://[a-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"))
              and (.resolvedCommit | s("^[0-9a-f]{40}$"))
+             and (.targetRevision | s("^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$") and (contains("..") | not))
              and ((.chart // "") == "")
              and ((.path // "") | s("^[A-Za-z0-9._/-]{0,200}$") and (contains("..") | not) and (startswith("/") | not)))
         and ((.observability // {}) | type == "object" and (keys - ["namespace", "instrumentation", "runtime"] == []) and ([.[]] | all(s("^[A-Za-z0-9._/:-]{0,253}$"))))
