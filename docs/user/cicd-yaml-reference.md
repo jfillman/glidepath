@@ -28,7 +28,12 @@ kind: PipelineConfig           # REQUIRED. Only one valid value.
 # out for a checks-only repository (see "Checks-only repositories" below). ---
 build:
   agent: nodejs-20              # REQUIRED. One of: nodejs-18, nodejs-20, nodejs-22,
-                                 # openjdk-17, openjdk-21, python-3.11, go-1.22.
+                                 # nodejs-24, nodejs-26, openjdk-17, openjdk-21,
+                                 # python-3.11, python-3.12, python-3.13, go-1.22,
+                                 # go-1.23, go-1.24.
+                                 # nodejs-26 has no corepack and no yarn (Node 26 and its
+                                 # image no longer ship them): a build.sh that runs
+                                 # `corepack enable` or `yarn` needs nodejs-24.
                                  # A named platform-catalog image, not a raw image
                                  # reference - keeps the step portable and centrally
                                  # patchable. Used for unit tests regardless of which

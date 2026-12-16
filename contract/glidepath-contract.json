@@ -33,6 +33,8 @@
           "nodejs-18",
           "nodejs-20",
           "nodejs-22",
+          "nodejs-24",
+          "nodejs-26",
           "openjdk-17",
           "openjdk-21",
           "python-3.11",
