@@ -6,9 +6,10 @@ Notable changes to Glidepath. Newest first.
 
 ### clearance-gate: the diff starts from the last healthy release (W-25, PR 3)
 
-- The base side of the gate's render now uses the render inputs of the newest `healthy` release record for the same app, cluster and
-  environment: that release's chart at its recorded commit, with the values it was injected with. A chart change made outside the pull
-  request therefore appears in the diff. `proposed`, `merged` and `superseded` records are not used.
+- The base side of the gate's render now uses the render inputs of the last release that was healthy for the same app, cluster and
+  environment (the record with the newest `healthyAt`, whatever its state is now): that release's chart at its recorded commit, with the
+  values it was injected with. A chart change made outside the pull request therefore appears in the diff. Records that never were
+  healthy are not used.
 - Without a usable record the base is Git, as before. The gate does not fail for it, and the pull request comment says which base was used and why.
 - An environment uses the new base after its first healthy release on a catalog that writes the inputs (PR 2).
 

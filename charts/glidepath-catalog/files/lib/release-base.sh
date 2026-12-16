@@ -3,8 +3,9 @@
 # script (see the RELEASE_SOURCE_LIB comment in tasks/clearance-gate.yaml).
 #
 # The record is `release-tracking-<chain id>`; join-release wrote `renderInputs` to it (PR 2) from the head side of the gate run
-# that cleared the release. The base of a later gate is the newest record for the same app, cluster and environment whose state
-# is `healthy`: a record that is only `proposed` or `merged` is not a base (a clearance registered for it does not mean it deployed).
+# that cleared the release. The base of a later gate is the record with the newest `healthyAt` for the same app, cluster and
+# environment, whatever its state is now: the running release is `superseded` from a newer one's first fact on, also when that newer
+# one then fails. A record that never was healthy is not a base (a clearance registered for it does not mean it deployed).
 # Anything wrong with it is not a failure: the base is then the one Git gives (B2), and REL_WHY says why for the check summary.
 #
 # Nothing from the record reaches a command or a file except through jq and python's json: the shape is checked here first
@@ -22,7 +23,7 @@ release_base() { # <cluster> <env>
   REL_RECORD=""; REL_BASE=""; REL_RES=""; REL_WHY=""
   records="$(kubectl get configmap -n "${NAMESPACE}" -l "hangar.io/subcomponent=release-tracking,hangar.io/app=${APP_NAME},hangar.io/env=${renv},hangar.io/cluster=${cluster}" -o json 2>/dev/null)" \
     || { REL_WHY="the release records could not be read"; return 1; }
-  rec="$(jq -c '[.items[] | select((.data.state // "") == "healthy")] | sort_by(.data.healthyAt // .data.stateAt // "") | last // empty' <<<"${records}" 2>/dev/null)" \
+  rec="$(jq -c '[.items[] | select((.data.healthyAt // "") != "")] | sort_by(.data.healthyAt) | last // empty' <<<"${records}" 2>/dev/null)" \
     || { REL_WHY="the release records could not be read"; return 1; }
   [[ -n "${rec}" ]] || { REL_WHY="no healthy release record for this environment"; return 1; }
   REL_RECORD="$(jq -r '.metadata.name // ""' <<<"${rec}")"
@@ -34,13 +35,13 @@ release_base() { # <cluster> <env>
     (.data.renderInputs | if length > 1500 then error("size") else fromjson end)
     | select(type == "object" and (keys - ["chart", "observability", "serviceNamespacePattern"] == [])
         and (.chart | type == "object" and (keys - ["repoURL", "path", "chart", "targetRevision", "resolvedCommit"] == [])
-             and (.repoURL | s("^https://[a-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"))
-             and (.resolvedCommit | s("^[0-9a-f]{40}$"))
-             and (.targetRevision | s("^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$") and (contains("..") | not))
+             and (.repoURL | s("^https://[a-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\\z"))
+             and (.resolvedCommit | s("^[0-9a-f]{40}\\z"))
+             and (.targetRevision | s("^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\\z") and (contains("..") | not))
              and ((.chart // "") == "")
-             and ((.path // "") | s("^[A-Za-z0-9._/-]{0,200}$") and (contains("..") | not) and (startswith("/") | not)))
-        and ((.observability // {}) | type == "object" and (keys - ["namespace", "instrumentation", "runtime"] == []) and ([.[]] | all(s("^[A-Za-z0-9._/:-]{0,253}$"))))
-        and ((.serviceNamespacePattern // "x") | s("^[A-Za-z0-9{}._-]{1,100}$")))' <<<"${rec}" 2>/dev/null)" || REL_BASE=""
+             and ((.path // "") | s("^[A-Za-z0-9._/-]{0,200}\\z") and (contains("..") | not) and (startswith("/") | not)))
+        and ((.observability // {}) | type == "object" and (keys - ["namespace", "instrumentation", "runtime"] == []) and ([.[]] | all(s("^[A-Za-z0-9._/:-]{0,253}\\z"))))
+        and ((.serviceNamespacePattern // "x") | s("^[A-Za-z0-9{}._-]{1,100}\\z")))' <<<"${rec}" 2>/dev/null)" || REL_BASE=""
   if [[ -z "${REL_BASE}" ]]; then REL_WHY="the render inputs of ${REL_RECORD} are not of the expected shape, or name no commit of a git chart"; return 1; fi
   REL_RES="$(jq -c '.chart | {repoURL, path: (.path // ""), targetRevision: .resolvedCommit}' <<<"${REL_BASE}")"
 }

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # W-25 PR 3: the clearance gate's base side comes from the app's own release record.
 #   1. the fetch step's planning loop (cut from the rendered Task; no network: kubectl, git and the chart fetch are stubs, the guards are
-#      the real ones): the newest `healthy` record of the same app, cluster and environment gives the base chart (its recorded commit is what
-#      is fetched) and the values injected into the base; `proposed` and `merged` records are ignored
+#      the real ones): the record with the newest `healthyAt` of the same app, cluster and environment, whatever its state, gives the base
+#      chart (its recorded commit is what is fetched) and the values injected into the base; a record that never was healthy is ignored
 #   2. no record, a record without the new fields, unreadable records, a record that is not of the expected shape, coordinates the chart-source
 #      guard refuses, a commit that cannot be fetched: the base is Git (B2), the gate does not fail, and the reason is kept for the summary
 #   3. the render task with real helm: the base renders with the older chart and the head with the new one, so an object the new chart adds is
@@ -100,10 +100,18 @@ expect "1. ... the values are exactly the record's" "$(jq -S -c . "$d/older/obse
   '{"observability":{"instrumentation":"obs/auto","namespace":"obs","runtime":"java"},"serviceNamespacePattern":"{type}-{app}-{env}"}'
 expect "1. the label selector names the app, cluster and environment" "$(grep -c 'hangar.io/app=app,hangar.io/env=prod,hangar.io/cluster=hangar-prod' "$d/older/klog")" 1
 
-# two healthy records: the newest healthy one; a newer proposed or merged one is ignored
+# the newest healthyAt, whatever the state; a newer record that never was healthy is ignored
 plan newest "[$(rec release-tracking-a healthy ${T_OLD} "$(inputs ${C_OLD} v0.3.1)"), $(rec release-tracking-b healthy ${T_MID} "$(inputs ${C_MID} v0.3.2)"), $(rec release-tracking-c merged '' "$(inputs ${C_NEW} v0.3.3)"), $(rec release-tracking-d proposed '' "$(inputs ${C_NEW} v0.3.4)"), $(rec release-tracking-e superseded ${T_NEW} "$(inputs ${C_NEW} v0.3.5)")]"
-expect "1. of two healthy records the newer is the base; proposed, merged and superseded ones are not" "$(inp newest '.baseRecord')" "release-tracking-b"
-expect "1. ... and what is fetched is its commit" "$(tail -1 "$d/newest/commits")" "${C_MID}"
+expect "1. the record with the newest healthyAt is the base, superseded or not; proposed and merged ones are not" "$(inp newest '.baseRecord')" "release-tracking-e"
+expect "1. ... and what is fetched is its commit" "$(tail -1 "$d/newest/commits")" "${C_NEW}"
+# a newer release that failed has already superseded the running one: the running one is still the base
+for s in aborted degraded sync-failed; do
+  plan failed "[$(rec release-tracking-r1 superseded ${T_OLD} "$(inputs ${C_OLD} v0.3.173)"), $(rec release-tracking-r2 ${s} '' "$(inputs ${C_NEW} ${CURRENT})")]"
+  expect "1. after a release that ended ${s}, the last healthy one is the base" "$(inp failed '[.pinSource.base, .baseRecord] | join(" ")') $(tail -1 "$d/failed/commits")" "release release-tracking-r1 ${C_OLD}"
+done
+# a rollback is a release of its own, with a later healthyAt (listed first here: the order of the records does not matter)
+plan rollback "[$(rec release-tracking-r2 healthy ${T_NEW} "$(inputs ${C_OLD} v0.3.173)"), $(rec release-tracking-r1 rolled-back ${T_MID} "$(inputs ${C_MID} v0.3.2)")]"
+expect "1. after a rollback, the rollback is the base" "$(inp rollback '.baseRecord') $(tail -1 "$d/rollback/commits")" "release-tracking-r2 ${C_OLD}"
 # the recorded commit of the same tag as the head's: its own checkout, fetched once
 plan same "[$(rec release-tracking-r1 healthy ${T_OLD} "$(inputs ${C_OLD} ${CURRENT})")]"
 expect "1. the recorded commit is fetched once" "$(wc -l < "$d/same/commits" | tr -d ' ')" 1
@@ -139,7 +147,7 @@ plan gitfail "[$(rec release-tracking-r1 healthy ${T_OLD} "$(inputs ${C_OLD} v0.
 # hostile text in the record: refused by shape, whatever it tries
 for h in '.chart.repoURL = "https://github.com/o/r;touch pwned"' '.chart.path = "../../etc"' '.chart.path = "/etc"' '.chart.resolvedCommit = "$(touch pwned)"' \
          '.chart.targetRevision = 5' '.observability.runtime = "a\nb"' '.observability.namespace = "x\" y: 1"' '.serviceNamespacePattern = "p\nq: 1"' \
-         '.serviceNamespacePattern = {"a":1}' '.evil = "x"' '.chart.evil = "x"' '.observability.extra = "x"'; do
+         '.serviceNamespacePattern = {"a":1}' '.chart.resolvedCommit += "\n"' '.evil = "x"' '.chart.evil = "x"' '.observability.extra = "x"'; do
   plan hostile "[$(rec release-tracking-r1 healthy ${T_OLD} "$(inputs ${C_OLD} v0.3.173 | jq -c "${h}")")]"
   expect "2. a record with ${h}: the base is Git" "$(inp hostile '.pinSource.base') $(cat "$d/hostile/rc")" "git 0"
   [[ ! -e pwned && ! -e "$d/hostile/pwned" ]] || { echo "FAIL 2. a value was executed"; fail=1; rm -f pwned; }
