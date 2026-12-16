@@ -51,6 +51,8 @@ type verifiedTransport struct {
 	loaded  bool
 	rt      *http.Transport
 	lastErr string // the reason last logged, so a persistent fault is logged once, not per request
+
+	upstreamErr string // the same for a request Results itself failed, a certificate that does not verify included
 }
 
 func (v *verifiedTransport) current() (*http.Transport, error) {
@@ -109,7 +111,32 @@ func (v *verifiedTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if err != nil {
 		return nil, err
 	}
-	return rt.RoundTrip(req)
+	resp, err := rt.RoundTrip(req)
+	v.report(err)
+	return resp, err
+}
+
+// report logs a failed connection to Results once per reason, and once more when it works again. A caller that went
+// away is not a fault.
+func (v *verifiedTransport) report(err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	if msg == v.upstreamErr {
+		return
+	}
+	v.upstreamErr = msg
+	if err != nil {
+		log.Printf("tekton-results-relay: request to Results failed: %v", err)
+	} else {
+		log.Print("tekton-results-relay: requests to Results work again")
+	}
 }
 
 // newProxy builds the reverse proxy to target. The Authorization header is set in the Director, which runs before
@@ -132,7 +159,7 @@ func newProxy(target *url.URL, rt http.RoundTripper, tokenFile string) *httputil
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		// The reason is logged once by the transport (missing file) or here (handshake); the caller gets 502.
+		// The transport has logged the reason; the caller gets 502.
 		http.Error(w, "tekton-results-relay: cannot reach Results with a verified connection", http.StatusBadGateway)
 	}
 	return proxy

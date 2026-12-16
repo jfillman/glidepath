@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -16,6 +18,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -106,6 +110,24 @@ func get(t *testing.T, base string) (int, string) {
 	return resp.StatusCode, string(b[:n])
 }
 
+// lockedBuffer takes the log output of several goroutines.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
 func TestProxiesWithTrustedCertificate(t *testing.T) {
 	c, p := leaf(t, host)
 	srv := startUpstream(t, c)
@@ -121,8 +143,16 @@ func TestRefusesOtherCertificateAndSendsNoToken(t *testing.T) {
 	evil, _ := leaf(t, host) // same name, different key
 	srv := startUpstream(t, evil)
 	front := relay(t, srv, writeCert(t, trusted))
-	if code, _ := get(t, front.URL); code != http.StatusBadGateway {
-		t.Fatalf("want 502, got %d", code)
+	var logs lockedBuffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	for i := 0; i < 2; i++ {
+		if code, _ := get(t, front.URL); code != http.StatusBadGateway {
+			t.Fatalf("want 502, got %d", code)
+		}
+	}
+	if n := strings.Count(logs.String(), "request to Results failed"); n != 1 || !strings.Contains(logs.String(), "x509") {
+		t.Fatalf("want the certificate error logged once for two requests, got %d:\n%s", n, logs.String())
 	}
 	if srv.hits.Load() != 0 || srv.auths.Load() != 0 {
 		t.Fatalf("imposter saw %d requests, %d with Authorization", srv.hits.Load(), srv.auths.Load())

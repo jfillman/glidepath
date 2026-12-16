@@ -14,8 +14,9 @@ Notable changes to Glidepath. Newest first.
 - glidepath-control-plane: the relay's ServiceAccount, Deployment and Service move to `tekton-pipelines` (a pod mounts only its own
   namespace's Secret); `tekton-results-relay.platform-system` becomes an `ExternalName` alias, so glidepath-api needs no change. The
   ClusterRoleBinding subject follows. Rollout: the chart lands first with the old image, which ignores the new mount and keeps working;
-  the image is pinned after merge. On upgrade the old ClusterIP Service in `platform-system` must become the alias
-  and the old Deployment and ServiceAccount there are removed. Without Tekton Results the pod waits in ContainerCreating.
+  the image is pinned after merge. The old
+  Deployment and ServiceAccount in `platform-system` are no longer in the chart. The control-plane Application does not prune on its own, so
+  remove them by hand (or sync once with prune); until then it shows OutOfSync. Without Tekton Results the pod waits in ContainerCreating.
 
 ### glidepath-app: `gates.mode` and the `gates-` gitops template (gate orchestration GO-4)
 
