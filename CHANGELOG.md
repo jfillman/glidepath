@@ -4,6 +4,17 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### clearance-gate: render inputs written to the release record (W-25, PR 2)
+
+- The gate's `joins` result now carries, per environment, the head side's render inputs: chart coordinates with the resolved commit, the
+  observability block and `serviceNamespacePattern`. `join-release` validates them and writes them to the release record as `renderInputs`
+  and `joinedAt`. Nothing reads them yet.
+- Of two gate runs for one release, the later one stands; a release past `proposed` keeps its inputs. `release-record-writes` bounds the
+  keys and freezes them after `proposed`.
+- The register step now fits its four results into `clearanceGate.resultBudgetBytes` (default 2048). Equal inputs are shared; inputs go first
+  when the joins do not fit, then whole joins. Before, more than about eight environments could lose every result.
+- The fetch step looks up the commit of the chart baked into the validator image (`git ls-remote`, one call a run, failure tolerated).
+
 ### Toolbox image: built, tested and pinned by CI
 
 - New workflow `toolbox-image-ci`. A change to `catalog/toolbox`, `catalog/lib` or `schemas/cicd.schema.json` builds the toolbox on both
