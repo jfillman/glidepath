@@ -334,7 +334,7 @@ class OrchestratorTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         post, penv = script_of(task, "post", self.w.dir, **{"results.plan.path": out})
         e = self.w.env(penv, REPO_URL=REPO_URL, REVISION=head, PR_NUMBER=open(os.path.join(self.w.dir, "r-pr")).read(), SUPERSEDED=open(os.path.join(self.w.dir, "r-sup")).read(),
-                       PARENT=PARENT, CHANGE_KIND=kind, CLASS_SOURCE=source, GATE_TABLE=tbl or table(), **env)
+                       **dict(dict(PARENT=PARENT, CHANGE_KIND=kind, JUDGED_KIND=kind, CLASS_SOURCE=source, GATE_TABLE=tbl or table()), **env))
         p = subprocess.run(["bash", post], env=e, capture_output=True, text=True)
         if check:
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -459,6 +459,40 @@ class OrchestratorTest(unittest.TestCase):
         self.setUp()
         self.run_plan(r=self.r, tbl=table(**{n: "n/a:x" for n in self.names}), kind="config")
         self.assertNotIn("image-promotion", self.checks_by_gate())
+
+    def test_image_promotion_is_never_n_a_for_a_change_that_promotes(self):
+        # the fan-in's rule (comment-pr-check-result): a rollback promotes, and so does a change judged an image release; no answer proves nothing
+        for env in (dict(kind="rollback"), dict(kind="config", JUDGED_KIND="image-release"), dict(kind="config", source="fallback"), dict(kind="config", JUDGED_KIND="")):
+            self.setUp()
+            self.run_plan(r=self.rp, **env)
+            self.assertNotIn("image-promotion", self.checks_by_gate(), env)
+        self.setUp()
+        self.run_plan(r=self.rp, kind="config")
+        self.assertEqual(self.last("image-promotion")["conclusion"], "neutral", "a config change promotes nothing")
+
+    def test_a_retest_with_every_gate_green_asks_again_for_a_promotion_that_is_not(self):
+        def retest(kind="image-release", r=None, **promotion):
+            self.setUp()
+            self.run_plan(r=r or self.rp, kind=kind)
+            for c in self.w.checks.values():
+                c.update(status="completed", conclusion="success")
+            if promotion:
+                i = min(self.w.checks) - 1  # not an id the World will hand out
+                self.w.checks[i] = dict(next(iter(self.w.checks.values())), id=i, name="Glidepath / image-promotion-", **promotion)
+            p, plan = self.run_plan(r=r or self.rp, kind=kind)
+            return [g for g, v in plan["gates"].items() if v["a"] != "skip"], p.stdout, plan
+        for promotion in ({}, dict(status="completed", conclusion="failure")):
+            again, out, plan = retest(**promotion)
+            self.assertEqual(again, ["clearance-gate"], (promotion, out))
+            self.assertEqual(self.last("clearance-gate")["status"], "queued")
+            rc, out = self.run_gates(plan, r=self.rp)
+            self.assertEqual(rc, 0, out)
+            self.assertEqual([e["gate"] for e in self.w.events_list() if e["t"] == "create"], ["clearance-gate"])
+        self.assertEqual(retest(kind="rollback")[0], ["clearance-gate"])
+        for promotion in (dict(status="completed", conclusion="success"), dict(status="in_progress", conclusion=None)):
+            self.assertEqual(retest(**promotion)[0], [], promotion)
+        self.assertEqual(retest(kind="config")[0], [], "nothing to promote")
+        self.assertEqual(retest(r=self.r)[0], [], "promotion off")
 
     def test_image_promotion_n_a_is_posted_once_per_head(self):
         tbl = table(**{n: "n/a:x" for n in self.names})

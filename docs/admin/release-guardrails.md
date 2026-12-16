@@ -487,7 +487,8 @@ downward API (`GATES_RUN`, helper `glidepath-catalog.gatesRunEnv`). Fan-out: no 
 `clearance-gate`'s register and report steps (the "other checks have not finished" and "holding" texts, and the jq-built source section),
 and `comment-pr-check-result`: its "To retry" line, every gate's recommendation, the log excerpt it quotes, and the warnings of its
 promotion and ledger steps (`retest_fix` rewrites any `/retest <gate>-` in a gate's own advice). `/retest gates-` re-runs only the gates
-that are not already green. Not changed: the promote Pipeline's failure comment (`/retest <gate>-` "for any gate"), the PR description
+that are not already green. When every gate is green and a release's `image-promotion` is not, it runs one gate again
+(clearance-gate), because a gate's last step is what asks for the promotion. Not changed: the promote Pipeline's failure comment (`/retest <gate>-` "for any gate"), the PR description
 `open-release-pr` writes, and the Task logs of `itsm-gate`, `api-compat-gate` and `qa-gate`, which run where the repository's mode is not known
 to them; their comments are corrected on the way out by `comment-pr-check-result`, their raw logs are not.
 
@@ -556,8 +557,9 @@ the files `main` and its ruleset already agree on, and every required check repo
 required check names do not change). That is why orchestrated mode fails the render without `default_branch`
 (`glidepath-app.gatesMode`). The cost is the known one (security.md): a resync PR's own checks do not test the files it delivers.
 
-**Order (GO-5, GV-1).** Resync PR merged, then the ruleset script rebinds the required checks to the platform App (the script's guard, GO-5,
-refuses a ruleset `main` cannot report). Between those two steps a pull request to the repository starts `gates-`, which the PaC-bound
+**Order (GO-5, GV-1).** Do not switch a repository yet: `hack/apply-guardrail-ruleset.sh` binds the required checks to the PaC App, and until it
+can bind them to the platform App (GO-5) every pull request of a switched repository stays blocked. With GO-5: resync PR merged, then the
+ruleset script rebinds the required checks. Between those two steps a pull request to the repository starts `gates-`, which the PaC-bound
 required checks do not accept: merge the resync PR and run the script back to back, one repository at a time, and do not open other PRs there
 in between. The reverse switch has the same gap in the other direction.
 

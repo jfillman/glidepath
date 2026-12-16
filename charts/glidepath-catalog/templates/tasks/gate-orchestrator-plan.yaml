@@ -13,7 +13,9 @@
 #             own stored classification and the matrix, and a claim it does not accept is a FAILED check, never a neutral one. A gate that will run
 #             gets a queued check, or, when glidepath-api's gate ledger says success for it on this head and this App's newest check of that name is
 #             green too (a retest), an already-green one and no child run (clearance-gate is re-run unless every other gate was skipped: its input,
-#             the other gates' outcome, changed). With promotion on and a change that is not an image release, a completed neutral `image-promotion-` check "n/a: not a release PR" (S-1).
+#             the other gates' outcome, changed). With promotion on and a change judged neither an image release nor a rollback, a completed neutral
+#             `image-promotion-` check "n/a: not a release PR" (S-1). With promotion on and a release whose gates are all green but whose image-promotion is not,
+#             one gate runs again (clearance-gate, or the last one): a child's finally steps are what asks for the promotion.
 # Result `plan`: {"head","pr","superseded","gates":{<gate>:{"id":<check run id>,"a":"run"|"advisory"|"skip"}}} for run-gates. An n/a gate is not in it.
 #
 # What this pod holds: a projected token for glidepath-api (audience glidepath-gate-orchestrator), one for the broker (glidepath-promoter) and the
@@ -107,6 +109,7 @@ spec:
         - { name: SUPERSEDED, value: $(steps.resolve.results.superseded) }
         - { name: PARENT, value: $(params.pipeline-run-name) }
         - { name: CHANGE_KIND, value: $(steps.classify.results.change-kind) }
+        - { name: JUDGED_KIND, value: $(steps.classify.results.judged-kind) }
         - { name: CLASS_SOURCE, value: $(steps.classify.results.classification-source) }
         - { name: GATE_TABLE, value: $(steps.classify.results.gate-table) }
         - { name: PROMOTION_ENABLED, value: {{ .Values.promotion.enabled | quote }} }
@@ -129,7 +132,12 @@ spec:
         [[ "${source_}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || source_=fallback
         jq -e 'type == "object"' <<<"${GATE_TABLE}" >/dev/null 2>&1 || { echo "no gate table from the classify step: every gate runs"; GATE_TABLE='{}'; kind=image-release; source_=fallback; }
         [[ "${kind}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || kind=image-release
-        echo "change kind ${kind} (source ${source_})"
+        # Whether this head promotes an image, as comment-pr-check-result's fan-in decides it: the JUDGED kind (a config change whose images only
+        # a render can show is judged an image release), and a rollback promotes too. Anything else than a known non-release kind promotes.
+        promotes=true
+        case "${JUDGED_KIND:-image-release}" in config|no-op) promotes=false ;; esac
+        [[ "${source_}" == api ]] || promotes=true
+        echo "change kind ${kind} (source ${source_}), judged ${JUDGED_KIND:-image-release}"
 
         # 1. which gates are n/a, what glidepath-api says to each claim, and what its ledger says of every gate on this head (headVerdicts)
         na="$(jq -c --argjson t "${GATE_TABLE}" '[.[] | select(($t[.name] // "run") | startswith("n/a")) | .name]' <<<"${GATES_JSON}")"
@@ -173,6 +181,18 @@ spec:
           [[ -n "${app_id}" && "$(jq -r --arg g "${g}" '.[$g] // ""' <<<"${ledger}")" == success ]] || prev=""
           gates="$(jq -c --arg g "${g}" --argjson id "${id}" --arg a "${a}" --arg prev "${prev}" '.[$g] = {id: $id, a: (if $prev == "" then $a else "skip" end), orig: $a, prev: $prev}' <<<"${gates}")"
         done
+        # Every gate green is not the end of a release: a child's finally steps ask for the promotion, so with no child nothing would ask again
+        # after a promotion that failed or was never asked for. Then one gate runs: clearance-gate (its input has not changed), or the last one.
+        if [[ "${PROMOTION_ENABLED}" == true && "${promotes}" == true ]] && jq -e 'length > 0 and all(.[]; .a == "skip")' <<<"${gates}" >/dev/null; then
+          promoted="$(gh_ "${GITHUB_API}/repos/${OWNER}/${REPO}/commits/${REVISION}/check-runs?per_page=100&filter=all&check_name=$(enc "$(check_name image-promotion)")" 2>/dev/null \
+            | jq -r '[.check_runs[]] | max_by(.id) | if . == null then "missing" elif .status != "completed" then "open" else .conclusion end')" || promoted=""
+          case "${promoted}" in
+            success|neutral|open) ;;
+            *) again="$(jq -r 'if has("clearance-gate") then "clearance-gate" else (keys_unsorted | last) end' <<<"${gates}")"
+               gates="$(jq -c --arg g "${again}" '.[$g].a = .[$g].orig' <<<"${gates}")"
+               echo "every gate is green but image-promotion is ${promoted:-unreadable}: ${again} runs again, to ask for the promotion" ;;
+          esac
+        fi
         # A gate stays skipped only when its new check run was completed: if that update fails, the gate runs, and its child completes the check.
         # clearance-gate comes last: it is skipped only when every other gate is, because its input (the other gates' outcome) has then not changed.
         for g in $(jq -r '[to_entries[] | select(.value.a == "skip") | .key] | (map(select(. != "clearance-gate")) + map(select(. == "clearance-gate")))[]' <<<"${gates}"); do
@@ -187,13 +207,13 @@ spec:
           echo "skip ${g}: already green on ${REVISION:0:12}"
         done
         gates="$(jq -c 'with_entries(.value |= {id, a})' <<<"${gates}")"
-        # 4. S-1: with promotion on, a head that is not an image release has no image to promote: image-promotion is n/a
-        if [[ "${PROMOTION_ENABLED}" == true && "${kind}" != image-release ]]; then
+        # 4. S-1: with promotion on, a head that is not a release has no image to promote: image-promotion is n/a
+        if [[ "${PROMOTION_ENABLED}" == true && "${promotes}" == false ]]; then
           ip="$(check_name image-promotion)"
           if gh_ "${GITHUB_API}/repos/${OWNER}/${REPO}/commits/${REVISION}/check-runs?per_page=100&filter=all&check_name=$(enc "${ip}")" | jq -e '(.check_runs | length) > 0' >/dev/null 2>&1; then
             echo "image-promotion is already reported on ${REVISION:0:12}"
           else
-            check_post image-promotion completed neutral "n/a: not a release PR" "n/a: this is a ${kind} change, not an image release. There is no image to promote, so there is nothing for image-promotion to judge." "${REVISION}" "${PARENT}" >/dev/null \
+            check_post image-promotion completed neutral "n/a: not a release PR" "n/a: this is a ${kind} change, not a release. There is no image to promote, so there is nothing for image-promotion to judge." "${REVISION}" "${PARENT}" >/dev/null \
               && echo "image-promotion n/a posted" || { orch_log "could not post the image-promotion n/a check"; rc=1; }
           fi
         fi
