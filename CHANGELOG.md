@@ -8,7 +8,7 @@ Notable changes to Glidepath. Newest first.
 
 - `relayImage` was the one platform image still built and pinned by hand (`ghcr.io/<owner>/glidepath-relay:p4-48fca37`,
   no digest). `broker-image-ci.yaml` now builds `glidepath-relay` beside the interceptor: on a push to main it builds
-  each image whose source changed (a command's own directory rebuilds that image; `glidepath/broker/internal/`, `go.mod`,
+  each image whose source changed since the commit it is pinned to (a command's own directory rebuilds that image; `glidepath/broker/internal/`, `go.mod`,
   `go.sum`, the workflow and its `hack/ci/` scripts rebuild both), checks the manifest list holds amd64 and arm64, starts the relay
   by its pushed digest on both (non-root, read-only filesystem, answers `/healthz`; no cluster is needed, so it does not
   prove the relay can read a release record), and commits `sha-<short>@sha256:<digest>` to `relayImage` and

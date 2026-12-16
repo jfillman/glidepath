@@ -41,4 +41,33 @@ old="ghcr.io/example/glidepath-relay:sha-${c1:0:7}@${digest}"
 ( cd "${work}" && bash "${OLDPWD}/${pin}" v.yaml relayImage "${old}" "${c1}" >/dev/null ) && grep -qxF "relayImage: ${new}" "${work}/v.yaml" \
   && ok "pin-image.sh never replaces a newer pin with an older run's" || bad "pin-image.sh moved the pin backwards"
 grep -qxF "interceptorImage: x" "${work}/v.yaml" && ok "pin-image.sh leaves other keys alone" || bad "pin-image.sh touched another key"
+# A short id that names two commits: the older run must not win because git cannot pick one. The second commit with the same prefix is
+# made by a git stub, since finding a real one takes too long.
+mkdir "${work}/bin"; real_git="$(command -v git)"
+printf '#!/usr/bin/env bash\ncase "$*" in "rev-parse --disambiguate=%s") echo %s; echo %s;; *"%s^{commit}"*) exit 128;; *) exec %s "$@";; esac\n' \
+  "${c2:0:7}" "${c1}" "${c2}" "${c2:0:7}" "${real_git}" > "${work}/bin/git"; chmod +x "${work}/bin/git"
+( cd "${work}" && PATH="${work}/bin:${PATH}" bash "${OLDPWD}/${pin}" v.yaml relayImage "${old}" "${c1}" >/dev/null ) && grep -qxF "relayImage: ${new}" "${work}/v.yaml" \
+  && ok "pin-image.sh: an ambiguous pin is not replaced by an older run" || bad "pin-image.sh replaced an ambiguous pin"
+git -C "${work}" commit -q --allow-empty -m three && c3="$(git -C "${work}" rev-parse HEAD)"
+newer="ghcr.io/example/glidepath-relay:sha-${c3:0:7}@${digest}"
+( cd "${work}" && PATH="${work}/bin:${PATH}" bash "${OLDPWD}/${pin}" v.yaml relayImage "${newer}" "${c3}" >/dev/null ) && grep -qxF "relayImage: ${newer}" "${work}/v.yaml" \
+  && ok "pin-image.sh: ... and is replaced by a run that contains every commit it can mean" || bad "pin-image.sh kept an ambiguous pin forever"
+printf 'relayImage: ghcr.io/example/glidepath-relay:sha-%s@%s\n' 0000000 "${digest}" > "${work}/gone.yaml"
+( cd "${work}" && bash "${OLDPWD}/${pin}" gone.yaml relayImage "${newer}" "${c3}" >/dev/null ) && grep -qxF "relayImage: ${newer}" "${work}/gone.yaml" \
+  && ok "pin-image.sh replaces a pin whose commit is gone" || bad "pin-image.sh kept a pin whose commit is gone"
+# broker-images-changed.sh compares with the pinned commit, so the change of a push whose own run was dropped is still built.
+changed="../../hack/ci/broker-images-changed.sh"
+src="${work}/src"; mkdir -p "${src}/glidepath/broker/cmd/token-review-interceptor" "${src}/glidepath/broker/cmd/glidepath-relay"
+git -C "${src}" init -q; git -C "${src}" config user.email t@example.com; git -C "${src}" config user.name t
+step() { echo "$1" >> "${src}/$2"; git -C "${src}" add -A; git -C "${src}" commit -qm "$1"; }
+step base README; base="$(git -C "${src}" rev-parse --short HEAD)"
+printf 'interceptorImage: ghcr.io/example/i:sha-%s@%s\nrelayImage: ghcr.io/example/r:sha-%s@%s\nhandImage: ghcr.io/example/h:p4-48fca37\n' "${base}" "${digest}" "${base}" "${digest}" > "${src}/values.yaml"
+needs() { ( cd "${src}" && bash "${OLDPWD}/${changed}" "$1" push values.yaml "$2" ) && echo yes || echo no; }
+step docs README
+[[ "$(needs token-review-interceptor interceptorImage) $(needs glidepath-relay relayImage)" == "no no" ]] && ok "broker-images-changed.sh: no source change, no build" || bad "broker-images-changed.sh builds without a source change"
+[[ "$(needs glidepath-relay handImage)" == yes ]] && ok "broker-images-changed.sh: a hand-made pin builds" || bad "broker-images-changed.sh skips a hand-made pin"
+step "push B, whose run is dropped" glidepath/broker/cmd/token-review-interceptor/main.go
+[[ "$(needs token-review-interceptor interceptorImage) $(needs glidepath-relay relayImage)" == "yes no" ]] && ok "broker-images-changed.sh: only the changed command builds" || bad "broker-images-changed.sh: wrong image after push B"
+step "push C" glidepath/broker/cmd/glidepath-relay/main.go
+[[ "$(needs token-review-interceptor interceptorImage) $(needs glidepath-relay relayImage)" == "yes yes" ]] && ok "broker-images-changed.sh: the dropped push's change is still built" || bad "broker-images-changed.sh lost the dropped push's change"
 exit "${fail}"
