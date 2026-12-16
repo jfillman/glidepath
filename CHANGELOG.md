@@ -4,6 +4,13 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### cicd.yaml: build agents nodejs-24 and nodejs-26
+
+- `build.agent` accepts `nodejs-24` and `nodejs-26`. Node 26 and its image ship neither corepack nor yarn: a build that runs
+  `corepack enable` or `yarn` needs `nodejs-24`.
+- The names are baked into the toolbox image, so an app can use them once the toolbox image is rebuilt and `toolboxImage` is raised.
+- `tools/test_build_agents.py` checks that the schema, `catalog/lib/build-agents.env` and the reference name the same agents.
+
 ### broker-image-ci builds, tests and pins the relay image (`relayImage`)
 
 - `relayImage` was the one platform image still built and pinned by hand (`ghcr.io/<owner>/glidepath-relay:p4-48fca37`,
