@@ -734,7 +734,7 @@ ghcr.io/jfillman/glidepath-toolbox:latest .` + push (repo-root build context, se
 that Dockerfile's own header), same manual step as any other toolbox-script change,
 and any node with an already-cached `:latest` layer won't re-pull on its own.
 
-**Still not done**: rebuild+push three images - `ghcr.io/jfillman/glidepath-toolbox`
+**Still not done** (as of 2026-08; the relay and dora-exporter are since built and pinned by CI, `broker-image-ci.yaml` and `platform-images-ci.yaml`, see [installation.md](installation.md)): rebuild+push three images - `ghcr.io/jfillman/glidepath-toolbox`
 (bakes in the hook script AND `update-dora-metrics.yaml`'s step image),
 `ghcr.io/jfillman/glidepath-relay`, and
 `ghcr.io/jfillman/dora-exporter` (all `:latest`, all `imagePullPolicy: IfNotPresent` -

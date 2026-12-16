@@ -1,24 +1,96 @@
 name: broker-image-ci
 
-# GitHub-hosted runners cannot reach the clusters, so this workflow builds and pushes the interceptor image to
-# ghcr.io and commits its tag and digest (sha-<short>@sha256:<digest>) to charts/glidepath-control-plane/values.yaml
-# (interceptorImage); Argo CD's sync of the glidepath-control-plane Application rolls the Deployment. Tags are the
-# commit's short SHA, never "latest": a floating tag with IfNotPresent keeps serving a node's cached image. The digest
-# fixes the image bytes, so a git tag of Glidepath does too.
+# Builds the two images that come from glidepath/broker (the same Go module): the token-review interceptor
+# (cdevents-broker-auth, interceptorImage) and the release relay (glidepath-relay, relayImage, ADR-0021).
+#
+# Pull request: build both for both architectures without pushing (a broken Dockerfile or a cross-compile failure shows
+# before merge), run the relay's vet and tests, and start the relay image and ask it for /healthz. Read-only token.
+#
+# Main: build and push each image whose source changed since the commit it is pinned to
+# (hack/ci/broker-images-changed.sh: a command's own directory rebuilds that image; internal/, go.mod and go.sum
+# rebuild both), check both architectures are in the manifest list,
+# smoke-test the relay by its pushed digest on both (hack/ci/smoke-relay.sh), then commit the immutable
+# sha-<short>@sha256:<digest> pins to charts/glidepath-control-plane/values.yaml in one commit. Argo CD's sync of the
+# glidepath-control-plane Application rolls the Deployments. Tags are the commit's short SHA, never "latest": a floating
+# tag with IfNotPresent keeps serving a node's cached image. GitHub-hosted runners cannot reach the clusters, so
+# nothing here touches one.
+#
+# The package glidepath-relay must allow this repository to write to it (package settings, "Manage Actions access"): its
+# earlier images (p4-48fca37 and older) were pushed by hand. To go back to one, see docs/admin/installation.md.
 on:
+  pull_request:
+    paths:
+      - "glidepath/broker/cmd/token-review-interceptor/**"
+      - "glidepath/broker/cmd/glidepath-relay/**"
+      - "glidepath/broker/internal/**"
+      - "glidepath/broker/go.mod"
+      - "glidepath/broker/go.sum"
+      - "hack/ci/broker-images-changed.sh"
+      - "hack/ci/pin-image.sh"
+      - "hack/ci/smoke-relay.sh"
+      - ".github/workflows/broker-image-ci.yaml"
   push:
     branches: [main]
     paths:
       - "glidepath/broker/cmd/token-review-interceptor/**"
+      - "glidepath/broker/cmd/glidepath-relay/**"
       - "glidepath/broker/internal/**"
       - "glidepath/broker/go.mod"
       - "glidepath/broker/go.sum"
-  # By hand: rebuild and re-pin the interceptor without a source change (for example to prove a change to this
-  # workflow, which a push to it alone does not trigger).
+      - "hack/ci/broker-images-changed.sh"
+      - "hack/ci/pin-image.sh"
+      - "hack/ci/smoke-relay.sh"
+      - ".github/workflows/broker-image-ci.yaml"
+  # By hand: rebuild and re-pin both images without a source change.
   workflow_dispatch:
 
+# Pull requests: a newer push to the same branch replaces the run. Main: one pin run at a time, queued not cancelled
+# (each run still applies its pin onto the current main and retries, so it also holds against api-ci, platform-images-ci
+# and the other workflows that write to the same values.yaml, which have their own groups). GitHub keeps only the newest waiting
+# run; the changes of a run it drops are built by the next one, because the comparison starts at the pinned image's commit.
+concurrency:
+  group: broker-image-ci-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: glidepath/broker/go.mod
+      - name: go vet and go test (relay)
+        working-directory: glidepath/broker
+        run: |
+          go vet ./cmd/glidepath-relay/...
+          go test ./cmd/glidepath-relay/...
+      # QEMU only to run the arm64 relay in the smoke test below; the Dockerfiles cross-compile.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Build both images for both architectures (no push)
+        working-directory: glidepath/broker
+        run: |
+          set -euo pipefail
+          for cmd in token-review-interceptor glidepath-relay; do
+            docker buildx build --platform linux/amd64,linux/arm64 -f "cmd/${cmd}/Dockerfile" .
+          done
+      - name: Start the relay image and ask for /healthz
+        working-directory: glidepath/broker
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/${arch}" --load -f cmd/glidepath-relay/Dockerfile -t "glidepath-relay:ci-${arch}" .
+            "${GITHUB_WORKSPACE}/hack/ci/smoke-relay.sh" "glidepath-relay:ci-${arch}" "linux/${arch}" never
+          done
+
   build-and-deploy:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -29,33 +101,51 @@ jobs:
           fetch-depth: 0 # the bump step compares this commit with the one main runs
 
       # The fleet runs both arm64 and amd64 clusters: an amd64-only push crash-looped
-      # cdevents-broker-auth on the arm64 dev cluster (2026-10-09). The Dockerfile
-      # cross-compiles, so no QEMU is needed.
+      # cdevents-broker-auth on the arm64 dev cluster (2026-10-09). The Dockerfiles cross-compile, so building needs no
+      # QEMU; running the arm64 relay in the smoke test does.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
       - uses: docker/setup-buildx-action@v3
 
-      - name: Build and push interceptor image
-        id: image
+      - name: Build, push and smoke-test the changed images
+        id: images
+        env:
+          EVENT: ${{ github.event_name }}
         working-directory: glidepath/broker
         run: |
           set -euo pipefail
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
           sha_tag="sha-$(git rev-parse --short HEAD)"
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/glidepath-token-review-interceptor:${sha_tag}"
+          : > "${RUNNER_TEMP}/pins"
+          # command  image-name  values-key
+          while read -r cmd name key; do
+            "${GITHUB_WORKSPACE}/hack/ci/broker-images-changed.sh" "${cmd}" "${EVENT}" "${GITHUB_WORKSPACE}/charts/glidepath-control-plane/values.yaml" "${key}" || { echo "skip ${name}: unchanged"; continue; }
+            image="ghcr.io/${owner}/${name}:${sha_tag}"
+            docker buildx build --platform linux/amd64,linux/arm64 --push -f "cmd/${cmd}/Dockerfile" -t "${image}" .
 
-          docker buildx build --platform linux/amd64,linux/arm64 --push \
-            -f cmd/token-review-interceptor/Dockerfile -t "${image}" .
+            # Refuse to bump the deployed tag to an image missing an arch a cluster runs on.
+            archs=$(docker buildx imagetools inspect "${image}" --format '{{json .Manifest}}' | jq -r '[.manifests[].platform.architecture | select(. != "unknown")] | sort | join(",")')
+            echo "pushed ${image} for ${archs}"
+            [ "${archs}" = "amd64,arm64" ] || { echo "expected amd64,arm64, got ${archs}"; exit 1; }
 
-          # Refuse to bump the deployed tag to an image missing an arch a cluster runs on.
-          archs=$(docker buildx imagetools inspect "${image}" --format '{{json .Manifest}}' | jq -r '[.manifests[].platform.architecture | select(. != "unknown")] | sort | join(",")')
-          echo "pushed ${image} for ${archs}"
-          [ "${archs}" = "amd64,arm64" ] || { echo "expected amd64,arm64, got ${archs}"; exit 1; }
+            # The digest of the pushed manifest list, read back from the registry, not from the local build.
+            digest="$(docker buildx imagetools inspect "${image}" --format '{{json .Manifest}}' | jq -r '.digest')"
+            [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no usable digest for ${image}: '${digest}'"; exit 1; }
 
-          # The digest of the pushed manifest list, read back from the registry, not from the local build.
-          digest="$(docker buildx imagetools inspect "${image}" --format '{{json .Manifest}}' | jq -r '.digest')"
-          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no usable digest for ${image}: '${digest}'"; exit 1; }
-          echo "pinned ${image}@${digest}"
-          echo "image=${image}@${digest}" >> "$GITHUB_OUTPUT"
+            # What was pushed, by digest, on each architecture, before anything is pinned to it.
+            if [ "${cmd}" = glidepath-relay ]; then
+              for arch in amd64 arm64; do
+                "${GITHUB_WORKSPACE}/hack/ci/smoke-relay.sh" "${image}@${digest}" "linux/${arch}" always
+              done
+            fi
+            echo "pinned ${image}@${digest}"
+            echo "${key} ${image}@${digest}" >> "${RUNNER_TEMP}/pins"
+          done <<'EOF2'
+          token-review-interceptor glidepath-token-review-interceptor interceptorImage
+          glidepath-relay glidepath-relay relayImage
+          EOF2
 
       # Deliberately a plain commit straight to main, not a PR - this is the platform's
       # own control-plane component, not a tenant app going through the release-PR
@@ -65,12 +155,11 @@ jobs:
       #
       # Applied to main as it is now, not to this run's commit, as api-ci.yaml does: a merge or another image's bump
       # landing during the build made a plain push fail, and the lab kept the old broker (2026-12-15, #351). An image
-      # older than the one main already runs is not set.
-      - name: Bump deployed tag in glidepath-control-plane's own values.yaml
-        env:
-          IMAGE: ${{ steps.image.outputs.image }}
+      # older than the one main already runs is not set (hack/ci/pin-image.sh, per key).
+      - name: Pin the new tags and digests in glidepath-control-plane's values.yaml
         run: |
           set -euo pipefail
+          [ -s "${RUNNER_TEMP}/pins" ] || { echo "nothing to pin"; exit 0; }
           values=charts/glidepath-control-plane/values.yaml
           mine="$(git rev-parse HEAD)"
           git config user.name "github-actions[bot]"
@@ -81,18 +170,16 @@ jobs:
               continue
             fi
             git checkout -q -B bump origin/main
-            current="$(sed -n 's|^interceptorImage: .*:sha-||p' "${values}" | sed 's|@.*||')"
-            if [[ -n "${current}" ]] && git cat-file -e "${current}^{commit}" 2>/dev/null \
-              && ! git merge-base --is-ancestor "${current}" "${mine}"; then
-              echo "main already runs sha-${current}, which this run's commit does not contain; leaving interceptorImage alone"
-              exit 0
-            fi
-            sed -i "s|^interceptorImage: .*|interceptorImage: ${IMAGE}|" "${values}"
+            # The script that ran on this run's commit, not whatever main has since become.
+            git show "${mine}:hack/ci/pin-image.sh" > "${RUNNER_TEMP}/pin-image.sh"
+            while read -r key image; do
+              bash "${RUNNER_TEMP}/pin-image.sh" "${values}" "${key}" "${image}" "${mine}"
+            done < "${RUNNER_TEMP}/pins"
             if git diff --quiet; then
-              echo "interceptorImage is already ${IMAGE}"
+              echo "already pinned"
               exit 0
             fi
-            git commit -s -qam "Bump cdevents-broker-auth image to ${IMAGE}"
+            git commit -s -qam "Pin $(cut -d' ' -f1 "${RUNNER_TEMP}/pins" | paste -sd, - | sed 's/,/, /g') to sha-$(git rev-parse --short "${mine}") (multi-arch)"
             if git push -q origin HEAD:main; then
               exit 0
             fi
