@@ -178,7 +178,7 @@ jobs:
               echo "already pinned"
               exit 0
             fi
-            git commit -qam "Pin $(cut -d' ' -f1 "${RUNNER_TEMP}/pins" | paste -sd, - | sed 's/,/, /g') to sha-$(git rev-parse --short "${mine}") (multi-arch)"
+            git commit -s -qam "Pin $(cut -d' ' -f1 "${RUNNER_TEMP}/pins" | paste -sd, - | sed 's/,/, /g') to sha-$(git rev-parse --short "${mine}") (multi-arch)"
             if git push -q origin HEAD:main; then
               exit 0
             fi
