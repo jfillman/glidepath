@@ -135,6 +135,14 @@ spec:
               pipelinesAsCode:
                 {{- toYaml . | nindent 16 }}
               {{- end }}
+              # How every app's gitops repository runs its pull request gates (GO-4). Both keys are always forwarded, so a tenant's cicd.yaml, which
+              # is a Helm value file here, cannot set either one.
+              {{- $gates := dict "mode" "fanout" "parallelism" 3 }}
+              {{- range $k := list "mode" "parallelism" }}
+              {{- if not (kindIs "invalid" (index ($.Values.gates | default dict) $k)) }}{{ $_ := set $gates $k (index $.Values.gates $k) }}{{ end }}
+              {{- end }}
+              gates:
+                {{- toYaml $gates | nindent 16 }}
               {{- with (.Values.aws | default dict).accountId }}
               # The fleet's AWS account (clusters.yaml aws:): glidepath-app's cloud deploy identity.
               cloudIdentity:

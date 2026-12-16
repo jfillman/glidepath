@@ -214,6 +214,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
       - run: charts/glidepath-catalog/tests/onboarding_resync_decision_test.sh
+      - run: pip install pyyaml
+      - run: charts/glidepath-catalog/tests/gates_mode_resync_test.sh
 
   # propose-resync (CG-10): the resync stamp is one line of cicd.yaml on a branch of its own, in a PR a person merges; never a push to main.
   propose-resync:
@@ -359,6 +361,8 @@ jobs:
       - uses: azure/setup-helm@v4
       - run: pip install pyyaml
       - run: python3 charts/glidepath-catalog/tests/gate_orchestrator_test.py
+      # GO-4: the advice text per mode, and the resync that switches a repository
+      - run: python3 charts/glidepath-catalog/tests/gates_mode_retest_advice_test.py
 
   # The flow slug's word lists: 256 x 256, no duplicates, and the chain-id -> slug
   # mapping Tower's mirror (src/tekton/chainSlug.ts) is pinned to.
