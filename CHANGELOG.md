@@ -4,6 +4,13 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### Bot commits carry a DCO sign-off (glidepath#343)
+
+- Every commit the platform makes with `git commit` now has a `Signed-off-by:` trailer with the bot's own name and address, so the `dco` check
+  passes on the pull requests the bots open: the onboarding re-sync, the governance-check re-sync, the first-image deploy commit, the resync
+  stamp, the release and rollback commits and the manifest bump (all in the catalog), and the image-pin commits the CI workflows push to main.
+  New `commit_signoff_test.py` fails when any commit step lacks it. Commits made through the GitHub API are unchanged: GitHub signs them for the
+  App and `dco` exempts them.
 ### glidepath-app: `gates.mode` and the `gates-` gitops template (gate orchestration GO-4)
 
 - New value `gates.mode` (`fanout` default, `orchestrated`; any other value fails the render) and `gates.parallelism` (1-99, default 3). In
