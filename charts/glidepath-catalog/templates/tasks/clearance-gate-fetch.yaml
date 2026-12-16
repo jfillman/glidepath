@@ -214,7 +214,7 @@ spec:
         eval "${RELEASE_BASE_LIB}"
         {{- include "glidepath-catalog.inputGuards" . | nindent 8 }}
         : > /work/plan.txt
-        FETCHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"  # when this run read the PR: orders it against another run of the same release (join-release)
+        FETCHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"  # orders two runs of one release (join-release)
         # The plan's shape: version 2 has a fifth column, base_chart (render-manifests refuses a version it does not know).
         echo 2 > /work/plan.version
         : > /work/declared.txt
@@ -426,7 +426,7 @@ spec:
             [[ -n "${DEFAULT_COMMIT+x}" ]] || DEFAULT_COMMIT="$(resolve_rev "${DEFAULT_CHART_REPO_URL}" "${DEFAULT_CHART_REVISION}")"
             CHART_COMMIT="${DEFAULT_COMMIT}"; return 0
           fi
-          # No targetRevision (only a cicd.yaml chart can lack one): main is fetched, the record gets no revision, join-release keeps no inputs (docs).
+          # no targetRevision (cicd.yaml only): main is fetched, no revision recorded, so no render inputs (docs)
           repo_url="$(echo "${res}" | jq -r .repoURL)"; rev="$(echo "${res}" | jq -r '.targetRevision // "main"')"
           # the fetch below carries credentials: only from the hosts the platform names, with plain revision, path and chart names (checked before
           # the cache is asked, so a cached directory is never handed to coordinates this check would refuse)
@@ -599,7 +599,7 @@ spec:
                  gateChart: ($cr.head // null), baseChart: ($cr.base // null), cicdChart: $res,
                  applicationChart: (if $pin == {} then null else $pin end),
                  pinSource: {head: "git", base: ($cr.basePin // "git")}, baseRecord: ($cr.baseRecord // ""), baseWhy: ($cr.baseWhy // ""),
-                 # W-25: what the head side was rendered with, for the release record (join-release): chart, commit, injected values; `at` orders runs
+                 # W-25: what the head side was rendered with, for the release record (join-release)
                  releaseInputs: ({at: $at, chart: (($cr.head // {}) + {resolvedCommit: ($cr.headCommit // "")} | with_entries(select(.value != null and .value != "")))}
                    + (if ($cr.inject.head // false) then {serviceNamespacePattern: "{type}-{app}-{env}"}
                         + ({namespace: ($block.namespace // ""), instrumentation: ($block.instrumentation // ""), runtime: $rt} as $o
