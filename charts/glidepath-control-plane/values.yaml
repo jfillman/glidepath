@@ -2,7 +2,7 @@
 
 # The shared toolbox image every hook Job and bash-based Task uses. Keep it equal to glidepath-catalog's and
 # glidepath-app's toolboxImage: toolbox-image-ci sets all three (docs/admin/toolbox-image.md). Override it to use your own published copy.
-toolboxImage: ghcr.io/jfillman/glidepath-toolbox:sha-06e3296@sha256:86820a762e4d65863fce5d33f2ce1fa769cbb37631c874069560431af3f890cd
+toolboxImage: ghcr.io/jfillman/glidepath-toolbox:sha-37eebaf@sha256:70a8b0a7046fd7016fd41312a8b137b7940c6b3a7bc22e2cf7d88ec6db94072f
 
 # The one shared namespace Testkube CE installs into (CE cannot run workflows in other namespaces;
 # executionNamespaces is a Pro/Enterprise feature). Keep it equal to glidepath-app's testkubeNamespace.
