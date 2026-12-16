@@ -218,6 +218,12 @@ is that a resync pull request's own checks run the files on `main`, not the ones
 request to `main` (change-aware release gates, CG-8), a resync PR runs all of them on the files already on `main`, and each reports n/a: it
 changes nothing deployable. Details: docs/admin/security.md.
 
+**Switching `gates.mode`.** The gitops half delivers the file set the mode names (`delivered.txt` in orchestrated mode, every file of the ConfigMap
+otherwise) and removes the marker-carrying `pull-request-*.yaml` files it no longer delivers: one resync PR adds `pull-request-gates.yaml` and deletes
+the eleven per-gate files, and the reverse on the way back. The PR is judged by `.tekton/` on `main` (`gitopsRepoProvenance: default_branch`, which
+orchestrated mode requires), so it can merge in both directions. Details and the order of the steps:
+[release-guardrails.md](release-guardrails.md#switching-modes-gatesmode).
+
 The gitops step's last log line is one of two facts, each with its count:
 
 - `gitops repo: N of M template files differ from .tekton/ (...) - opening the resync PR`

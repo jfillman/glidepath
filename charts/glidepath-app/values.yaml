@@ -353,6 +353,19 @@ pipelinesAsCode:
   # repository and extraGitopsRepos are never changed. The control plane forwards the cluster's setting (apron: glidepath.gitopsPipelineProvenance).
   gitopsRepoProvenance: null
 
+# How the gitops repository's pull request gates run (docs/admin/release-guardrails.md, "Orchestrated mode"; spec GO-4).
+#   mode: fanout (the default)   one Pipelines-as-Code PipelineRun per gate, `.tekton/pull-request-<gate>.yaml` (eleven files), as ever.
+#         orchestrated           one run per pull request, `gates-`, from `.tekton/pull-request-gates.yaml`, which runs the catalog Pipeline
+#                                gate-orchestrator; the onboarding resync adds that file and removes the eleven per-gate ones (and the reverse
+#                                when a repository goes back to fanout). Any other value fails the render.
+#   parallelism: at most this many gate child runs at once in orchestrated mode, a whole number from 1 to 99 (default 3).
+# A cluster setting, not an app's: cicd.yaml cannot carry it (the schema refuses the key); the control plane forwards the cluster's value
+# (apron: glidepath.gateMode, glidepath.gateParallelism). Orchestrated mode needs pipelinesAsCode.gitopsRepoProvenance: default_branch, or the
+# resync pull request that switches a repository could not report the checks its main requires: the render fails without it.
+gates:
+  mode: fanout
+  parallelism: 3
+
 # Placeholder only - a real install MUST override every field here via
 # `-f platform-identity.yaml`. Left empty rather than a fake example so an accidental
 # install without that file fails loudly instead of deploying to a plausible-looking

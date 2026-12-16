@@ -415,9 +415,10 @@ The gates are the cluster's effective registry (with Clearance's App, `agent-ide
 
 ## Orchestrated mode (gate orchestration, GO-3)
 
-> Status: the catalog ships the pieces (the Pipeline, three Tasks, the identity and the admission policies). **Nothing starts them**
-> until a repository's gitops template does (GO-4) and a cluster chooses `gates.mode: orchestrated`. Fan-out mode, one PaC
-> PipelineRun per gate, stays the default and is unchanged: nothing in it reads anything below.
+> Status: the catalog ships the pieces (the Pipeline, three Tasks, the identity and the admission policies) and, since GO-4, glidepath-app
+> ships the gitops template and the `gates.mode` value that starts them. A cluster is on **fan-out** (one PaC PipelineRun per gate, the
+> default, unchanged) until its setting says `orchestrated` and each repository's onboarding resync PR has merged
+> ([Switching modes](#switching-modes-gatesmode)).
 
 In fan-out mode a pull request starts one PipelineRun per gate (`sast-`, `sbom-`, ..., `clearance-gate-`), each classifying the
 head again, each reporting through PaC's GitHub App, and `clearance-gate-` waiting for the others' check runs. In orchestrated mode
@@ -478,11 +479,17 @@ not satisfied. glidepath-api itself reads no check runs: its ledger is what the 
 reads the ledger entry (`n/a`) first and falls back to the check. The readers do not learn the platform App's id (the chart has no such
 value), so the check is the classification, not the App.
 
-**Advice text.** The report and PR comment of `clearance-gate` still say `/retest clearance-gate-`. In this mode that comment starts
-no run (the PaC template for `clearance-gate-` does not exist); `/retest gates-` is the right one, and it re-runs `clearance-gate`
-because its check is not green. The text lives in eight places of `clearance-gate.yaml`, `clearance-gate-fetch.yaml`,
-`comment-pr-check-result.yaml` and `clearance-gate.md`; making it mode-aware needs the mode passed to the child (GO-4, with
-`gates.mode`).
+**Advice text.** What a gate tells the reader to type depends on the mode, because `/retest <gate>-` starts something only where a PaC
+template for that gate exists. A gate run that is a child of a `gates-` run carries the label `hangar.io/gates-run` (set by
+`run-gates`); Tekton copies a PipelineRun's labels to its TaskRuns and pods, and the steps that print a command read the label through the
+downward API (`GATES_RUN`, helper `glidepath-catalog.gatesRunEnv`). Fan-out: no label, and every text is exactly what it was
+(`/retest clearance-gate-`, `/retest sast-`, ...). Orchestrated: the label is there, and the same texts say `/retest gates-`. That covers
+`clearance-gate`'s register and report steps (the "other checks have not finished" and "holding" texts, and the jq-built source section),
+and `comment-pr-check-result`: its "To retry" line, every gate's recommendation, the log excerpt it quotes, and the warnings of its
+promotion and ledger steps (`retest_fix` rewrites any `/retest <gate>-` in a gate's own advice). `/retest gates-` re-runs only the gates
+that are not already green. Not changed: the promote Pipeline's failure comment (`/retest <gate>-` "for any gate"), the PR description
+`open-release-pr` writes, and the Task logs of `itsm-gate`, `api-compat-gate` and `qa-gate`, which run where the repository's mode is not known
+to them; their comments are corrected on the way out by `comment-pr-check-result`, their raw logs are not.
 
 **Retest.** Re-running `gates-` on the same head skips a gate when two things hold: glidepath-api's gate ledger says `success` for
 it on that commit (`gate-plan`'s `headVerdicts`), and its **newest** check run **of the platform App** on that commit is a
@@ -514,6 +521,57 @@ child (start, or cancel); and no run, TaskRun or pod may name the account unless
 **Reading a failure.** A red `Glidepath / <gate>-` check names the child run (`<gates-run>-<gate>-xxxxx`) in its summary:
 `kubectl get pipelinerun <child>` and its TaskRuns as for any gate. A gate stuck `queued` means `run-gates` has not reached it (look at
 its step log) or died: `finalize` closes it when the run ends.
+
+## Switching modes (`gates.mode`)
+
+`gates.mode` is a cluster setting (glidepath-app values `gates.mode`, `gates.parallelism`; the control plane forwards its own `gates`
+values to every app, Apron sets them from `cluster.yaml`). `fanout` is the default; any other value than `fanout` or `orchestrated` fails the
+render. `gates.parallelism` (1 to 99, default 3) becomes the `parallelism` parameter of the `gates-` run and so of the `gate-orchestrator`
+Pipeline. `cicd.yaml` cannot carry either (the schema refuses the key).
+
+**The files.** Fan-out delivers `.tekton/pull-request-<gate>.yaml` for the eleven gates (`sast`, `image-scan`, `provenance`, `sbom`, `values`,
+`itsm`, `api-compat`, `qa`, `policy-validation`, `clearance-gate`, `agent-gates`) and `pull-request-merged.yaml`. Orchestrated delivers
+`pull-request-gates.yaml` (generateName `gates-`, the CG-8 trigger shared with the per-gate templates, `cancel-in-progress`, run as
+`gate-orchestrator`, `timeouts` tasks 130m / finally 10m / pipeline 140m: `plan` 10m, `run-gates` 1h50m, `finalize`) and `pull-request-merged.yaml`.
+The orchestrated template lives in `files/onboarding-templates/gitops-repo-orchestrated/`; in orchestrated mode the template ConfigMap holds
+both sets and `delivered.txt` names the two files the gitops repository receives (the per-gate templates stay in it because the onboarding
+task builds a cloud app's pin-gate files from them). Fan-out's ConfigMap is unchanged byte for byte. The Repository CR's `concurrency_limit`
+is unchanged and counts `gates-` runs.
+
+**The resync.** `deliver-onboarding-files` (the gitops half) removes a `.tekton/pull-request-*.yaml` whose first line is a `# BOILERPLATE` or
+`# STUB` marker (or names "The real `<gate>` gate") and that it no longer delivers; that was already so for a retired gate. So the same single
+`onboarding-resync` PR adds `pull-request-gates.yaml` and deletes the eleven per-gate files when a repository goes to orchestrated, and the
+reverse when it goes back (`pull-request-gates.yaml` starts with `# BOILERPLATE`). It never deletes `pull-request-merged.yaml` (delivered in
+both modes), a file without the marker, a file not named `pull-request-*.yaml`, or any other file in the repository. A file a team added
+with a copied `# BOILERPLATE` first line and a `pull-request-` name is, as before, taken for the platform's own. With
+`clearanceChecks`, `pull-request-agent-gates.yaml` is not delivered in either mode, so the PR deletes ten files, not eleven.
+`tests/gates_mode_resync_test.sh` runs the step against a local origin with the ConfigMap each mode renders.
+
+**The resync PR must be able to merge, in both directions.** Its checks come from the `.tekton/` files PaC runs for it: by default the PR's
+**head** (`pipelinerun_provenance: source`), which for the switching PR would be the new file set. Going to orchestrated, the head runs only
+`gates-`, whose checks the platform App posts, while the ruleset on `main` still requires the PaC App's per-gate checks; going back, the head
+runs the per-gate files while the ruleset requires the platform App's. Neither could report what `main` requires. With
+`pipelinesAsCode.gitopsRepoProvenance: default_branch` PaC builds every run from `.tekton/` on **main**, so the switching PR is judged by
+the files `main` and its ruleset already agree on, and every required check reports on it; it is mergeable in both directions (the
+required check names do not change). That is why orchestrated mode fails the render without `default_branch`
+(`glidepath-app.gatesMode`). The cost is the known one (security.md): a resync PR's own checks do not test the files it delivers.
+
+**Order (GO-5, GV-1).** Resync PR merged, then the ruleset script rebinds the required checks to the platform App (the script's guard, GO-5,
+refuses a ruleset `main` cannot report). Between those two steps a pull request to the repository starts `gates-`, which the PaC-bound
+required checks do not accept: merge the resync PR and run the script back to back, one repository at a time, and do not open other PRs there
+in between. The reverse switch has the same gap in the other direction.
+
+**`cancel-in-progress` and `concurrency_limit` (found in PaC v0.52.0).** `pull-request-gates.yaml` carries
+`pipelinesascode.tekton.dev/cancel-in-progress: "true"`. PaC honours it on a `pull_request` event: when a newer run of the same name
+(`gates-`) starts for the same pull request and source branch, it patches the older runs to `CancelledRunFinally`
+(`pkg/pipelineascode/cancel_pipelineruns.go`, `cancelInProgressMatchingPipelineRun`); the older run's `finalize` then cancels its children and
+closes its check runs `cancelled`. **But** the same function returns the error "cancel in progress is not supported with concurrency limit" when
+the Repository CR has `concurrency_limit` above 0, and cancels nothing (PaC logs the error as an event on the Repository). The lab sets
+`concurrency_limit` (3) on `gitops-<app>`. So on a repository with a limit the annotation does nothing, and an older `gates-` run is
+superseded only the way the orchestrator itself notices: `run-gates` reads the head every 30 seconds and cancels its own children when it moved,
+but the older `gates-` run itself runs on until then and holds a queue slot. The spec keeps `concurrency_limit` as it is; dropping it on the
+gitops repository for orchestrated mode, or setting `gitopsRepoConcurrencyLimit` to unset, is the other way (the orchestrator caps its own
+children, and there is one PaC run per pull request). That is an owner's decision, not made here.
 
 ## Current gates
 
