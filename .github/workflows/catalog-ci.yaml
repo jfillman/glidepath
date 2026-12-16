@@ -28,6 +28,7 @@ on:
       - "charts/glidepath-app/files/onboarding-templates/app-repo/push-propose-merge-check.yaml"
       - "charts/glidepath-app/files/onboarding-templates/**"
       - "hack/apply-guardrail-ruleset.sh"
+      - "hack/apply-agent-gates-ruleset.sh"
       - "hack/lab/**"
       - "catalog/toolbox/github-web-flow.asc"
   push:
@@ -46,6 +47,7 @@ on:
       - "charts/glidepath-app/files/onboarding-templates/app-repo/push-propose-merge-check.yaml"
       - "charts/glidepath-app/files/onboarding-templates/**"
       - "hack/apply-guardrail-ruleset.sh"
+      - "hack/apply-agent-gates-ruleset.sh"
       - "hack/lab/**"
       - "catalog/toolbox/github-web-flow.asc"
 
@@ -283,6 +285,8 @@ jobs:
       - uses: azure/setup-helm@v4
       - run: pip install pyyaml
       - run: charts/glidepath-catalog/tests/gate_required_test.sh
+      # The ruleset script's modes and guard (GO-5), against a stubbed gh: no network.
+      - run: charts/glidepath-catalog/tests/apply_ruleset_guard_test.sh
 
   # Change-aware release gates, CG-3 (docs/admin/release-guardrails.md "Change kinds"): every gate Pipeline's classify step,
   # `when`s and not-applicable task; the classify StepAction against a fake glidepath-api for every kind (narrowing, fail

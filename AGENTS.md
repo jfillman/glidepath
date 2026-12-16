@@ -36,8 +36,8 @@ Glidepath is Hangar's CI/CD engine: Tekton and Pipelines-as-Code, driven by one 
 - Read the failure, change the file, retry at most three times, then stop and report.
 
 ## Changing this repo
-- `schemas/cicd.schema.json` changed: rebuild the toolbox image and bump `toolboxImage` in
-  `charts/glidepath-catalog/values.yaml` (the image bakes the schema in), then regenerate the contract.
+- `schemas/cicd.schema.json` changed: regenerate the contract. The toolbox image bakes the schema in; `toolbox-image-ci` rebuilds
+  it and raises `toolboxImage` after the merge, so the pipelines use the change only when that run is done.
 - `schemas/cicd.meta.yaml`, `releaseGuardrails` or `api/openapi.yaml` changed: run
   `python3 tools/gen_contract.py` and commit the regenerated contract. CI runs it with `--check`.
 - Run `python3 tools/test_glidepath_validate.py` for any change under `tools/` or `schemas/`.
