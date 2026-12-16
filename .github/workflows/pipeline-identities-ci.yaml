@@ -12,6 +12,7 @@ on:
       - "charts/glidepath-control-plane/**"
       - "hack/ci/pin-image.sh"
       - "hack/ci/broker-images-changed.sh"
+      - "hack/ci/image-changed.sh"
       - ".github/workflows/pipeline-identities-ci.yaml"
   push:
     branches: [main]
@@ -21,6 +22,7 @@ on:
       - "charts/glidepath-control-plane/**"
       - "hack/ci/pin-image.sh"
       - "hack/ci/broker-images-changed.sh"
+      - "hack/ci/image-changed.sh"
       - ".github/workflows/pipeline-identities-ci.yaml"
 
 jobs:

@@ -70,4 +70,18 @@ step "push B, whose run is dropped" glidepath/broker/cmd/token-review-intercepto
 [[ "$(needs token-review-interceptor interceptorImage) $(needs glidepath-relay relayImage)" == "yes no" ]] && ok "broker-images-changed.sh: only the changed command builds" || bad "broker-images-changed.sh: wrong image after push B"
 step "push C" glidepath/broker/cmd/glidepath-relay/main.go
 [[ "$(needs token-review-interceptor interceptorImage) $(needs glidepath-relay relayImage)" == "yes yes" ]] && ok "broker-images-changed.sh: the dropped push's change is still built" || bad "broker-images-changed.sh lost the dropped push's change"
+# Exit 1 alone means unchanged. A question that cannot be answered is 2, which both workflows fail on.
+code() { ( cd "${src}" && bash "${OLDPWD}/$1" "${@:2}" >/dev/null 2>&1 ); echo $?; }
+any="../../hack/ci/image-changed.sh"
+[[ "$(code "${any}" push values.yaml relayImage '^nothing/') $(code "${any}" push values.yaml relayImage '^glidepath/broker/')" == "1 0" ]] \
+  && ok "image-changed.sh: 1 unchanged, 0 changed" || bad "image-changed.sh: wrong code for changed or unchanged"
+[[ "$(code "${any}" push missing.yaml relayImage x) $(code "${any}" push values.yaml noSuchImage x) $(code "${any}" push values.yaml relayImage '(') $(code "${any}" push values.yaml relayImage)" == "2 2 2 2" ]] \
+  && ok "image-changed.sh: a missing file, key or argument and a bad expression are errors, not 'unchanged'" || bad "image-changed.sh reports an error as unchanged"
+[[ "$(code "${changed}" glidepath-relay push missing.yaml relayImage)" == 2 ]] && ok "broker-images-changed.sh passes the error on" || bad "broker-images-changed.sh hides an error"
+[[ "$(code "${any}" workflow_dispatch values.yaml relayImage '^nothing/')" == 0 ]] && ok "image-changed.sh: a manual run builds" || bad "image-changed.sh: a manual run does not build"
+for wf in broker-image-ci platform-images-ci; do
+  f="../../.github/workflows/${wf}.yaml"
+  grep -q 'changed.sh' "${f}" && grep -qF '1) echo "skip ${name}: unchanged"; continue;; *) echo "::error::' "${f}" && ! grep -qF '|| { echo "skip' "${f}" \
+    && ok "${wf} skips on 1 only" || bad "${wf} can skip an image on an error"
+done
 exit "${fail}"
