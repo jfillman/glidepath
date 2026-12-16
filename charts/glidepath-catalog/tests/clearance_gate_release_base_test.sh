@@ -39,6 +39,7 @@ C_OLD="$(printf '%040x' 4660)"; C_MID="$(printf '%040x' 9029)"; C_NEW="$(printf 
 cat > "$d/stubs.sh" <<'STUBS'
 kubectl() { echo "$*" >> "${KLOG}"; [[ -z "${KFAIL:-}" ]] || return 1; cat "${RECORDS}"; }
 repo_auth() { CLONE_URL="$1.git"; }
+git_auth_clear() { :; }
 with_retry() { shift 2; "$@"; }  # with_retry <n> -- <command>
 git() { # -C <dir> <verb> ...
   local dir="$2" verb="$3"
@@ -57,7 +58,8 @@ rec() { # <name> <state> <healthyAt> <inputs JSON, or "" for none, or raw:<text>
     + (if $i == "" then {} elif ($i | startswith("raw:")) then {renderInputs: ($i | ltrimstr("raw:"))} else {renderInputs: $i} end))}'
 }
 inputs() { # <commit> <tag> [extra]: render inputs as join-release writes them
-  jq -nc --arg c "$1" --arg t "$2" --argjson x "${3:-{\}}" '{chart: {repoURL: "'${REPO}'", path: "'${CP}'", targetRevision: $t, resolvedCommit: $c},
+  local extra='{}'; [[ $# -lt 3 ]] || extra="$3"
+  jq -nc --arg c "$1" --arg t "$2" --argjson x "${extra}" '{chart: {repoURL: "'${REPO}'", path: "'${CP}'", targetRevision: $t, resolvedCommit: $c},
     serviceNamespacePattern: "{type}-{app}-{env}", observability: {namespace: "obs", instrumentation: "obs/auto", runtime: "java"}} + $x'
 }
 facts() { # <default chart revision>
@@ -67,20 +69,20 @@ facts() { # <default chart revision>
 # plan <scenario> <records JSON items, as a JSON array> [VAR=value ...]: the loop for one environment (prod) on cluster hangar-prod; the head is the
 # cluster's current default chart ($CURRENT, fetched), cicd.yaml says nothing
 plan() {
-  local W="$d/$1" items="$2"; shift 2
+  local name="$1" W="$d/$1" items="$2"; shift 2
   rm -rf "${W}"; mkdir -p "${W}/policies" "${W}/observability" "${W}/repo" "${W}/base"
   : > "${W}/policies/unreadable"; : > "${W}/plan.txt"; : > "${W}/declared.txt"; : > "${W}/observability/dev-values.yaml"; : > "${W}/commits"; : > "${W}/klog"
   facts "${CURRENT}" > "${W}/policies/hangar-prod.facts.json"
   jq -nc --argjson i "${items}" '{items: $i}' > "${W}/records.json"
   echo 'hangar-prod|prod' > "${W}/envs.txt"
   sed "s#/work#${W}#g" "$d/loop.sh" > "${W}/loop.sh"
-  ( cd "${W}" && env "$@" CLEARANCE_URL=http://clearance APP_NAME=app NAMESPACE=app-app-cicd dev_cluster="" runtime="" RECORDS="${W}/records.json" KLOG="${W}/klog" COMMITS="${W}/commits" FETCHED="${W}/fetched" \
+  ( cd "${W}" && env "$@" WDIR="${W}" cicd="deploy: {}" CLEARANCE_URL=http://clearance APP_NAME=app NAMESPACE=app-app-cicd dev_cluster="" runtime="" RECORDS="${W}/records.json" KLOG="${W}/klog" COMMITS="${W}/commits" FETCHED="${W}/fetched" \
       DEFAULT_CHART_REPO_URL=${REPO} DEFAULT_CHART_PATH=${CP} DEFAULT_CHART_REVISION=${BAKED} \
-      bash -c 'set -euo pipefail; eval "${PROTECTION_LIB}"; source "$2"; source "$3"; eval "${RELEASE_BASE_LIB}"; envs_json="[]"
+      bash -c 'set -euo pipefail; eval "${PROTECTION_LIB}"; source "$2"; source "$3"; eval "$(sed "s#/work#${WDIR}#g" <<<"${RELEASE_BASE_LIB}")"; envs_json="[]"
         fetch_repo() { mkdir -p "$3"; echo "$1@$2" >> "${FETCHED}"; echo "$2" > "$3/.rev"; }
         source "$1"' _ "${W}/loop.sh" "$d/guards.sh" "$d/stubs.sh" ) > "${W}/plan.log" 2>&1
   echo $? > "${W}/rc"
-  [[ "$(cat "${W}/rc")" == 0 ]] || { echo "FAIL $1: the loop failed: $(tail -5 "${W}/plan.log")"; fail=1; }
+  [[ "$(cat "${W}/rc")" == 0 ]] || { echo "FAIL ${name}: the loop failed: $(tail -5 "${W}/plan.log")"; fail=1; }
 }
 res() { jq -r "$2" "$d/$1/chart-resolved/hangar-prod__prod.json"; }
 inp() { jq -r "$2" "$d/$1/observability/hangar-prod__prod.inputs.json"; }
@@ -90,7 +92,7 @@ T_OLD=2026-12-01T10:00:00Z; T_MID=2026-12-08T10:00:00Z; T_NEW=2026-12-14T10:00:0
 # ---- 1. the newest healthy record is the base ----
 plan older "[$(rec release-tracking-r1 healthy ${T_OLD} "$(inputs ${C_OLD} v0.3.173)"), $(rec release-tracking-r2 proposed '' "$(inputs ${C_NEW} ${CURRENT})")]"
 expect "1. the base chart is the recorded one, the head the cluster's current default" "$(cut -d'|' -f3,5 "$d/older/plan.txt" | sed "s#$d/older/charts/#own:#g")" "own:1/${CP}|own:2/${CP}"
-expect "1. the recorded commit is what is fetched (not its tag)" "$(sed 's#.*@##' "$d/older/fetched" | paste -sd' ' -)" "${CURRENT} ${C_OLD}"
+expect "1. the recorded commit is what is fetched (not its tag)" "$(sed 's#.*@##' "$d/older/fetched" | paste -sd' ' -) $(paste -sd' ' - < "$d/older/commits")" "${CURRENT} ${C_OLD}"
 expect "1. pin_source is release for the base, git for the head" "$(inp older '.pinSource | [.head, .base] | join(" ")')" "git release"
 expect "1. the record is named" "$(inp older '.baseRecord')" release-tracking-r1
 expect "1. the base is injected as the record says, not by the predicate (it is not the cluster's default chart)" "$(printf '%s\n' "$(cat "$d/older/observability/hangar-prod__prod.inject")" | paste -sd' ' -)" "head=true base=release"
@@ -100,11 +102,11 @@ expect "1. the label selector names the app, cluster and environment" "$(grep -c
 
 # two healthy records: the newest healthy one; a newer proposed or merged one is ignored
 plan newest "[$(rec release-tracking-a healthy ${T_OLD} "$(inputs ${C_OLD} v0.3.1)"), $(rec release-tracking-b healthy ${T_MID} "$(inputs ${C_MID} v0.3.2)"), $(rec release-tracking-c merged '' "$(inputs ${C_NEW} v0.3.3)"), $(rec release-tracking-d proposed '' "$(inputs ${C_NEW} v0.3.4)"), $(rec release-tracking-e superseded ${T_NEW} "$(inputs ${C_NEW} v0.3.5)")]"
-expect "1. of two healthy records the newer is the base; proposed, merged and superseded ones are not" "$(inp newest '.baseRecord') $(sed 's#.*@##' "$d/newest/fetched" | tail -1 | cut -c1-6)" "release-tracking-b 000000"
+expect "1. of two healthy records the newer is the base; proposed, merged and superseded ones are not" "$(inp newest '.baseRecord')" "release-tracking-b"
 expect "1. ... and what is fetched is its commit" "$(tail -1 "$d/newest/commits")" "${C_MID}"
-# the same recorded chart as the head's: one fetch
+# the recorded commit of the same tag as the head's: its own checkout, fetched once
 plan same "[$(rec release-tracking-r1 healthy ${T_OLD} "$(inputs ${C_OLD} ${CURRENT})")]"
-expect "1. a recorded chart that is already fetched is not fetched again" "$(wc -l < "$d/same/commits" | tr -d ' ')" 1
+expect "1. the recorded commit is fetched once" "$(wc -l < "$d/same/commits" | tr -d ' ')" 1
 # only the keys the record has are injected
 plan partial "[$(rec release-tracking-r1 healthy ${T_OLD} "$(inputs ${C_OLD} v0.3.173 | jq -c 'del(.serviceNamespacePattern)')")]"
 expect "1. a record with no serviceNamespacePattern: none in the base's values" "$(jq -c 'keys' "$d/partial/observability/hangar-prod__prod.base-inject.json")" '["observability"]'
@@ -178,7 +180,7 @@ expect "3. a record with neither: the base gets neither" "$(grep -cE '^(serviceN
 # text that would break a YAML line if it were pasted in: it is encoded, so it stays one value
 printf '%s\n' "$(jq -nc '{serviceNamespacePattern: "p\nbad: 1", observability: {namespace: "a\" b: c", instrumentation: "x: y", runtime: "z # w"}}')" > "$P/observability/hangar-prod__prod.base-inject.json"
 gate_chain "$d/task.yaml" "$d/rtask.yaml" clearance-gate "$W" app
-expect "3. hostile text stays inside its own value (the file has no key but the known ones)" "$(yq -o=json -I0 '[keys | sort | join(",")]' "$bi" | grep -o 'bad' | wc -l | tr -d ' ') $(yq -o=json -I0 '.observability | keys | join(",")' "$bi")" '0 "instrumentation,namespace,runtime"'
+expect "3. hostile text stays inside its own value (the file has no key but the known ones)" "$(yq -o=json -I0 '[keys | sort | join(",")]' "$bi" | grep -o 'bad' | wc -l | tr -d ' ') $(yq -o=json -I0 '.observability | keys | sort | join(",")' "$bi")" '0 "instrumentation,namespace,runtime"'
 expect "3. ... and the value itself is what the record said" "$(yq -o=json -I0 '.serviceNamespacePattern' "$bi")" '"p\nbad: 1"'
 # a base-inject file that is not an object, or has the wrong types: nothing is injected from it, the render does not run on it
 printf '%s\n' '[1]' > "$P/observability/hangar-prod__prod.base-inject.json"
