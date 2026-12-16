@@ -26,7 +26,7 @@ use one ruleset for `gitops-*`).
 | Setting | Reference value | Why |
 |---|---|---|
 | Required status checks | one per `releaseGuardrails` entry, named `<pipelinesAsCode.applicationName> / <gate>-` (`Glidepath / <gate>-`) | PaC names the check after its `application-name` and the PipelineRun `generateName`, which is `<gate>-` (see `wait-for-release-guardrails` and [github-app.md](github-app.md)) |
-| Check's `integration_id` | `4461953` (the lab's Pipelines as Code GitHub App; `--integration-id` for another install's) | only that app's check counts; a look-alike status from anything else is ignored |
+| Check's `integration_id` | fan-out (the default): `4461953` (the lab's Pipelines as Code GitHub App; `--integration-id` for another install's). Orchestrated (`--mode orchestrated`): the platform GitHub App's id, `--platform-app-id` or `GLIDEPATH_PLATFORM_APP_ID` (the script refuses without it; no id is kept in the repository) | only that app's check counts; a look-alike status from anything else is ignored. The check names are the same in both modes |
 | The agent gate (C-7) | with `agentGates.clearanceChecks` on (and a `clearanceUrl`): `Clearance / agent-identity` and `Clearance / agent-scope`, `integration_id` = `agentGates.clearanceAppId` (`--clearance-app-id`). Otherwise `Glidepath / agent-gates-` under the PaC App's id | the Clearance GitHub App posts those two check runs itself, under its own name and App id, not Glidepath's. The script refuses to build the ruleset without the id: a required check no App reports blocks every PR ([agent-gates.md](agent-gates.md)) |
 | Require a pull request | yes; **2 approvals normally**, 0 in the lab | the human gate. `require_last_push_approval` only matters when approvals > 0 |
 | `strict_required_status_checks_policy` | `false` | the gates run on the PR head commit; the branch need not be up to date |
@@ -81,6 +81,35 @@ Moving a cluster from `agent-gates-` to Clearance's App: apply the new ruleset *
 hack/apply-guardrail-ruleset.sh --dry-run --approvals 0 <owner>/gitops-flight-api     # inspect
 hack/apply-guardrail-ruleset.sh --approvals 2 --bypass-app-id <crossplane-app-id> <owner>/gitops-<app> ...
 ```
+
+**Modes and the guard (GO-5).** `--mode fanout` (default) is the ruleset above. `--mode orchestrated --platform-app-id <id>` binds every
+`Glidepath / <gate>-` check (and `image-promotion-` with promotion on) to the platform App, which posts them when the repository runs
+`gates-` ([release-guardrails.md](release-guardrails.md#orchestrated-mode-gate-orchestration-go-3)); the Clearance checks keep the
+Clearance App's id. Before anything is applied, **dry run included**, the script reads the repository's default branch `.tekton/` (GET calls
+only) and refuses, exit 3 with the reasons, when those files cannot report what the ruleset would require:
+
+| Refused | Because |
+|---|---|
+| orchestrated ruleset, per-gate files still on `main` | their checks come from the PaC App |
+| orchestrated ruleset, no `pull-request-gates.yaml` | nothing posts the checks |
+| fan-out ruleset, `pull-request-gates.yaml` on `main` | its checks come from the platform App |
+| a required gate's file missing (fan-out) | the check would never report and would block every PR |
+| a trigger that is not the shipped one (older than CG-8) | the check may not start on a PR |
+| a default branch other than `main` | the gates start only on pull requests to `main`, so no check would report |
+| a `generateName` that would name the check differently | the check would not be the required one |
+| `.tekton/` unreadable, listing truncated, a file empty or short | fail closed: no answer is never "no files, fine" |
+
+Every repository named is checked before the first is changed. There is no switch to skip the guard. The order for a repository is: merge its
+resync PR (`gates.mode` change), then run the script in the new mode, back to back
+([release-guardrails.md](release-guardrails.md#switching-modes-gatesmode)). The dry run prints the planned ruleset and writes nothing:
+
+```bash
+hack/apply-guardrail-ruleset.sh --dry-run --mode orchestrated --platform-app-id <platform-app-id> <owner>/gitops-<app>
+```
+
+`hack/apply-agent-gates-ruleset.sh` is for **app** repos, which keep `.tekton/pull-request-agent-gates.yaml` in both modes (`gates.mode`
+changes the gitops repository only); a gitops repository's agent gate is part of its guardrail ruleset above. Pointed at a repository that
+has `pull-request-gates.yaml` instead, it says so.
 
 Re-run it whenever `releaseGuardrails` changes: it updates the ruleset by name. Adding a gate to the registry without
 re-running it leaves the gate reporting but not required; removing one without re-running leaves every release PR
