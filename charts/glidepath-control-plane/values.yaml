@@ -231,7 +231,7 @@ apiImage: ghcr.io/jfillman/glidepath-api:sha-f95aa29@sha256:398d37695eea6c624d16
 # 127.0.0.1:8081` for POST /v1/apps/{app}/cicd/validations (docs/admin/api.md#validate-a-cicdyaml-change): the same
 # validator the catalog's cicd-validate check runs, so the API has no second copy of the rules. validate-image-ci sets
 # this line and the catalog's to the same sha- tag; not hand-edited.
-cicdValidatorImage: ghcr.io/jfillman/glidepath-validate:sha-f95aa29@sha256:a1948a5a95353a8841ecfbdd049a7082c70c40005a0e501f17f61f4efd00c0b6
+cicdValidatorImage: ghcr.io/jfillman/glidepath-validate:sha-4df5235@sha256:873f388cdc75f9ef6386e9cb1c0c663026959ad5ba5d13cd1463670d11975d82
 api:
   replicas: 2
   # Usernames (as TokenReview reports them) that may send X-Glidepath-On-Behalf-Of: Tower's
