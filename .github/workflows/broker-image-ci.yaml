@@ -92,7 +92,7 @@ jobs:
               echo "interceptorImage is already ${IMAGE}"
               exit 0
             fi
-            git commit -qam "Bump cdevents-broker-auth image to ${IMAGE}"
+            git commit -s -qam "Bump cdevents-broker-auth image to ${IMAGE}"
             if git push -q origin HEAD:main; then
               exit 0
             fi

@@ -95,7 +95,7 @@ jobs:
               echo "cicdValidatorImage is already ${IMAGE} wherever it is set"
               exit 0
             fi
-            git commit -qam "Bump glidepath-validate image to ${IMAGE}"
+            git commit -s -qam "Bump glidepath-validate image to ${IMAGE}"
             if git push -q origin HEAD:main; then
               exit 0
             fi
