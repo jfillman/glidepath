@@ -375,7 +375,7 @@ class CicdRunAdmission(unittest.TestCase):
         self.assertEqual(forwarded("--set", "itsm.enabled=true")["itsm"], {"enabled": True})
 
     def test_gates_mode_reaches_the_tenant_onboarding_applicationset(self):
-        # GO-4: the cluster's gates.mode / gates.parallelism are forwarded to every app's glidepath-app, only what is set
+        # GO-4: the cluster's gates.mode / gates.parallelism are forwarded to every app's glidepath-app, always both: a key left out could be set by a tenant's cicd.yaml
         def forwarded(*extra):
             extra = extra + ("--set", "tenantsRepoUrl=https://github.com/o/tenants")
             sets = [d for d in render(*extra) if d["kind"] == "ApplicationSet" and d["metadata"]["name"] == "glidepath-tenant-onboarding"]
@@ -383,8 +383,9 @@ class CicdRunAdmission(unittest.TestCase):
             srcs = [s for s in sets[0]["spec"]["template"]["spec"]["sources"] if "valuesObject" in s.get("helm", {})]
             self.assertEqual(len(srcs), 1)
             return srcs[0]["helm"]["valuesObject"]
-        self.assertNotIn("gates", forwarded())
-        self.assertEqual(forwarded("--set", "gates.mode=orchestrated")["gates"], {"mode": "orchestrated"})
+        self.assertEqual(forwarded()["gates"], {"mode": "fanout", "parallelism": 3})
+        self.assertEqual(forwarded("--set", "gates.mode=orchestrated")["gates"], {"mode": "orchestrated", "parallelism": 3})
+        self.assertEqual(forwarded("--set", "gates.parallelism=0")["gates"], {"mode": "fanout", "parallelism": 0}, "a bad value reaches glidepath-app, which refuses it")
         self.assertEqual(forwarded("--set", "gates.mode=fanout", "--set", "gates.parallelism=5")["gates"], {"mode": "fanout", "parallelism": 5})
 
     def test_off_renders_nothing(self):
