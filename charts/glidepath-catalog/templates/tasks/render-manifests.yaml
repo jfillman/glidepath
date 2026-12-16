@@ -135,7 +135,20 @@ spec:
           # clearance-gate: the fetch step says per side whether that side's chart is the cluster's current default chart (the
           # glidepath-app.isDefaultChart predicate against the cluster's defaultChart); only without that file does the chart being the
           # baked `default` decide, as before.
-          if [[ "${PROFILE}" == clearance-gate && -f "/work/observability/${cluster}__${env}.inject" ]]; then
+          # A base taken from the app's release record (base=release) gets exactly what that release was rendered with: the keys of
+          # <cluster>__<env>.base-inject.json, each only when present, and no predicate (the chart may no longer be the cluster's default).
+          if [[ "${PROFILE}" == clearance-gate && "${side}" == base ]] && grep -qx "base=release" "/work/observability/${cluster}__${env}.inject" 2>/dev/null; then
+            ns_pattern=""
+            python3 - "/work/observability/${cluster}__${env}.base-inject.json" >> "${inj}" <<'PY' || return 1
+        import json, sys
+        d = json.load(open(sys.argv[1]))
+        if isinstance(d.get("serviceNamespacePattern"), str):
+            print("serviceNamespacePattern: " + json.dumps(d["serviceNamespacePattern"]))
+        o = d.get("observability")
+        if isinstance(o, dict) and o:
+            print("observability: " + json.dumps({k: v for k, v in o.items() if k in ("namespace", "instrumentation", "runtime") and isinstance(v, str)}))
+        PY
+          elif [[ "${PROFILE}" == clearance-gate && -f "/work/observability/${cluster}__${env}.inject" ]]; then
             if grep -qx "${side:-head}=true" "/work/observability/${cluster}__${env}.inject"; then ns_pattern='{type}-{app}-{env}'
             elif grep -qx "${side:-head}=false" "/work/observability/${cluster}__${env}.inject"; then ns_pattern=""; fi
           fi
