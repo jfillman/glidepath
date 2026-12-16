@@ -729,6 +729,8 @@ spec:
             echo
             echo "**Denied:** the reason is in the row. A \`DG-PROVENANCE\` denial here means ${prov_why}; \`DG-POLICY\` means the repo's \`clearance.yaml\` tried to loosen the platform baseline. A person's denial names them and their reason."
           fi
+          # Which base each environment was compared with (W-25): the release record's inputs, or Git, and why.
+          jq -rs 'map(select(.pinSource != null) | "- `\(.cluster)/\(.env)` base side: " + (if .pinSource.base == "release" then "the inputs of release record `\(.baseRecord)` (the last healthy release)" else "Git (\(.baseWhy // "no reason recorded"))" end)) | if length > 0 then ["", "**Base of the diff:**"] + . | .[] else empty end' /work/observability/*.inputs.json 2>/dev/null || true
           echo
           echo "Clearance ids: \`${ids:-none}\`. Design: clearance docs/gate.md; the record is in Clearance's evidence (\`deploy.*\`, boundary \`deployment\`)."
         } > "${report}"

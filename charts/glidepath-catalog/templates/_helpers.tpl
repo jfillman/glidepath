@@ -791,6 +791,14 @@ with Clearance's answer (docs/admin/clearance-gate.md, "Which environments are p
 {{- end -}}
 
 {{- /*
+glidepath-catalog.releaseBaseLib: files/lib/release-base.sh, the base side of the clearance gate's render from the app's own release
+record (W-25). The fetch step evals it from its environment (RELEASE_BASE_LIB), so it does not count against the script-size cap.
+*/ -}}
+{{- define "glidepath-catalog.releaseBaseLib" -}}
+{{ .Files.Get "files/lib/release-base.sh" }}
+{{- end -}}
+
+{{- /*
 glidepath-catalog.policyEvalLib: files/lib/policy-eval.sh (policy_bundle_fetch, policy_eval_env, kyverno_engine,
 policy_bundle_ref), to splice into a step script. glidepath-catalog.policyEvalPrepare: files/lib/policy-eval-prepare.py,
 to splice between `python3 - <<'PY'` and `PY`. The policy-validation-gate and clearance-gate Tasks both use them, so

@@ -197,6 +197,9 @@ spec:
           value: {{ include "glidepath-catalog.releaseSourceLib" . | toJson }}
         - name: PROTECTION_LIB
           value: {{ include "glidepath-catalog.protectionLib" . | toJson }}
+        # files/lib/release-base.sh: the base side from the app's own release record (W-25); in the environment for the same reason.
+        - name: RELEASE_BASE_LIB
+          value: {{ include "glidepath-catalog.releaseBaseLib" . | toJson }}
       script: |
         #!/usr/bin/env bash
         {{- include "glidepath-catalog.notApplicableExit" . | nindent 8 }}
@@ -208,6 +211,7 @@ spec:
         {{- include "glidepath-catalog.policyEvalLib" . | nindent 8 }}
         eval "${RELEASE_SOURCE_LIB}"
         eval "${PROTECTION_LIB}"
+        eval "${RELEASE_BASE_LIB}"
         {{- include "glidepath-catalog.inputGuards" . | nindent 8 }}
         : > /work/plan.txt
         FETCHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"  # when this run read the PR: orders it against another run of the same release (join-release)
@@ -242,10 +246,9 @@ spec:
           rm -f "${dir}/.git/config"
           git_auth_clear  # the fetch is done: the token's header does not stay in the environment of the rest of the step
         }
-        # The commit a fetched checkout is at (W-25 PR 2: the release record keeps it, so a later gate can fetch exactly that chart).
+        # The commit a checkout is at (kept in the release record, W-25).
         fetched_commit() { git -C "$1" rev-parse HEAD 2>/dev/null | grep -E '^[0-9a-f]{40}$' || true; }
-        # The commit a revision of a git repository names now, for the chart baked into the validator image (nothing is fetched for it).
-        # A full sha is itself; a tag is peeled. Empty when it cannot be read: the record then names no commit for that chart.
+        # The commit a revision names now, for the baked chart (nothing is fetched for it); a tag is peeled. Empty when unreadable.
         resolve_rev() { # <repo-url> <revision>
           local rev="$2" out
           [[ "$1" == https://* ]] || return 0
@@ -474,16 +477,30 @@ spec:
             [[ -n "${base_res}" ]] || { echo "FAIL: the chart lookup of the base for ${env} returned nothing; a failed lookup is not the default chart"; exit 1; }
           fi
           prepare_chart "${head_res}"; head_dir="${CHART_DIR}"; head_commit="${CHART_COMMIT}"
-          prepare_chart "${base_res}"; base_dir="${CHART_DIR}"
+          # Base (W-25): the newest healthy release record's chart and values, else Git (B2) and the summary says why.
+          base_pin=git; base_why="not a registered environment"; base_rec=""
+          if [[ "${protected}" == true ]]; then
+            if release_base "${cluster}" "${env}" && release_base_dir; then
+              base_pin=release; base_why=""; base_rec="${REL_RECORD}"; base_dir="${CHART_DIR}"; base_res="${REL_RES}"; base_src=release
+              echo "${cluster}/${env}: base side from release record ${REL_RECORD}"
+            else
+              base_why="${REL_WHY}"; echo "${cluster}/${env}: base side from Git: ${REL_WHY}"
+            fi
+          fi
+          if [[ "${base_pin}" == git ]]; then prepare_chart "${base_res}"; base_dir="${CHART_DIR}"; fi
           # What the render injects per side: serviceNamespacePattern and the observability block, only into a chart that is the
           # cluster's current default chart (glidepath-app.isDefaultChart: repoURL, path and targetRevision), as the ApplicationSet does.
           cur="$(current_default "${facts}")"
           inj_h="$(echo "${head_res}" | jq --argjson d "${cur}" '(.repoURL // "") == $d.repoURL and (.path // "") == $d.path and (.targetRevision // "") == $d.targetRevision')"
           inj_b="$(echo "${base_res}" | jq --argjson d "${cur}" '(.repoURL // "") == $d.repoURL and (.path // "") == $d.path and (.targetRevision // "") == $d.targetRevision')"
-          printf 'head=%s\nbase=%s\n' "${inj_h}" "${inj_b}" > "/work/observability/${cluster}__${env}.inject"
+          # a release base gets exactly the record's values, no predicate (render-manifests)
+          if [[ "${base_pin}" == release ]]; then
+            inj_b='"release"'; jq -c '{serviceNamespacePattern, observability} | with_entries(select(.value != null))' <<<"${REL_BASE}" > "/work/observability/${cluster}__${env}.base-inject.json"
+          fi
+          printf 'head=%s\nbase=%s\n' "${inj_h}" "$(jq -r . <<<"${inj_b}")" > "/work/observability/${cluster}__${env}.inject"
           jq -nc --argjson h "${head_res}" --argjson b "${base_res}" --argjson c "${cicd_res}" --arg hs "${head_src}" --arg bs "${base_src}" \
-            --argjson ih "${inj_h}" --argjson ib "${inj_b}" --arg hc "${head_commit}" \
-            '{head: $h, base: $b, cicd: $c, headSource: $hs, baseSource: $bs, headCommit: $hc, inject: {head: $ih, base: $ib}}' \
+            --argjson ih "${inj_h}" --argjson ib "${inj_b}" --arg hc "${head_commit}" --arg bp "${base_pin}" --arg br "${base_rec}" --arg bw "${base_why}" \
+            '{head: $h, base: $b, cicd: $c, headSource: $hs, baseSource: $bs, headCommit: $hc, basePin: $bp, baseRecord: $br, baseWhy: $bw, inject: {head: $ih, base: $ib}}' \
             > "/work/chart-resolved/${cluster}__${env}.json"   # the chart coordinates each side of this environment is rendered with
           echo "${cluster}|${env}|${head_dir}|${protected}|${base_dir}" >> /work/plan.txt
           echo "${cluster}|${env}|${declared}" >> /work/declared.txt
@@ -580,10 +597,8 @@ spec:
                  observability: {namespace: ($block.namespace // ""), instrumentation: ($block.instrumentation // "")},
                  gateChart: ($cr.head // null), baseChart: ($cr.base // null), cicdChart: $res,
                  applicationChart: (if $pin == {} then null else $pin end),
-                 pinSource: {head: "git", base: "git"},
-                 # W-25 PR 2: what the HEAD side was rendered with, as the release record keeps it for the base of a later gate run: the chart
-                 # coordinates with the commit they resolved to, and (only when the head chart got them) the observability block and the
-                 # serviceNamespacePattern, exactly as injected. `at` orders two gate runs of one release (join-release).
+                 pinSource: {head: "git", base: ($cr.basePin // "git")}, baseRecord: ($cr.baseRecord // ""), baseWhy: ($cr.baseWhy // ""),
+                 # W-25: what the head side was rendered with, for the release record (join-release): chart, commit, injected values; `at` orders runs
                  releaseInputs: ({at: $at, chart: (($cr.head // {}) + {resolvedCommit: ($cr.headCommit // "")} | with_entries(select(.value != null and .value != "")))}
                    + (if ($cr.inject.head // false) then {serviceNamespacePattern: "{type}-{app}-{env}"}
                         + ({namespace: ($block.namespace // ""), instrumentation: ($block.instrumentation // ""), runtime: $rt} as $o
