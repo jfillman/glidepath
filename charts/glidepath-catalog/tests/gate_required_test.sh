@@ -12,6 +12,12 @@ cd "$(dirname "$0")/../../.."
 fail=0
 tmp="$(mktemp -d)"
 values=charts/glidepath-catalog/tests/values.example.yaml
+# The ruleset scripts now read a repository's .tekton/ before they print or apply anything (GO-5 guard): a stand-in gh serves the
+# shipped fan-out file set, so these dry runs stay offline. The guard itself is tested in apply_ruleset_guard_test.sh.
+mkdir -p "${tmp}/ghbin" "${tmp}/fanout-tekton"
+cp charts/glidepath-catalog/tests/fixtures/ruleset/gh "${tmp}/ghbin/gh"
+cp charts/glidepath-app/files/onboarding-templates/gitops-repo/pull-request-*.yaml "${tmp}/fanout-tekton/"
+export PATH="${tmp}/ghbin:${PATH}" STUB_DIR="${tmp}/fanout-tekton" STUB_LOG="${tmp}/gh-calls.log"
 
 render() { # name [extra helm args...] -> $tmp/<name>.yaml
   local name="$1"; shift
