@@ -71,7 +71,7 @@ imagePush:
 # with: tools/validate.Containerfile, carrying the validator, the schema and the contract of one commit of this repo.
 # Public, like the toolbox. validate-image-ci publishes it on every change to those files and sets this line to the
 # new immutable sha- tag (the api-ci loop), so it is not hand-edited.
-cicdValidatorImage: ghcr.io/jfillman/glidepath-validate:sha-a992951@sha256:343c209177a8aea5e45f79926dde005db8406fb76f98109b2ebd3ee4559db661
+cicdValidatorImage: ghcr.io/jfillman/glidepath-validate:sha-f95aa29@sha256:a1948a5a95353a8841ecfbdd049a7082c70c40005a0e501f17f61f4efd00c0b6
 # The shared Trivy server image-scan.yaml scans against (glidepath-control-plane's trivyServer). Empty, or a
 # server that does not answer /healthz, means each scan downloads the DB itself (the pre-2026-10-09 behaviour).
 trivyServerUrl: http://trivy-server.platform-system.svc.cluster.local:4954

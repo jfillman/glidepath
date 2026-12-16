@@ -435,7 +435,8 @@ What each part does.
   it costs: a resync pull request's own checks run the files on `main`, not the ones it delivers (the delivered files take effect for
   every open pull request when it merges, so merge a resync when no gate run is in flight). The app repository is not changed (its
   `.tekton/` build file is meant to change in a pull request, and `cicd-run-shape` bounds what it may do). `extraGitopsRepos` are not
-  changed either. Unset keeps today's behaviour (`source`).
+  changed either. Unset keeps today's behaviour (`source`). `gates.mode: orchestrated` requires `default_branch` (the render fails without it): the pull request that switches a repository's
+  gate files is judged by the files on `main`, which is what lets it report the checks `main` requires in either direction.
 
 #### Limits of reading pipelines from the default branch
 
@@ -452,8 +453,9 @@ protection on private repositories (Pro or Team), or public repositories.
   (see "Triggering a resync" in [onboarding-mechanics.md](onboarding-mechanics.md)). And someone has to watch for pull requests
   that carry no Glidepath checks.
 - **A broken `.tekton/` file on main fails or blocks every PR in that repository, including the PR that fixes it.** The fix is
-  judged by the broken files. The way out is an admin merge of the fix, or setting `gitopsRepoProvenance: source` for that cluster
-  for one sync, so the fix is judged by its own files, then putting it back. With the setting switched, the fix PR does not
+  judged by the broken files. The way out is an admin merge of the fix. With `gates.mode: fanout` there is a second one: set
+  `gitopsRepoProvenance: source` for that cluster for one sync, so the fix is judged by its own files, then put it back
+  (the render refuses `source` in orchestrated mode). With the setting switched, the fix PR does not
   get a fresh check by itself, because its runs already failed against the broken files: comment `/retest` on it after the
   sync, so the runs are built from its own files. An admin merge needs no retest.
 - **A resync PR's checks run main's old files, not the new ones it delivers, so its green result does not test them.** The way out

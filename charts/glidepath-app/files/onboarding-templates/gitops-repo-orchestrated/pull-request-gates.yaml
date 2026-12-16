@@ -1,0 +1,46 @@
+# BOILERPLATE - the orchestrated gates (gates.mode: orchestrated; glidepath docs/admin/release-guardrails.md, "Orchestrated mode"). One PipelineRun
+# per pull request, `gates-`, runs the catalog Pipeline gate-orchestrator: it classifies the head once, posts every gate's check run as the platform
+# App, runs each applicable gate as a child PipelineRun of that gate's own Pipeline (at most `parallelism` at once) and runs clearance-gate last.
+# It replaces the eleven per-gate pull-request-<gate>.yaml files (the onboarding resync adds this one and removes those, and the reverse when a
+# repository goes back to gates.mode: fanout). The first line above is the marker the resync reads to know the file is its own to remove.
+#
+# The trigger is the one every per-gate template carries (every PR to main, whatever its branch or files; CG-8): hack/ci/build-exemption-cel asserts the
+# expressions are identical, so the same pull requests start the same checks in either mode. See pull-request-sast.yaml for why it is an
+# on-cel-expression and why `event == "pull_request"` guards it. `/retest gates-` re-runs it (and, on the same head, only the gates that are not
+# already green); the per-gate `/retest <gate>-` of fan-out mode starts nothing here.
+#
+# cancel-in-progress: a newer push to the pull request's branch makes PaC cancel the older `gates-` run (its finalize task then closes the old head's
+# check runs as cancelled and cancels its children). gate-orchestrator cannot do that itself. PaC v0.52.0 honours the annotation on a
+# pull_request event, matches runs of the same name (`gates-`) of the same pull request and branch, and does NOT support it on a Repository with a
+# concurrency_limit: it logs "cancel in progress is not supported with concurrency limit" and cancels nothing. See docs/admin/release-guardrails.md.
+#
+# <APP_NAME> is filled in by the onboarding task. <GATES_PARALLELISM> is filled in by the app chart (gates.parallelism) when it renders the ConfigMap.
+# Timeouts (whole minutes, tasks >= finally + check time, pipeline >= tasks + finally): plan 10m + run-gates 1h50m + finalize, in 130m of tasks.
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: gates-
+  labels:
+    hangar.io/app: "<APP_NAME>"
+  annotations:
+    pipelinesascode.tekton.dev/on-cel-expression: 'event == "pull_request" && target_branch == "main"'
+    pipelinesascode.tekton.dev/max-keep-runs: "5"
+    pipelinesascode.tekton.dev/cancel-in-progress: "true"
+spec:
+  pipelineRef:
+    resolver: cluster
+    params:
+      - { name: kind, value: pipeline }
+      - { name: name, value: gate-orchestrator }
+      - { name: namespace, value: platform-catalog }
+  params:
+    - { name: repo-url, value: "{{ repo_url }}" }
+    - { name: revision, value: "{{ revision }}" }
+    - { name: pr-number, value: "{{ pull_request_number }}" }
+    - { name: parallelism, value: "<GATES_PARALLELISM>" }
+  taskRunTemplate:
+    serviceAccountName: gate-orchestrator
+  timeouts:
+    tasks: "130m"
+    finally: "10m"
+    pipeline: "140m"

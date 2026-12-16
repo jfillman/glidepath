@@ -11,6 +11,44 @@ Notable changes to Glidepath. Newest first.
 - The names are baked into the toolbox image, so an app can use them once the toolbox image is rebuilt and `toolboxImage` is raised.
 - `tools/test_build_agents.py` checks that the schema, `catalog/lib/build-agents.env` and the reference name the same agents.
 
+### hack: ruleset script `--mode orchestrated` and a guard (gate orchestration GO-5)
+
+- `hack/apply-guardrail-ruleset.sh` takes `--mode fanout|orchestrated` (default `fanout`, output byte-identical to before). Orchestrated binds
+  every required `Glidepath / <gate>-` check to the platform App's id (`--platform-app-id` or `GLIDEPATH_PLATFORM_APP_ID`; refused without one).
+- New guard, before anything is applied and in `--dry-run` too: reads the default branch's `.tekton/` (GET only) and refuses with exit 3 a ruleset
+  those files cannot report: fan-out files under an orchestrated ruleset or the reverse, a missing required gate file or `pull-request-gates.yaml`,
+  a trigger that differs from the shipped one (pre-CG-8), a wrong `generateName`, and any read that fails, is truncated, empty or short. All
+  repositories are checked before the first is changed. Fan-out now refuses a repository missing a required gate's file, which it never checked.
+- `hack/apply-agent-gates-ruleset.sh` (app repos) names an orchestrated gitops file set instead of advising a resync; its gitops refusal covers both modes.
+- Tests: `charts/glidepath-catalog/tests/apply_ruleset_guard_test.sh` (stubbed `gh`, run in `catalog-ci` beside `gate_required_test.sh`).
+
+### glidepath-app: `gates.mode` and the `gates-` gitops template (gate orchestration GO-4)
+
+- New value `gates.mode` (`fanout` default, `orchestrated`; any other value fails the render) and `gates.parallelism` (1-99, default 3). In
+  orchestrated mode the gitops repository gets one `.tekton/pull-request-gates.yaml` (new template `gitops-repo-orchestrated/`: generateName
+  `gates-`, the CG-8 trigger of the per-gate templates, `cancel-in-progress`, run as `gate-orchestrator`, timeouts 130m/10m/140m,
+  `parallelism` from `gates.parallelism`) in place of the eleven `pull-request-<gate>.yaml` files; `pull-request-merged.yaml` stays. The
+  onboarding resync adds the one and deletes the eleven in a single PR, and the reverse on the way back: `deliver-onboarding-files` now delivers
+  `delivered.txt`'s files when the ConfigMap carries one, and removes only marker-carrying `pull-request-*.yaml` files it no longer delivers
+  (never `pull-request-merged.yaml`, a team's own file, or anything outside `pull-request-*.yaml`). Fan-out is unchanged: its rendered output
+  is byte-identical to before (checked on three value sets), and the per-gate templates stay in the orchestrated ConfigMap because a cloud app's
+  pin-gate files are built from them.
+- Orchestrated mode needs `pipelinesAsCode.gitopsRepoProvenance: default_branch` and fails the render without it: the switching resync PR must be
+  judged by the `.tekton/` files on `main` to report the checks `main` requires in either direction (docs/admin/release-guardrails.md,
+  "Switching modes"). Found against PaC v0.52.0: `cancel-in-progress` is silently a no-op on a Repository with a `concurrency_limit`.
+- glidepath-control-plane forwards `gates.mode` and `gates.parallelism` to every app, always both, so an app's `cicd.yaml` can set neither. The admission test's exact-set check now
+  includes `gate-orchestrator` (delivered by the new template), and the real template is checked against `cicd-run-shape` and
+  `cicd-gate-orchestrator-account`.
+- catalog: the advice text follows the mode. A gate child carries `hangar.io/gates-run`; `clearance-gate` and `comment-pr-check-result` read it
+  (downward API, `GATES_RUN`) and print `/retest gates-` instead of `/retest <gate>-`; fan-out text is unchanged.
+- Fixed in `gate-orchestrator-plan` (not in use yet): `image-promotion` was reported n/a for a rollback, and for a config change judged an image
+  release, so such a pull request could have merged before its image was promoted. The plan now decides as fan-out mode does.
+- Fixed in the same step: when every gate was green but the promotion had failed or was never asked for, `/retest gates-` started nothing.
+  It now runs one gate again (clearance-gate), whose last step asks for the promotion.
+- Tests: `charts/glidepath-app/tests/gates_mode_test.py`, `charts/glidepath-catalog/tests/gates_mode_resync_test.sh`,
+  `gates_mode_retest_advice_test.py`, `gate_children_admission_test.py`, `cicd_run_admission_test.py`; `hack/ci/build-exemption-cel` also
+  asserts the new template's trigger equals the others'.
+
 ### catalog: kubectl calls with a deadline reach the API server
 
 - Fixed: `kubectl --request-timeout` in a pod makes kubectl ignore the in-cluster config, so the call went to `localhost:8080` and failed at once.
