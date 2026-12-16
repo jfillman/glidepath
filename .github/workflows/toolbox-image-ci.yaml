@@ -1,0 +1,137 @@
+name: toolbox-image-ci
+# The glidepath-toolbox image (catalog/toolbox/Dockerfile): the image nearly every pipeline step runs in, with
+# schemas/cicd.schema.json and catalog/lib baked in. On a pull request: build it on both architectures, run
+# catalog/toolbox/smoke-test.sh in it, and list what changed against the image main pins now. On main: build and push a
+# multi-arch image, smoke-test what was pushed, then set toolboxImage in three values.yaml files to its sha- tag plus its
+# digest (sha-<short>@sha256:<digest>), so the Applications' own Argo CD sync rolls it out - the loop validate-image-ci.yaml uses.
+# The package must allow this repository to write to it (package settings, "Manage Actions access"): images up to
+# 2026-10-31-checks-only were pushed by hand. To go back to an earlier image, see docs/admin/toolbox-image.md.
+on:
+  pull_request:
+    paths:
+      - "catalog/toolbox/**"
+      - "catalog/lib/**"
+      - "schemas/cicd.schema.json"
+      - ".github/workflows/toolbox-image-ci.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "catalog/toolbox/**"
+      - "catalog/lib/**"
+      - "schemas/cicd.schema.json"
+      - ".github/workflows/toolbox-image-ci.yaml"
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      # No token in .git/config: the steps below mount the checkout into the image under test.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        run: docker buildx build --load -f catalog/toolbox/Dockerfile -t glidepath-toolbox:ci .
+      - name: Smoke test
+        run: docker run --rm -v "$PWD:/repo:ro" glidepath-toolbox:ci bash /repo/catalog/toolbox/smoke-test.sh
+      - name: What changed against the pinned image
+        run: |
+          set -euo pipefail
+          pinned="$(sed -n 's|^toolboxImage: ||p' charts/glidepath-catalog/values.yaml)"
+          [ -n "${pinned}" ] || { echo "no toolboxImage in charts/glidepath-catalog/values.yaml"; exit 1; }
+          versions() { docker run --rm -v "$PWD:/repo:ro" "$1" bash /repo/catalog/toolbox/versions.sh; }
+          versions glidepath-toolbox:ci > new.txt
+          versions "${pinned}" > old.txt || echo "a tool in ${pinned} did not report its version (FAILED in the list)"
+          [ -s old.txt ] || { echo "could not read ${pinned}"; exit 1; }
+          {
+            echo "### Toolbox on $(uname -m): \`${pinned}\` (-) and this build (+)"
+            echo '```diff'
+            if cmp -s old.txt new.txt; then echo "no difference"; else (diff -U0 old.txt new.txt || true) | sed -e '1,2d' -e '/^@@/d'; fi
+            echo '```'
+            echo "<details><summary>Tool versions in this build</summary>"
+            echo
+            echo '```'
+            grep -v '^apk ' new.txt
+            echo '```'
+            echo "</details>"
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
+  image:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false # as above; only the last step's push gets the token
+      # The Dockerfile picks its downloads by `uname -m`, so the arm64 half runs under emulation.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Build, push and smoke-test
+        id: image
+        run: |
+          set -euo pipefail
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/glidepath-toolbox:sha-$(git rev-parse --short HEAD)"
+          docker buildx build --platform linux/amd64,linux/arm64 --push -f catalog/toolbox/Dockerfile -t "${image}" .
+          archs=$(docker buildx imagetools inspect "${image}" --format '{{json .Manifest}}' | jq -r '[.manifests[].platform.architecture | select(. != "unknown")] | sort | join(",")')
+          echo "pushed ${image} for ${archs}"
+          [ "${archs}" = "amd64,arm64" ] || { echo "expected amd64,arm64, got ${archs}"; exit 1; }
+          # The digest of the pushed manifest list, read back from the registry, not from the local build.
+          digest="$(docker buildx imagetools inspect "${image}" --format '{{json .Manifest}}' | jq -r '.digest')"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no usable digest for ${image}: '${digest}'"; exit 1; }
+          # What was pushed, by digest, before anything is pinned to it.
+          for arch in amd64 arm64; do
+            docker run --rm --pull always --platform "linux/${arch}" -v "$PWD:/repo:ro" "${image}@${digest}" bash /repo/catalog/toolbox/smoke-test.sh
+          done
+          echo "pinned ${image}@${digest}"
+          echo "image=${image}@${digest}" >> "$GITHUB_OUTPUT"
+      # Applied to main as it is now, not to this run's commit, and never backwards: see api-ci.yaml's own step. A pin with
+      # a hand-made tag (no sha-) is replaced.
+      - name: Set toolboxImage in the three values.yaml files
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          files="charts/glidepath-catalog/values.yaml charts/glidepath-app/values.yaml charts/glidepath-control-plane/values.yaml"
+          mine="$(git rev-parse HEAD)"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch -q origin main
+            git checkout -q -B bump origin/main
+            for values in ${files}; do
+              grep -q '^toolboxImage: ' "${values}" || { echo "${values} has no toolboxImage line"; exit 1; }
+              # The commit of the pinned sha- tag, with or without the @sha256:<digest> that follows it.
+              current="$(sed -n 's|^toolboxImage: .*:sha-||p' "${values}" | sed 's|@.*||')"
+              if [[ -n "${current}" ]] && git cat-file -e "${current}^{commit}" 2>/dev/null \
+                && ! git merge-base --is-ancestor "${current}" "${mine}"; then
+                echo "${values} already runs sha-${current}, which this run's commit does not contain; leaving it alone"
+                continue
+              fi
+              sed -i "s|^toolboxImage: .*|toolboxImage: ${IMAGE}|" "${values}"
+            done
+            if git diff --quiet; then
+              echo "toolboxImage is already ${IMAGE}"
+              exit 0
+            fi
+            git commit -s -qam "Bump glidepath-toolbox image to ${IMAGE}"
+            # shellcheck disable=SC2016 # the helper's own shell expands GH_TOKEN
+            if git -c credential.helper='!f() { echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f' push -q origin HEAD:main; then
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          echo "could not push the bump after 5 attempts" >&2
+          exit 1
