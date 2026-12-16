@@ -11,6 +11,16 @@ Notable changes to Glidepath. Newest first.
 - The names are baked into the toolbox image, so an app can use them once the toolbox image is rebuilt and `toolboxImage` is raised.
 - `tools/test_build_agents.py` checks that the schema, `catalog/lib/build-agents.env` and the reference name the same agents.
 
+### Toolbox image: built, tested and pinned by CI
+
+- New workflow `toolbox-image-ci`. A change to `catalog/toolbox`, `catalog/lib` or `schemas/cicd.schema.json` builds the toolbox on both
+  architectures in the pull request, smoke-tests it, and lists its tool and package versions against the pinned image. After the merge it
+  pushes the image and sets `toolboxImage` (tag and digest) in the catalog, app and control-plane charts. It was built and pinned by hand.
+- The first image it pins replaces `2026-10-31-checks-only`. It also brings in the `catalog/lib` changes made since then.
+- To go back: set `toolboxImage` in the three `values.yaml` files to
+  `ghcr.io/jfillman/glidepath-toolbox:2026-10-31-checks-only@sha256:4743f3a97b9d53609d819c9ae3cb35fcb293a7f2bc176bc986e137f899cfec01`
+  (docs/admin/toolbox-image.md).
+
 ### hack: ruleset script `--mode orchestrated` and a guard (gate orchestration GO-5)
 
 - `hack/apply-guardrail-ruleset.sh` takes `--mode fanout|orchestrated` (default `fanout`, output byte-identical to before). Orchestrated binds
