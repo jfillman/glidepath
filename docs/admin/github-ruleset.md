@@ -95,6 +95,7 @@ only) and refuses, exit 3 with the reasons, when those files cannot report what 
 | fan-out ruleset, `pull-request-gates.yaml` on `main` | its checks come from the platform App |
 | a required gate's file missing (fan-out) | the check would never report and would block every PR |
 | a trigger that is not the shipped one (older than CG-8) | the check may not start on a PR |
+| a default branch other than `main` | the gates start only on pull requests to `main`, so no check would report |
 | a `generateName` that would name the check differently | the check would not be the required one |
 | `.tekton/` unreadable, listing truncated, a file empty or short | fail closed: no answer is never "no files, fine" |
 

@@ -131,6 +131,12 @@ if [[ -z "${current_trigger}" || -z "${fanout_files}" ]]; then
   echo "error: cannot read the shipped gitops templates under ${tpl}; the guard cannot say what a repository's main should carry" >&2; exit 3
 fi
 
+# The branch that trigger starts on. The ruleset applies to the default branch, so the two must be the same branch.
+trigger_branch="$(sed -nE 's/.*target_branch == "([^"]+)".*/\1/p' <<<"${current_trigger}")"
+if [[ -z "${trigger_branch}" ]]; then
+  echo "error: cannot tell from the shipped gate trigger which branch it covers: ${current_trigger}" >&2; exit 3
+fi
+
 guard_repo() { # OWNER/REPO: prints every reason to stderr and returns 1 when main cannot report the ruleset's checks
   local repo="$1" why=() info branch tree names f gate want size got have_gates=0 have_fan=() gen gen_got trig n
   branch=""
@@ -148,6 +154,7 @@ guard_repo() { # OWNER/REPO: prints every reason to stderr and returns 1 when ma
     echo "${repo}: refused: GitHub truncated the .tekton/ listing on ${branch}, so the file set cannot be known. Nothing was applied." >&2; return 1; fi
   names="$(jq -r '.tree[] | select(.type == "blob") | .path' <<<"${tree}")"
   if grep -qx 'pull-request-gates.yaml' <<<"${names}"; then have_gates=1; fi
+  [[ "${branch}" == "${trigger_branch}" ]] || why+=("the default branch is ${branch}, but the gates start only on pull requests to ${trigger_branch}, so the required checks would never report. Make ${trigger_branch} the repository's default branch first")
   while IFS= read -r f; do [[ -n "${f}" ]] && grep -qx "${f}" <<<"${names}" && have_fan+=("${f}"); done <<<"${fanout_files}"
   if [[ "${mode}" == orchestrated ]]; then
     [[ ${#have_fan[@]} -eq 0 ]] || why+=("${branch} still has the fan-out per-gate files (${have_fan[*]}), whose checks Pipelines as Code's App reports, not the platform App the orchestrated ruleset requires. Merge the repository's onboarding resync PR (gates.mode: orchestrated) first")

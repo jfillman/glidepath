@@ -35,7 +35,8 @@ nfan="$(find "${tmp}/fan" -type f | wc -l | tr -d ' ')"; norch="$(find "${tmp}/o
 if [[ "${nfan}" -ge 11 && "${norch}" -eq 2 ]]; then ok "fixtures: fan-out ${nfan} files, orchestrated ${norch}"; else bad "fixtures: ${nfan}/${norch}"; fi
 
 RS=hack/apply-guardrail-ruleset.sh
-PLAT=1001   # a made-up id; the repository never holds a real one
+PLAT=1001   # made-up ids: the platform App and the Pipelines as Code App
+PAC=1002
 # run SCRIPT DIR args... -> stdout in $out, stderr in $err, exit in $rc; the call log is reset first
 run() { local script="$1" dir="$2"; shift 2; : > "${STUB_LOG}"
   STUB_DIR="${dir}" "${script}" "$@" >"${tmp}/out" 2>"${tmp}/err"; rc=$?; out="$(cat "${tmp}/out")"; err="$(cat "${tmp}/err")"; }
@@ -51,10 +52,10 @@ printf 'agentGates:\n  clearanceUrl: http://clearance.invalid\n  clearanceChecks
 n=0
 while IFS= read -r argline; do
   # shellcheck disable=SC2086
-  new="$(STUB_DIR="${tmp}/fan" "${RS}" --dry-run ${argline} 2>/dev/null)"; newrc=$?
+  new="$(STUB_DIR="${tmp}/fan" "${RS}" --dry-run --integration-id ${PAC} ${argline} 2>/dev/null)"; newrc=$?
   # the old script has no --mode (it would read the flag and its value as two repositories)
   # shellcheck disable=SC2086
-  old="$("${tmp}/old/hack/apply-guardrail-ruleset.sh" --dry-run ${argline#--mode fanout } 2>/dev/null)"; oldrc=$?
+  old="$("${tmp}/old/hack/apply-guardrail-ruleset.sh" --dry-run --integration-id ${PAC} ${argline#--mode fanout } 2>/dev/null)"; oldrc=$?
   if [[ "${new}" == "${old}" && ${newrc} -eq ${oldrc} && -n "${new}" ]]; then n=$((n+1)); else bad "fan-out output differs from the pre-GO-5 script for: ${argline} (rc ${newrc}/${oldrc})"; fi
 done <<EOT
 x/y
@@ -66,10 +67,10 @@ x/y
 --mode fanout x/y
 EOT
 expect "fan-out dry-run output identical to the pre-GO-5 script on all argument sets" "${n}" 7
-run "${RS}" "${tmp}/fan" --dry-run x/gitops-a
+run "${RS}" "${tmp}/fan" --dry-run --integration-id ${PAC} x/gitops-a
 expect "fan-out against a conforming repository: exit 0" "${rc}" 0
-expect "fan-out: every gate bound to the PaC App's default id" "$(ctx "${out}")" \
-  "Glidepath / sast-=4461953 Glidepath / image-scan-=4461953 Glidepath / provenance-=4461953 Glidepath / sbom-=4461953 Glidepath / values-=4461953 Glidepath / itsm-=4461953 Glidepath / policy-validation-=4461953 Glidepath / agent-gates-=4461953 "
+expect "fan-out: every gate bound to the PaC App's id" "$(ctx "${out}")" \
+  "Glidepath / sast-=${PAC} Glidepath / image-scan-=${PAC} Glidepath / provenance-=${PAC} Glidepath / sbom-=${PAC} Glidepath / values-=${PAC} Glidepath / itsm-=${PAC} Glidepath / policy-validation-=${PAC} Glidepath / agent-gates-=${PAC} "
 
 # ---- orchestrated: the same checks, bound to the platform App
 run "${RS}" "${tmp}/orch" --dry-run --mode orchestrated --platform-app-id ${PLAT} x/gitops-a
@@ -133,6 +134,10 @@ run "${RS}" "${tmp}/fan2" --dry-run x/gitops-a; expect "fan-out: an advisory gat
 # a gate the cluster's values drop from the ruleset is not required either
 printf 'releaseGuardrailOverrides:\n  sbom: { required: false }\n' > "${tmp}/nosbom.yaml"
 run "${RS}" "${tmp}/fanmiss" --dry-run -f "${tmp}/nosbom.yaml" x/gitops-a; expect "fan-out: a gate the values make advisory needs no file" "${rc}" 0
+
+# the gates start on pull requests to main only, so another default branch could never report a required check
+name="a default branch the gates do not cover (fan-out)"; STUB_BRANCH=develop run "${RS}" "${tmp}/fan" --dry-run x/gitops-a; refused "the default branch is develop"
+name="a default branch the gates do not cover (orchestrated)"; STUB_BRANCH=develop run "${RS}" "${tmp}/orch" "${orch_args[@]}" x/gitops-a; refused "the default branch is develop"
 
 # reads that fail or come back short: fail closed
 for f in repo tree file; do

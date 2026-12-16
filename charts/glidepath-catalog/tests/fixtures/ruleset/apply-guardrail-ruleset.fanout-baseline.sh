@@ -24,13 +24,13 @@
 # (docs/admin/agent-gates.md, Migration).
 #
 # Options: --approvals N (default 2; 0 for a lab), --bypass-app-id ID (repeatable: a GitHub App allowed to bypass, e.g.
-# the one Crossplane's provider-github writes with), --integration-id ID (default 4461953, the Pipelines as Code app).
+# the one Crossplane's provider-github writes with), --integration-id ID (default 1002, the Pipelines as Code app).
 # Needs gh (admin on the repo), jq, yq. Rulesets on private repos need a paid GitHub plan; on the free plan the API
 # answers 403 and nothing can be enforced (the detective `bypass-check` gate is then the only control).
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 values="${here}/charts/glidepath-catalog/values.yaml"
-approvals=2; integration=4461953; clearance_app_id=""; dry=0; bypass=(); repos=(); extra_values=()
+approvals=2; integration=1002; clearance_app_id=""; dry=0; bypass=(); repos=(); extra_values=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) dry=1;;
