@@ -1,7 +1,7 @@
 # charts/glidepath-control-plane/values.yaml
 
 # The shared toolbox image every hook Job and bash-based Task uses. Keep it equal to glidepath-catalog's and
-# glidepath-app's toolboxImage. Override it to use your own published copy.
+# glidepath-app's toolboxImage: toolbox-image-ci sets all three (docs/admin/toolbox-image.md). Override it to use your own published copy.
 toolboxImage: ghcr.io/jfillman/glidepath-toolbox:2026-10-31-checks-only
 
 # The one shared namespace Testkube CE installs into (CE cannot run workflows in other namespaces;

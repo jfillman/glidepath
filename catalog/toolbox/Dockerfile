@@ -43,7 +43,8 @@
 #
 # schemas/cicd.schema.json is baked in rather than mounted from a ConfigMap, so a
 # schema change requires an image rebuild + version bump, not a silent live update -
-# deliberate, see docs/user/cicd-yaml-reference.md.
+# deliberate, see docs/user/cicd-yaml-reference.md. .github/workflows/toolbox-image-ci.yaml does both after a merge
+# (docs/admin/toolbox-image.md).
 
 FROM ghcr.io/kyverno/kyverno-cli:v1.19.0@sha256:f40718123e3eea8dc36960023e2af7a980bcc76dec24842ad8705c82f4c9172e AS kyverno-cli
 
