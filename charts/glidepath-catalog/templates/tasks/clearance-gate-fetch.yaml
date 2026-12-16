@@ -210,6 +210,7 @@ spec:
         eval "${PROTECTION_LIB}"
         {{- include "glidepath-catalog.inputGuards" . | nindent 8 }}
         : > /work/plan.txt
+        FETCHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"  # when this run read the PR: orders it against another run of the same release (join-release)
         # The plan's shape: version 2 has a fifth column, base_chart (render-manifests refuses a version it does not know).
         echo 2 > /work/plan.version
         : > /work/declared.txt
@@ -220,22 +221,41 @@ spec:
           curl --fail --silent --show-error --retry 3 --retry-connrefused --max-time 20 \
             -H "Authorization: Bearer ${token}" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"
         }
-        fetch_repo() { # <repo-url> <revision> <dir>
-          local url="$1" rev="$2" dir="$3" o r t clone_url
-          clone_url="${url%.git}.git"
-          git_auth_clear  # no earlier token rides along; a token is set below only for the repository it was minted for
+        repo_auth() { # <repo-url>: sets CLONE_URL, and the git token header only for the repository it was minted for
+          local url="$1" o r t
+          CLONE_URL="${url%.git}.git"
+          git_auth_clear  # no earlier token rides along
           o="$(echo "${url}" | sed -nE 's#https?://github\.com/([^/]+)/.*#\1#p')"
           r="$(echo "${url}" | sed -nE 's#https?://github\.com/[^/]+/([^/]+).*#\1#p')"; r="${r%.git}"  # the whole repository name (it may contain a dot), not the part before the first one
           if [[ -n "${o}" ]] && t="$(github_app_installation_token "${o}" "${r}" 2>/dev/null)"; then
             git_auth "${t}"
-            clone_url="https://${GIT_HOST}/${o}/${r}.git"
+            CLONE_URL="https://${GIT_HOST}/${o}/${r}.git"
           fi
+        }
+        fetch_repo() { # <repo-url> <revision> <dir>
+          local rev="$2" dir="$3"
+          repo_auth "$1"
           mkdir -p "${dir}"
           git -C "${dir}" init --quiet
-          with_retry 3 -- git -C "${dir}" fetch --quiet --depth 1 "${clone_url}" "${rev}"
+          with_retry 3 -- git -C "${dir}" fetch --quiet --depth 1 "${CLONE_URL}" "${rev}"
           git -C "${dir}" checkout --quiet FETCH_HEAD
           rm -f "${dir}/.git/config"
           git_auth_clear  # the fetch is done: the token's header does not stay in the environment of the rest of the step
+        }
+        # The commit a fetched checkout is at (W-25 PR 2: the release record keeps it, so a later gate can fetch exactly that chart).
+        fetched_commit() { git -C "$1" rev-parse HEAD 2>/dev/null | grep -E '^[0-9a-f]{40}$' || true; }
+        # The commit a revision of a git repository names now, for the chart baked into the validator image (nothing is fetched for it).
+        # A full sha is itself; a tag is peeled. Empty when it cannot be read: the record then names no commit for that chart.
+        resolve_rev() { # <repo-url> <revision>
+          local rev="$2" out
+          [[ "$1" == https://* ]] || return 0
+          if [[ "${rev}" =~ ^[0-9a-f]{40}$ ]]; then echo "${rev}"; return 0; fi
+          repo_auth "$1"
+          out="$(timeout 20 git ls-remote "${CLONE_URL}" "refs/tags/${rev}^{}" "refs/tags/${rev}" "refs/heads/${rev}" 2>/dev/null || true)"
+          git_auth_clear
+          # the peeled tag, else the tag, else the branch
+          awk -v t="refs/tags/${rev}^{}" -v u="refs/tags/${rev}" -v b="refs/heads/${rev}" '$2 == t {a=$1} $2 == u {c=$1} $2 == b {d=$1} END {print a ? a : (c ? c : d)}' <<<"${out}" \
+            | grep -E '^[0-9a-f]{40}$' || true
         }
 
         # The PR. A /retest fires an issue_comment webhook with no pull_request, so PaC leaves the template string:
@@ -394,12 +414,16 @@ spec:
         # A chart's directory for the plan: `default` (the chart baked into the validator image) when its coordinates are the
         # DEFAULT_CHART_* ones, else fetched once. Fetched charts are keyed by their normalised coordinates, so environments that share a
         # pin share a directory, and a chart that is both sides' is fetched once. The result is in CHART_DIR.
-        prepare_chart() { # <resolved chart JSON>
+        prepare_chart() { # <resolved chart JSON>: sets CHART_DIR and CHART_COMMIT (the commit the chart is at; empty when unknown, and for OCI)
           local res="$1" key repo_url rev dir
+          CHART_COMMIT=""
           if [[ "$(echo "${res}" | jq -r --arg r "${DEFAULT_CHART_REPO_URL}" --arg p "${DEFAULT_CHART_PATH}" --arg v "${DEFAULT_CHART_REVISION}" \
                '.repoURL != $r or (.chart // "") != "" or .path != $p or (.targetRevision // "") != $v')" != "true" ]]; then
-            CHART_DIR=default; return 0
+            CHART_DIR=default
+            [[ -n "${DEFAULT_COMMIT+x}" ]] || DEFAULT_COMMIT="$(resolve_rev "${DEFAULT_CHART_REPO_URL}" "${DEFAULT_CHART_REVISION}")"
+            CHART_COMMIT="${DEFAULT_COMMIT}"; return 0
           fi
+          # No targetRevision (only a cicd.yaml chart can lack one): main is fetched, the record gets no revision, join-release keeps no inputs (docs).
           repo_url="$(echo "${res}" | jq -r .repoURL)"; rev="$(echo "${res}" | jq -r '.targetRevision // "main"')"
           # the fetch below carries credentials: only from the hosts the platform names, with plain revision, path and chart names (checked before
           # the cache is asked, so a cached directory is never handed to coordinates this check would refuse)
@@ -407,7 +431,9 @@ spec:
             || { echo "FAIL: the environment's chart source is not an allowed one (https git host or OCI registry from chartSources, plain revision and path)"; exit 1; }
           key="$(echo "${res}" | jq -c '[((.repoURL // "") | sub("/$"; "") | sub("\\.git$"; "")), (.path // ""), (.chart // ""), (.targetRevision // "")]')"  # a JSON array: no delimiter can collide
           dir="$(K="${key}" awk -F'\t' '$1 == ENVIRON["K"] {print $2; exit}' /work/chart-resolved/index.tsv)"
-          if [[ -n "${dir}" ]]; then CHART_DIR="${dir}"; return 0; fi
+          if [[ -n "${dir}" ]]; then
+            CHART_DIR="${dir}"; CHART_COMMIT="$(K="${key}" awk -F'\t' '$1 == ENVIRON["K"] {print $3; exit}' /work/chart-resolved/index.tsv)"; return 0
+          fi
           n=$(( $(awk 'END {print NR}' /work/chart-resolved/index.tsv) + 1 ))
           if [[ "${repo_url}" == oci://* ]]; then
             with_retry 3 -- oras pull "${repo_url#oci://}/$(echo "${res}" | jq -r .chart):${rev}" -o "/work/charts/${n}-oci" >/dev/null
@@ -416,8 +442,9 @@ spec:
           else
             fetch_repo "${repo_url}" "${rev}" "/work/charts/${n}"
             CHART_DIR="/work/charts/${n}/$(echo "${res}" | jq -r '.path // "."')"
+            CHART_COMMIT="$(fetched_commit "/work/charts/${n}")"
           fi
-          printf '%s\t%s\n' "${key}" "${CHART_DIR}" >> /work/chart-resolved/index.tsv
+          printf '%s\t%s\t%s\n' "${key}" "${CHART_DIR}" "${CHART_COMMIT}" >> /work/chart-resolved/index.tsv
         }
         # The base side's cicd.yaml (B2): the PR's base when it has one, none when this PR adds it, else the one read above (an app
         # repository's, for a gitops repository).
@@ -447,7 +474,7 @@ spec:
               || { echo "FAIL: the base's cicd.yaml could not be read for the chart lookup of environment ${env}; a failed lookup is not the default chart"; exit 1; }
             [[ -n "${base_res}" ]] || { echo "FAIL: the chart lookup of the base for ${env} returned nothing; a failed lookup is not the default chart"; exit 1; }
           fi
-          prepare_chart "${head_res}"; head_dir="${CHART_DIR}"
+          prepare_chart "${head_res}"; head_dir="${CHART_DIR}"; head_commit="${CHART_COMMIT}"
           prepare_chart "${base_res}"; base_dir="${CHART_DIR}"
           # What the render injects per side: serviceNamespacePattern and the observability block, only into a chart that is the
           # cluster's current default chart (glidepath-app.isDefaultChart: repoURL, path and targetRevision), as the ApplicationSet does.
@@ -456,7 +483,8 @@ spec:
           inj_b="$(echo "${base_res}" | jq --argjson d "${cur}" '(.repoURL // "") == $d.repoURL and (.path // "") == $d.path and (.targetRevision // "") == $d.targetRevision')"
           printf 'head=%s\nbase=%s\n' "${inj_h}" "${inj_b}" > "/work/observability/${cluster}__${env}.inject"
           jq -nc --argjson h "${head_res}" --argjson b "${base_res}" --argjson c "${cicd_res}" --arg hs "${head_src}" --arg bs "${base_src}" \
-            --argjson ih "${inj_h}" --argjson ib "${inj_b}" '{head: $h, base: $b, cicd: $c, headSource: $hs, baseSource: $bs, inject: {head: $ih, base: $ib}}' \
+            --argjson ih "${inj_h}" --argjson ib "${inj_b}" --arg hc "${head_commit}" \
+            '{head: $h, base: $b, cicd: $c, headSource: $hs, baseSource: $bs, headCommit: $hc, inject: {head: $ih, base: $ib}}' \
             > "/work/chart-resolved/${cluster}__${env}.json"   # the chart coordinates each side of this environment is rendered with
           echo "${cluster}|${env}|${head_dir}|${protected}|${base_dir}" >> /work/plan.txt
           echo "${cluster}|${env}|${declared}" >> /work/declared.txt
@@ -542,7 +570,7 @@ spec:
           # The chart the Application pins (identity.yaml over the cluster's defaultChart) against what cicd.yaml names (chartParity, Git only:
           # the live Application is not read here), and the chart coordinates each side was planned with (the planning loop above).
           cr="$(cat "/work/chart-resolved/${cluster}__${env}.json" 2>/dev/null || echo null)"; [[ -n "${cr}" ]] || cr=null
-          jq -nc --arg c "${cluster}" --arg e "${env}" --arg rt "${rt}" --arg src "${rt_src}" \
+          jq -nc --arg c "${cluster}" --arg e "${env}" --arg rt "${rt}" --arg src "${rt_src}" --arg at "${FETCHED_AT:-}" \
             --argjson cr "${cr}" --slurpfile fs <(cat "${f}" 2>/dev/null || echo '{}') \
             --argjson block "${block}" '
               def norm: sub("/$"; "") | sub("\\.git$"; "");
@@ -553,7 +581,15 @@ spec:
                  observability: {namespace: ($block.namespace // ""), instrumentation: ($block.instrumentation // "")},
                  gateChart: ($cr.head // null), baseChart: ($cr.base // null), cicdChart: $res,
                  applicationChart: (if $pin == {} then null else $pin end),
-                 pinSource: {head: "git", base: "git"}, headChartFrom: ($cr.headSource // null), baseChartFrom: ($cr.baseSource // null),
+                 pinSource: {head: "git", base: "git"},
+                 # W-25 PR 2: what the HEAD side was rendered with, as the release record keeps it for the base of a later gate run: the chart
+                 # coordinates with the commit they resolved to, and (only when the head chart got them) the observability block and the
+                 # serviceNamespacePattern, exactly as injected. `at` orders two gate runs of one release (join-release).
+                 releaseInputs: ({at: $at, chart: (($cr.head // {}) + {resolvedCommit: ($cr.headCommit // "")} | with_entries(select(.value != null and .value != "")))}
+                   + (if ($cr.inject.head // false) then {serviceNamespacePattern: "{type}-{app}-{env}"}
+                        + ({namespace: ($block.namespace // ""), instrumentation: ($block.instrumentation // ""), runtime: $rt} as $o
+                           | if ($o.namespace != "" or $o.instrumentation != "" or $o.runtime != "") then {observability: $o} else {} end)
+                      else {} end)), headChartFrom: ($cr.headSource // null), baseChartFrom: ($cr.baseSource // null),
                  chartParity: (if $pin == {} or $res == null then "unknown"
                                elif ([("repoURL","path","chart","targetRevision") as $k | select(($pin[$k] // "") != "" and (($pin[$k] | norm) != (($res[$k] // "") | norm)))] | length) > 0 then "differs"
                                else "match" end)}' > "/work/observability/${cluster}__${env}.inputs.json"

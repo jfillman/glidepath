@@ -253,6 +253,12 @@ clearanceGate:
   # that no release record names is registered with proposer kind `unknown`, never as a person's change (docs/admin/
   # clearance-gate.md, "Who proposed a release"). Empty: every unrecorded PR is a person's. Set it per deployment.
   pipelineLogins: []
+  # The bytes the register step's four results (outcome, findings-summary, change-ids, joins) may take together. The kubelet gives a pod
+  # 12 KiB of termination messages and splits it across the pod's containers, so this Task's step (four steps plus Tekton's two init
+  # containers) gets 2048; a message past its share loses results. Raise it only where the cluster's Tekton sends results another way
+  # (results-from: sidecar-logs), which gives each result 4096. The render inputs that go to the release record (W-25) are the first
+  # thing dropped when the results do not fit, then the change-ids result; a join (change id, tree digest) is the last.
+  resultBudgetBytes: 2048
   # I-94: before it registers a change the gate waits for the PR head's other check runs to complete, so Clearance gets CI's
   # settled state (checks.ci), not the `pending` of the gates that started with it (Clearance clears tier 1 by policy only
   # with ci=pass). The check runs are read every intervalSeconds, for at most timeoutSeconds, and never past the PipelineRun's
