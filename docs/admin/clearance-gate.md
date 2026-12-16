@@ -473,3 +473,28 @@ release's own record (`release-tracking-<chainId>`, found by the PR URL, cluster
 returns them as `clearance: {id, tree}` on `GET /v1/apps/{app}/releases/{chainId}`, and `release-log-emit` adds
 `clearance_id` and `clearance_tree` to the release log, so Tower and the release packet join a release to its change,
 outcome and attestation by id. Test: `charts/glidepath-catalog/tests/clearance_gate_release_join_test.sh`.
+
+### Render inputs on the record (W-25)
+
+The same join also carries what the head side was rendered with, for each environment the gate registers: the chart
+coordinates with the commit they resolved to (`resolvedCommit`), the observability block and `serviceNamespacePattern`
+(the last two only when the head chart got them injected). `join-release` writes them to the record as `renderInputs`
+(compact JSON) and `joinedAt` (when the gate run read the PR). A later gate will take its base side from the newest
+`healthy` record's inputs; this change only writes them.
+
+- The commit comes from the checkout of a fetched chart. For the chart baked into the validator image the revision is
+  looked up in the chart repository (`git ls-remote`). When it cannot be read, or the chart is an OCI chart, the record
+  names no commit for it.
+- `join-release` checks every value before it writes: names, ids, times, each chart field, each observability value and the
+  total size. A value of the wrong shape is refused and not printed. Bad inputs do not stop the join: `clearanceId` and
+  `clearanceTree` are still written.
+- Of two runs for one release, the one that read the PR last stands (`joinedAt`). A later run with no inputs removes the
+  earlier run's. Once the release is no longer `proposed` its inputs are fixed; the admission policy `release-record-writes`
+  says the same.
+- A chart that `cicd.yaml` names without a `targetRevision` keeps no render inputs. The gate fetches `main` for it, but cannot say
+  that the Application renders `main`, so it records no revision and the next gate uses Git.
+- Results share a small budget. The register step's four results must fit `clearanceGate.resultBudgetBytes` (default 2048,
+  the kubelet's share for this Task). Inputs that are equal across environments are sent once. If the joins still do not fit,
+  the inputs of the last environments are dropped first (their next gate falls back to Git), then the last ids of `change-ids`, and only then whole joins.
+  The log says which. The gate does not fail for it.
+- Test: `charts/glidepath-catalog/tests/clearance_gate_release_inputs_test.sh`.

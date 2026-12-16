@@ -119,5 +119,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add charts/glidepath-control-plane/values.yaml
-          git commit -m "Pin dora-exporter / tekton-results-relay images to sha-${built} (multi-arch)"
+          git commit -s -m "Pin dora-exporter / tekton-results-relay images to sha-${built} (multi-arch)"
           git push origin main

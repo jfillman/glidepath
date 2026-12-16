@@ -42,7 +42,9 @@ plan() {
   ( cd "${W}" && cicd="${cicd}" CLEARANCE_URL=http://clearance APP_NAME=app dev_cluster="" runtime="" FETCHED="${W}/fetched" \
       DEFAULT_CHART_REPO_URL=${REPO} DEFAULT_CHART_PATH=${CATALOG_PATH:-${CP}} DEFAULT_CHART_REVISION=${BAKED} \
       bash -c 'set -euo pipefail; eval "${PROTECTION_LIB}"; source "$2"; envs_json="$(echo "${cicd}" | yq -o json ".deploy.environments // []")"
-        valid_chart_source() { return 0; }; fetch_repo() { mkdir -p "$3"; echo "$1@$2" >> "${FETCHED}"; }
+        valid_chart_source() { return 0; }; fetch_repo() { mkdir -p "$3"; echo "$1@$2" >> "${FETCHED}"; echo "$2" > "$3/.rev"; }
+        fetched_commit() { printf "%040x" "$(( 16#$(printf %s "$(cat "$1/.rev")" | cksum | cut -d" " -f1 | xargs printf %x) ))"; }
+        resolve_rev() { echo "$2" >> "${FETCHED}.resolved"; if [[ -n "${NO_RESOLVE:-}" ]]; then return 0; fi; printf "%040x" "$(( 16#$(printf %s "$2" | cksum | cut -d" " -f1 | xargs printf %x) ))"; }
         source "$1"' _ "${W}/loop.sh" "$d/guards.sh" ) > "${W}/plan.log" 2>&1
   local rc=$?; echo "${rc}" > "${W}/rc"
   [[ ${rc} == 0 || -n "${EXPECT_FAIL:-}" ]] || { echo "FAIL $1: the loop failed: $(cat "${W}/plan.log")"; fail=1; }
@@ -85,6 +87,25 @@ expect "catalog path differs: and it is the cluster's current default, so inject
 EXPECT_FAIL=1 plan norev 'deploy: {}' - "$(jq -nc '{clusterDefaults: true, observability: {}, defaultChart: {repoURL: "'${REPO}'", path: "'${CP}'"}, identity: {runtimes: {prod: "java"}, charts: {}}}')" prod
 expect "no targetRevision: the loop fails, naming the revision" "$(cat "$d/norev/rc") $(grep -c 'names no targetRevision' "$d/norev/plan.log")" "1 1"
 expect "no targetRevision: nothing is fetched and nothing planned" "$(wc -c < "$d/norev/fetched" | tr -d ' ')/$(wc -c < "$d/norev/plan.txt" | tr -d ' ')" "0/0"
+
+# 2e. W-25 PR 2: the head side's inputs, as the release record will keep them: the chart with the commit it resolved to, and the injected values
+ri() { jq -r "$2" "$d/$1/observability/hangar-prod__prod.inputs.json"; }
+commit_of() { printf "%040x" "$(( 16#$(printf %s "$1" | cksum | cut -d" " -f1 | xargs printf %x) ))"; }
+expect "inputs: a fetched chart records the commit the checkout is at" "$(ri pin '.releaseInputs.chart | [.repoURL, .path, .targetRevision, .resolvedCommit] | join(" ")')" "${REPO} ${CP} ${CURRENT} $(commit_of ${CURRENT})"
+expect "inputs: the head is the cluster default, so it records the pattern and the block it was injected with" "$(ri pin '.releaseInputs | [.serviceNamespacePattern, (.observability | tojson)] | join(" ")')" '{type}-{app}-{env} {"namespace":"","instrumentation":"","runtime":"java"}'
+plan inputsobs 'deploy: {}' - "$(jq -nc '{clusterDefaults: true, observability: {namespace: "obs", instrumentation: "obs/auto"}, defaultChart: {repoURL: "'${REPO}'", path: "'${CP}'", targetRevision: "'${CURRENT}'"}, identity: {runtimes: {prod: "java"}, charts: {}}}')" prod
+expect "inputs: the observability block is the one the render injects (all three keys)" "$(jq -c '.releaseInputs.observability' "$d/inputsobs/observability/hangar-prod__prod.inputs.json")" '{"namespace":"obs","instrumentation":"obs/auto","runtime":"java"}'
+expect "inputs: the time the fetch read the PR is recorded (an RFC 3339 time, or empty when the step did not set it)" "$(jq -r '.releaseInputs | has("at")' "$d/inputsobs/observability/hangar-prod__prod.inputs.json")" true
+# the baked default chart is not fetched: its commit is resolved (once for the run), and a chart that cannot be resolved records none
+plan baked 'deploy: {}' - "$(facts ${BAKED} '{}')" prod qa
+expect "inputs: the baked chart's tag is resolved, once for two environments" "$(cat "$d/baked/fetched.resolved" | paste -sd' ' -)" "${BAKED}"
+expect "inputs: ... and the record names that commit" "$(jq -r '.releaseInputs.chart.resolvedCommit' "$d/baked/observability/hangar-prod__prod.inputs.json")" "$(commit_of ${BAKED})"
+NO_RESOLVE=1 plan unres 'deploy: {}' - "$(facts ${BAKED} '{}')" prod
+expect "inputs: a baked chart whose tag cannot be resolved records no commit, and the plan goes on" "$(jq -c '.releaseInputs.chart | has("resolvedCommit")' "$d/unres/observability/hangar-prod__prod.inputs.json") $(cat "$d/unres/rc")" "false 0"
+# an environment's own pin is another chart than the cluster default: no pattern, no block (it was not injected)
+plan ownin 'deploy: {}' - "$(facts ${CURRENT} '{"targetRevision":"v0.3.1"}')" prod
+expect "inputs: a chart that was not injected records neither the pattern nor the block" "$(ri ownin '.releaseInputs | [has("serviceNamespacePattern"), has("observability")] | join(" ")')" "false false"
+expect "inputs: ... and its own commit" "$(ri ownin '.releaseInputs.chart.resolvedCommit')" "$(commit_of v0.3.1)"
 
 # 3. cicd.yaml agrees with the pin: parity matches
 plan agree "deploy: {chart: {targetRevision: ${CURRENT}}}" - "$(facts ${CURRENT} '{}')" prod

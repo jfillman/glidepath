@@ -19,6 +19,31 @@ Notable changes to Glidepath. Newest first.
   `kubectl -n platform-system delete deployment/tekton-results-relay serviceaccount/tekton-results-relay`. Do not delete the Service of that
   name there, it is the alias. Until then the Application shows OutOfSync. Without Tekton Results the pod waits in ContainerCreating.
 
+### Bot commits carry a DCO sign-off (glidepath#343)
+
+- Every commit the platform makes with `git commit` now has a `Signed-off-by:` trailer with the bot's own name and address, so the `dco` check
+  passes on the pull requests the bots open: the onboarding re-sync, the governance-check re-sync, the first-image deploy commit, the resync
+  stamp, the release and rollback commits and the manifest bump (all in the catalog), and the image-pin commits the CI workflows push to main.
+  New `commit_signoff_test.py` fails when any commit step lacks it. Commits made through the GitHub API are unchanged: GitHub signs them for the
+  App and `dco` exempts them.
+
+### clearance-gate: render inputs written to the release record (W-25, PR 2)
+
+- The gate's `joins` result now carries, per environment, the head side's render inputs: chart coordinates with the resolved commit, the
+  observability block and `serviceNamespacePattern`. `join-release` validates them and writes them to the release record as `renderInputs`
+  and `joinedAt`. Nothing reads them yet.
+- Of two gate runs for one release, the later one stands; a release past `proposed` keeps its inputs. `release-record-writes` bounds the
+  keys and freezes them after `proposed`.
+- The register step now fits its four results into `clearanceGate.resultBudgetBytes` (default 2048). Equal inputs are shared; inputs go first
+  when the results do not fit, then the `change-ids` result, then whole joins. Before, more than about eight environments could lose every result.
+- The fetch step looks up the commit of the chart baked into the validator image (`git ls-remote`, one call a run, failure tolerated).
+
+### Release PR text and the image-promotion comment name the right retest command
+
+- In a gitops repository in orchestrated mode, the release pull request's text and a failed `image-promotion` comment say
+  `/retest gates-`. They named per-gate commands, which start nothing there. Fan-out repositories get the same text as before, except
+  that the example is `/retest sast-`, with its dash.
+
 ### Toolbox image: built, tested and pinned by CI
 
 - New workflow `toolbox-image-ci`. A change to `catalog/toolbox`, `catalog/lib` or `schemas/cicd.schema.json` builds the toolbox on both

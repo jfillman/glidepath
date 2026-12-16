@@ -488,9 +488,10 @@ downward API (`GATES_RUN`, helper `glidepath-catalog.gatesRunEnv`). Fan-out: no 
 and `comment-pr-check-result`: its "To retry" line, every gate's recommendation, the log excerpt it quotes, and the warnings of its
 promotion and ledger steps (`retest_fix` rewrites any `/retest <gate>-` in a gate's own advice). `/retest gates-` re-runs only the gates
 that are not already green. When every gate is green and a release's `image-promotion` is not, it runs one gate again
-(clearance-gate), because a gate's last step is what asks for the promotion. Not changed: the promote Pipeline's failure comment (`/retest <gate>-` "for any gate"), the PR description
-`open-release-pr` writes, and the Task logs of `itsm-gate`, `api-compat-gate` and `qa-gate`, which run where the repository's mode is not known
-to them; their comments are corrected on the way out by `comment-pr-check-result`, their raw logs are not.
+(clearance-gate), because a gate's last step is what asks for the promotion. The PR description `open-release-pr` writes and the promote
+Pipeline's failure comment run outside a gate, so they look for `.tekton/pull-request-gates.yaml` on the gitops repository's default branch
+instead. Not changed: the Task logs of `itsm-gate`, `api-compat-gate` and `qa-gate`, which run where the repository's mode is not known to
+them; their comments are corrected on the way out by `comment-pr-check-result`, their raw logs are not.
 
 **Retest.** Re-running `gates-` on the same head skips a gate when two things hold: glidepath-api's gate ledger says `success` for
 it on that commit (`gate-plan`'s `headVerdicts`), and its **newest** check run **of the platform App** on that commit is a

@@ -106,7 +106,7 @@ spec:
     - name: findings-summary
       description: One line for the PR comment's headline.
     - name: change-ids
-      description: The Clearance change ids registered, comma-separated.
+      description: The Clearance change ids registered, comma-separated; the last ones are left out when they do not fit (clearanceGate.resultBudgetBytes).
     - name: joins
       description: 'JSON array of {cluster, env, id, tree, pr}, one per environment registered with a change id (at most 20); "[]" when none. The Pipeline hands it to join-release, which writes it into the release records (pipeline trust T4: this Task holds the Clearance token and no record write).'
   # Only the Clearance token: the GitHub installation token and the policy-bundle token are clearance-gate-fetch's, and this pod no longer mounts them.
@@ -417,6 +417,8 @@ spec:
           value: $(params.repo-url)
         - name: NAMESPACE
           value: $(context.taskRun.namespace)
+        - name: RESULT_BUDGET
+          value: {{ .Values.clearanceGate.resultBudgetBytes | default 2048 | toString | quote }}
         - name: PROTECTION_LIB
           value: {{ include "glidepath-catalog.protectionLib" . | toJson }}
         {{- include "glidepath-catalog.gatesRunEnv" . | nindent 8 }}
@@ -427,6 +429,7 @@ spec:
         rm -f /work/no-provenance-reason
         # Always written, so the Pipeline's join-release task (a finally task that reads it) is never skipped for a missing result.
         printf '[]' > "$(results.joins.path)"
+        RESULT_BUDGET="${RESULT_BUDGET:-2048}"
         eval "${PROTECTION_LIB}"
         [[ -f /work/skip-rest ]] && exit 0
         report=/work/report.md
@@ -437,15 +440,32 @@ spec:
         # record (release-tracking-<chainId>, found by this PR's URL, cluster and environment), so glidepath-api's
         # GET /v1/apps/{app}/releases/{chainId} and the release log (release-log-emit) carry the join to Clearance.
         # Best effort, as before: a PR with no record (a hand-made one, a swept record) is not a failed check.
-        collect_join() {
-          local cluster="$1" renv="$2" id="$3" tree="$4" prn="$5"
+        #
+        # W-25 PR 2: the join also carries what the head side was rendered with (the fetch step's releaseInputs of that environment:
+        # chart coordinates with the commit they resolved to, observability block, serviceNamespacePattern) as `in`, with `at` (when the fetch
+        # read the PR) inside it, so that rows with equal inputs share them; join-release validates them and writes them to the record,
+        # where a later gate takes its base from them.
+        collect_join() { # <cluster> <env> <change id> <tree digest> <pr> [inputs file]
+          local cluster="$1" renv="$2" id="$3" tree="$4" prn="$5" rin="${6:-}" inp=null
           [[ -n "${id}" && "${prn}" =~ ^[1-9][0-9]*$ ]] || return 0
-          jq -nc --arg c "${cluster}" --arg e "${renv}" --arg id "${id}" --arg t "${tree}" --arg pr "${prn}" \
-            '{cluster: $c, env: $e, id: $id, tree: $t, pr: $pr}' >> /work/joins.jsonl
+          if [[ -s "${rin}" ]]; then
+            inp="$(jq -c '.releaseInputs // null' "${rin}" 2>/dev/null || echo null)"
+          fi
+          jq -nc --arg c "${cluster}" --arg e "${renv}" --arg id "${id}" --arg t "${tree}" --arg pr "${prn}" --argjson inp "${inp:-null}" \
+            '{cluster: $c, env: $e, id: $id, tree: $t, pr: $pr} + (if $inp != null then {in: $inp} else {} end)' >> /work/joins.jsonl
         }
-        write_results() { # <outcome> <summary>
+        # The four results of this step share ONE termination message: the kubelet gives a pod 12 KiB and splits it across its containers,
+        # so this Task (four steps, Tekton's two init containers) gets RESULT_BUDGET bytes (2048), and a message past it loses results.
+        # res_size: bytes of the four results as Tekton serialises them, plus 160 for its own entries.
+        res_size() { # <ids> <joins> <outcome> <summary length>
+          jq -nc --arg i "$1" --arg j "$2" --arg o "$3" --argjson n "$4" '[{key: "change-ids", value: $i, type: 1}, {key: "joins", value: $j, type: 1}, {key: "outcome", value: $o, type: 1},
+            {key: "findings-summary", value: ("x" * $n), type: 1}] | tojson' | wc -c | awk '{print $1 + 160}'
+        }
+        write_results() { # <outcome> <summary>: the summary is cut to what the other results leave (at most 900)
+          local room cap
           printf '%s' "$1" > "$(results.outcome.path)"
-          printf '%s' "$2" | head -c 900 > "$(results.findings-summary.path)"
+          room=$(( RESULT_BUDGET - $(res_size "$(cat "$(results.change-ids.path)")" "$(cat "$(results.joins.path)")" "$1" 1) + 1 )); cap=$(( room < 900 ? room : 900 )); (( cap > 80 )) || cap=80
+          printf '%s' "$2" | head -c "${cap}" > "$(results.findings-summary.path)"
         }
         # One line per reason above tier 1, per environment row ($d: /work/checks-detail.json). No single quote in it.
         REASONS_JQ='
@@ -608,12 +628,31 @@ spec:
              requirement: (if .requirement then "\(.requirement.owner) from \(.requirement.ownerGroup)" + (if .requirement.outside > 0 then " and \(.requirement.outside) from \(.requirement.outsideGroups | join(", "))" else "" end) else "none" end),
              approvals: ([.approvals[] | "\(.person) (\(.role))"] | join(", ")), cleared_by, deny_reason, expires_at,
              link: (if $tower != "" then "\($tower)/clearance?view=clearances&change=\(.id)" else "" end)}' <<<"${body}" >> /work/rows.jsonl
-          collect_join "$(jq -r '.cluster' "${f}")" "$(jq -r '.env' "${f}")" "$(jq -r '.id // empty' <<<"${body}")" "$(jq -r '.tree_digest // empty' <<<"${body}")" "$(jq -r '.pr // empty' "${f}")"
+          collect_join "$(jq -r '.cluster' "${f}")" "$(jq -r '.env' "${f}")" "$(jq -r '.id // empty' <<<"${body}")" "$(jq -r '.tree_digest // empty' <<<"${body}")" "$(jq -r '.pr // empty' "${f}")" "${rin}"
         done
-        ids="$(jq -r 'select(.id) | .id' /work/rows.jsonl | paste -sd ',' -)"
+        ids="$(jq -r 'select(.id) | .id' /work/rows.jsonl | paste -sd ',' -)"; all_ids="${ids}"
+        # What fits in RESULT_BUDGET, in this order, so that no join loses its clearanceId and clearanceTree to the render inputs: at most 20
+        # rows; an environment whose inputs equal an earlier one's says so ("=<row>"); then the inputs of the last rows are dropped one row at
+        # a time (the release record then has the join but no inputs: the next gate's base is Git); then the last ids
+        # of change-ids (nothing reads that result, and the comment lists every change); then, only when the ids and trees of the joins alone
+        # do not fit, the last rows. The summary is reserved at SUMMARY_RESERVE bytes.
+        SUMMARY_RESERVE=240
+        rows="$(jq -sc '.[0:20] | . as $r | [range(0; length) as $i | $r[$i] | if has("in") then ((first(range(0; $i) | select($r[.].in == $r[$i].in)) // null) as $j | if $j != null then .in = "=\($j)" else . end) else . end]' /work/joins.jsonl 2>/dev/null)" || rows='[]'
+        [[ -n "${rows}" ]] || rows='[]'
+        lost_in=0; lost_ids=0; lost_rows=0
+        while (( $(res_size "${ids}" "${rows}" denied "${SUMMARY_RESERVE}") > RESULT_BUDGET )); do
+          if jq -e 'any(.[]; has("in"))' >/dev/null <<<"${rows}"; then
+            rows="$(jq -c '[to_entries[] | select(.value | has("in")) | .key] as $k | del(.[$k[-1]].in)' <<<"${rows}")"; lost_in=$(( lost_in + 1 ))
+          elif [[ -n "${ids}" ]]; then
+            lost_ids=$(( lost_ids + 1 )); if [[ "${ids}" == *,* ]]; then ids="${ids%,*}"; else ids=""; fi
+          elif jq -e 'length > 0' >/dev/null <<<"${rows}"; then rows="$(jq -c '.[0:-1]' <<<"${rows}")"; lost_rows=$(( lost_rows + 1 ))
+          else echo "warning: the results of this step do not fit ${RESULT_BUDGET} bytes even without ids and joins: raise clearanceGate.resultBudgetBytes" >&2; break; fi
+        done
         printf '%s' "${ids}" > "$(results.change-ids.path)"
-        # At most 20 environments (about 150 bytes each), well under Tekton's 4 KiB result limit.
-        jq -sc '.[0:20]' /work/joins.jsonl > "$(results.joins.path)" || printf '[]' > "$(results.joins.path)"
+        printf '%s' "${rows}" > "$(results.joins.path)"
+        (( lost_ids == 0 )) || echo "warning: ${lost_ids} change id(s) do not fit the change-ids result (${RESULT_BUDGET} bytes for this step): the pull request comment lists them all" >&2
+        (( lost_in == 0 )) || echo "warning: the results of this step fit ${RESULT_BUDGET} bytes (the kubelet's share of the pod's termination message): ${lost_in} environment(s) keep their join (clearanceId, clearanceTree) without the render inputs, so the next gate takes their base from Git" >&2
+        (( lost_rows == 0 )) || echo "warning: ${lost_rows} more join(s) do not fit the results of this step (${RESULT_BUDGET} bytes): those releases keep no clearanceId or clearanceTree" >&2
         # The cap is loud, not silent. A result cannot carry more, and a workspace file would let this Clearance-token task write the run's
         # volume, which the tokenless-render split forbids (tests/tokenless_render_test.py). Past 20, the later environments keep no join.
         njoins="$(jq -s 'length' /work/joins.jsonl 2>/dev/null || echo 0)"
@@ -695,7 +734,7 @@ spec:
             echo "**Denied:** the reason is in the row. A \`DG-PROVENANCE\` denial here means ${prov_why}; \`DG-POLICY\` means the repo's \`clearance.yaml\` tried to loosen the platform baseline. A person's denial names them and their reason."
           fi
           echo
-          echo "Clearance ids: \`${ids:-none}\`. Design: clearance docs/gate.md; the record is in Clearance's evidence (\`deploy.*\`, boundary \`deployment\`)."
+          echo "Clearance ids: \`${all_ids:-none}\`. Design: clearance docs/gate.md; the record is in Clearance's evidence (\`deploy.*\`, boundary \`deployment\`)."
         } > "${report}"
         cat "${report}"
         write_report_cm "${title}"
