@@ -23,17 +23,20 @@ on:
       - ".github/workflows/platform-images-ci.yaml"
   workflow_dispatch:
 
-# One run at a time, queued not cancelled: each run pins onto the latest main, so a second run never rebases its pin
-# onto a line the first run just changed.
+# Main and manual runs: one at a time, queued not cancelled. Each run pins onto the latest main, so a second run never rebases its
+# pin onto a line the first run just changed. Pull requests have a group of their own: GitHub keeps one waiting run per group, so a
+# pull request run in the shared group could replace a waiting main run, whose image would then not be built.
 concurrency:
-  group: platform-images-ci
-  cancel-in-progress: false
+  group: platform-images-ci-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # tekton-results-relay's tests (it verifies Results' certificate and refuses to send its token otherwise). On a pull
   # request this is all that runs; on main the image job below needs it, so a red test builds and pins no image.
   test-relay:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
