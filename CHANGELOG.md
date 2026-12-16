@@ -15,6 +15,12 @@ Notable changes to Glidepath. Newest first.
   when the results do not fit, then the `change-ids` result, then whole joins. Before, more than about eight environments could lose every result.
 - The fetch step looks up the commit of the chart baked into the validator image (`git ls-remote`, one call a run, failure tolerated).
 
+### Release PR text and the image-promotion comment name the right retest command
+
+- In a gitops repository in orchestrated mode, the release pull request's text and a failed `image-promotion` comment say
+  `/retest gates-`. They named per-gate commands, which start nothing there. Fan-out repositories get the same text as before, except
+  that the example is `/retest sast-`, with its dash.
+
 ### Toolbox image: built, tested and pinned by CI
 
 - New workflow `toolbox-image-ci`. A change to `catalog/toolbox`, `catalog/lib` or `schemas/cicd.schema.json` builds the toolbox on both
