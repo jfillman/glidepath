@@ -20,7 +20,7 @@ Notable changes to Glidepath. Newest first.
 - Of two gate runs for one release, the later one stands; a release past `proposed` keeps its inputs. `release-record-writes` bounds the
   keys and freezes them after `proposed`.
 - The register step now fits its four results into `clearanceGate.resultBudgetBytes` (default 2048). Equal inputs are shared; inputs go first
-  when the joins do not fit, then whole joins. Before, more than about eight environments could lose every result.
+  when the results do not fit, then the `change-ids` result, then whole joins. Before, more than about eight environments could lose every result.
 - The fetch step looks up the commit of the chart baked into the validator image (`git ls-remote`, one call a run, failure tolerated).
 
 ### Toolbox image: built, tested and pinned by CI

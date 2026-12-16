@@ -156,6 +156,15 @@ register RESULT_BUDGET=1024
 expect "2. a small budget: the results still fit it" "$([[ "$(results_size)" -le 1024 ]] && echo yes)" yes
 expect "2. ... and the outcome is intact" "$(cat "$d/outcome")" cleared
 
+# sixty environments: the ids alone are past the budget; they are cut and reported, the comment still lists every one, and joins outlive ids
+args=(); for i in $(seq 1 60); do args+=(hangar-prod "e$i" ""); done
+layout "${args[@]}"
+register
+expect "2. sixty ids: the results fit the budget, and the outcome is intact" "$([[ "$(results_size)" -le 2048 ]] && echo yes)/$(cat "$d/outcome")" "yes/cleared"
+expect "2. ... the ids left out are reported" "$(grep -c 'do not fit the change-ids result' "$d/register.out")" 1
+expect "2. ... joins are kept rather than ids" "$([[ "$(jq length "$d/joins")" -gt 0 ]] && echo yes)" yes
+expect "2. ... and the comment lists all sixty" "$(grep 'Clearance ids:' "$d/w/report.md" | grep -oE 'chg_[A-Za-z0-9]+' | wc -l | tr -d ' ')" 60
+
 # ---- 3. hostile values in a join (join-release's own input, whatever the register step sent) ----
 good_in="$(jq -c '.releaseInputs' <<<"$(inputs hangar-prod prod v0.3.180 "${SHA}" java)")"
 rowat() { # <time>: a valid row whose inputs say the gate read the PR at that time

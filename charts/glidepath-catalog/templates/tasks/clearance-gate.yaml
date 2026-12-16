@@ -106,7 +106,7 @@ spec:
     - name: findings-summary
       description: One line for the PR comment's headline.
     - name: change-ids
-      description: The Clearance change ids registered, comma-separated.
+      description: The Clearance change ids registered, comma-separated; the last ones are left out when they do not fit (clearanceGate.resultBudgetBytes).
     - name: joins
       description: 'JSON array of {cluster, env, id, tree, pr}, one per environment registered with a change id (at most 20); "[]" when none. The Pipeline hands it to join-release, which writes it into the release records (pipeline trust T4: this Task holds the Clearance token and no record write).'
   # Only the Clearance token: the GitHub installation token and the policy-bundle token are clearance-gate-fetch's, and this pod no longer mounts them.
@@ -630,23 +630,27 @@ spec:
              link: (if $tower != "" then "\($tower)/clearance?view=clearances&change=\(.id)" else "" end)}' <<<"${body}" >> /work/rows.jsonl
           collect_join "$(jq -r '.cluster' "${f}")" "$(jq -r '.env' "${f}")" "$(jq -r '.id // empty' <<<"${body}")" "$(jq -r '.tree_digest // empty' <<<"${body}")" "$(jq -r '.pr // empty' "${f}")" "${rin}"
         done
-        ids="$(jq -r 'select(.id) | .id' /work/rows.jsonl | paste -sd ',' -)"
-        printf '%s' "${ids}" > "$(results.change-ids.path)"
+        ids="$(jq -r 'select(.id) | .id' /work/rows.jsonl | paste -sd ',' -)"; all_ids="${ids}"
         # What fits in RESULT_BUDGET, in this order, so that no join loses its clearanceId and clearanceTree to the render inputs: at most 20
         # rows; an environment whose inputs equal an earlier one's says so ("=<row>"); then the inputs of the last rows are dropped one row at
-        # a time (the release record then has the join but no inputs: the next gate's base is Git); then, only when the ids and trees alone do not
-        # fit (they did not before this change either), the last rows. The summary is reserved at SUMMARY_RESERVE bytes.
+        # a time (the release record then has the join but no inputs: the next gate's base is Git); then the last ids
+        # of change-ids (nothing reads that result, and the comment lists every change); then, only when the ids and trees of the joins alone
+        # do not fit, the last rows. The summary is reserved at SUMMARY_RESERVE bytes.
         SUMMARY_RESERVE=240
         rows="$(jq -sc '.[0:20] | . as $r | [range(0; length) as $i | $r[$i] | if has("in") then ((first(range(0; $i) | select($r[.].in == $r[$i].in)) // null) as $j | if $j != null then .in = "=\($j)" else . end) else . end]' /work/joins.jsonl 2>/dev/null)" || rows='[]'
         [[ -n "${rows}" ]] || rows='[]'
-        lost_in=0; lost_rows=0
+        lost_in=0; lost_ids=0; lost_rows=0
         while (( $(res_size "${ids}" "${rows}" denied "${SUMMARY_RESERVE}") > RESULT_BUDGET )); do
           if jq -e 'any(.[]; has("in"))' >/dev/null <<<"${rows}"; then
             rows="$(jq -c '[to_entries[] | select(.value | has("in")) | .key] as $k | del(.[$k[-1]].in)' <<<"${rows}")"; lost_in=$(( lost_in + 1 ))
+          elif [[ -n "${ids}" ]]; then
+            lost_ids=$(( lost_ids + 1 )); if [[ "${ids}" == *,* ]]; then ids="${ids%,*}"; else ids=""; fi
           elif jq -e 'length > 0' >/dev/null <<<"${rows}"; then rows="$(jq -c '.[0:-1]' <<<"${rows}")"; lost_rows=$(( lost_rows + 1 ))
-          else break; fi
+          else echo "warning: the results of this step do not fit ${RESULT_BUDGET} bytes even without ids and joins: raise clearanceGate.resultBudgetBytes" >&2; break; fi
         done
+        printf '%s' "${ids}" > "$(results.change-ids.path)"
         printf '%s' "${rows}" > "$(results.joins.path)"
+        (( lost_ids == 0 )) || echo "warning: ${lost_ids} change id(s) do not fit the change-ids result (${RESULT_BUDGET} bytes for this step): the pull request comment lists them all" >&2
         (( lost_in == 0 )) || echo "warning: the results of this step fit ${RESULT_BUDGET} bytes (the kubelet's share of the pod's termination message): ${lost_in} environment(s) keep their join (clearanceId, clearanceTree) without the render inputs, so the next gate takes their base from Git" >&2
         (( lost_rows == 0 )) || echo "warning: ${lost_rows} more join(s) do not fit the results of this step (${RESULT_BUDGET} bytes): those releases keep no clearanceId or clearanceTree" >&2
         # The cap is loud, not silent. A result cannot carry more, and a workspace file would let this Clearance-token task write the run's
@@ -732,7 +736,7 @@ spec:
           # Which base each environment was compared with (W-25): the release record's inputs, or Git, and why.
           jq -rs 'map(select(.pinSource != null) | "- `\(.cluster)/\(.env)` base side: " + (if .pinSource.base == "release" then "the inputs of release record `\(.baseRecord)` (the last healthy release)" else "Git (\(.baseWhy // "no reason recorded"))" end)) | if length > 0 then ["", "**Base of the diff:**"] + . | .[] else empty end' /work/observability/*.inputs.json 2>/dev/null || true
           echo
-          echo "Clearance ids: \`${ids:-none}\`. Design: clearance docs/gate.md; the record is in Clearance's evidence (\`deploy.*\`, boundary \`deployment\`)."
+          echo "Clearance ids: \`${all_ids:-none}\`. Design: clearance docs/gate.md; the record is in Clearance's evidence (\`deploy.*\`, boundary \`deployment\`)."
         } > "${report}"
         cat "${report}"
         write_report_cm "${title}"
