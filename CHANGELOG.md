@@ -4,6 +4,12 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### Release PR text and the image-promotion comment name the right retest command
+
+- In a gitops repository in orchestrated mode, the release pull request's text and a failed `image-promotion` comment say
+  `/retest gates-`. They named per-gate commands, which start nothing there. Fan-out repositories get the same text as before, except
+  that the example is `/retest sast-`, with its dash.
+
 ### glidepath-app: `gates.mode` and the `gates-` gitops template (gate orchestration GO-4)
 
 - New value `gates.mode` (`fanout` default, `orchestrated`; any other value fails the render) and `gates.parallelism` (1-99, default 3). In

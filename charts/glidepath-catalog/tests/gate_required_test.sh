@@ -190,13 +190,19 @@ table_for() { # app
     sed -n '/^governance_text="\$(printf /,/^  governance_text="\${table%/p' "${tmp}/perapp-open-release-pr.sh"
     printf 'fi\nprintf "%%s" "${governance_text}"\n'; } > "${tmp}/table.sh"
   grep -q 'curl\|git ' "${tmp}/table.sh" && { echo "FAIL: the PR-body extract reaches past the table"; fail=1; return 1; }
-  APP_NAME="$1" bash "${tmp}/table.sh"
+  (cd "${2:-${tmp}}" && APP_NAME="$1" bash "${tmp}/table.sh")
 }
 table_for backstage > "${tmp}/table-backstage.md"; table_for gate-api > "${tmp}/table-other.md"
 grep -q '^| `image-scan` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | real, advisory for backstage - its check can fail without holding this release' "${tmp}/table-backstage.md" \
   || { echo "FAIL: the backstage PR body table does not mark image-scan advisory for backstage"; cat "${tmp}/table-backstage.md"; fail=1; }
 grep -q '^| `sbom` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | real |$' "${tmp}/table-backstage.md" || { echo "FAIL: the backstage table changed sbom too"; fail=1; }
 grep -q '^| `image-scan` | [^|]* | [^|]* | [^|]* | [^|]* | [^|]* | real |$' "${tmp}/table-other.md" || { echo "FAIL: another app's table marks image-scan advisory"; fail=1; }
+# the retry line follows the gitops repository's mode: the step runs in its clone, and only orchestrated mode has the gates file.
+mkdir -p "${tmp}/orchestrated/.tekton"; : > "${tmp}/orchestrated/.tekton/pull-request-gates.yaml"
+table_for gate-api "${tmp}/orchestrated" > "${tmp}/table-orchestrated.md"
+grep -qF '**If a check fails**: comment `/retest <check-name>-` (the check name with its dash)' "${tmp}/table-other.md" || { echo "FAIL: the fan-out PR body lost its retry line"; fail=1; }
+grep -qF '**If a check fails**: comment `/retest gates-` on this PR' "${tmp}/table-orchestrated.md" || { echo "FAIL: the orchestrated PR body does not say /retest gates-"; fail=1; }
+expect "PR body: only the retry line differs between the modes" "$(diff "${tmp}/table-orchestrated.md" "${tmp}/table-other.md" | grep -c '^[<>]')" 2
 expect "PR body table: only the image-scan row differs" "$(diff "${tmp}/table-backstage.md" "${tmp}/table-other.md" | grep -c '^[<>]')" 2
 # the ruleset for gitops-backstage leaves image-scan out; for any other repo it stays.
 rs_repo() { hack/apply-guardrail-ruleset.sh --dry-run -f "${tmp}/perapp-values.yaml" "$1" | grep -v '^#' \
