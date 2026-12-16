@@ -11,9 +11,9 @@
 #   post      every check run at once, as the platform App (the broker's gate-checks token). A gate n/a for this change gets a completed neutral
 #             check "n/a: <change kind>", and its n/a is recorded in the gate ledger through gate-plan; glidepath-api checks each claim against its
 #             own stored classification and the matrix, and a claim it does not accept is a FAILED check, never a neutral one. A gate that will run
-#             gets a queued check, or, when this head already has a green check of that name from this App (a retest), an already-green one and no
-#             child run (clearance-gate is re-run unless every other gate was skipped: its input, the other gates' outcome, changed). With promotion on
-#             and a change that is not an image release, a completed neutral `image-promotion-` check "n/a: not a release PR" (S-1).
+#             gets a queued check, or, when glidepath-api's gate ledger says success for it on this head and this App's newest check of that name is
+#             green too (a retest), an already-green one and no child run (clearance-gate is re-run unless every other gate was skipped: its input,
+#             the other gates' outcome, changed). With promotion on and a change that is not an image release, a completed neutral `image-promotion-` check "n/a: not a release PR" (S-1).
 # Result `plan`: {"head","pr","superseded","gates":{<gate>:{"id":<check run id>,"a":"run"|"advisory"|"skip"}}} for run-gates. An n/a gate is not in it.
 #
 # What this pod holds: a projected token for glidepath-api (audience glidepath-gate-orchestrator), one for the broker (glidepath-promoter) and the
@@ -131,14 +131,15 @@ spec:
         [[ "${kind}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || kind=image-release
         echo "change kind ${kind} (source ${source_})"
 
-        # 1. which gates are n/a, and what glidepath-api says to each claim
+        # 1. which gates are n/a, what glidepath-api says to each claim, and what its ledger says of every gate on this head (headVerdicts)
         na="$(jq -c --argjson t "${GATE_TABLE}" '[.[] | select(($t[.name] // "run") | startswith("n/a")) | .name]' <<<"${GATES_JSON}")"
-        verdicts='[]'
+        verdicts='[]'; ledger='{}'
         rc=0
-        if [[ "$(jq 'length' <<<"${na}")" -gt 0 ]]; then
-          if out="$(api_post "/v1/apps/${APP}/pipelineruns/${PARENT}/gate-plan" "$(jq -nc --arg k "${kind}" --arg s "${source_}" --argjson n "${na}" '{changeKind: $k, classificationSource: $s, notApplicable: $n}')")"; then
-            verdicts="$(jq -c '.verdicts // []' <<<"${out}")"
-          fi
+        if out="$(api_post "/v1/apps/${APP}/pipelineruns/${PARENT}/gate-plan" "$(jq -nc --arg k "${kind}" --arg s "${source_}" --argjson n "${na}" '{changeKind: $k, classificationSource: $s, notApplicable: $n}')")"; then
+          verdicts="$(jq -c '.verdicts // []' <<<"${out}")"
+          ledger="$(jq -c '.headVerdicts // {} | map_values(.verdict)' <<<"${out}")" || ledger='{}'
+        else
+          echo "no answer from gate-plan: no gate is skipped as already green"
         fi
         echo "n/a gates: ${na}"
         gates="{}"
@@ -160,14 +161,16 @@ spec:
           [[ "${a}" == run || "${a}" == advisory ]] || a=run
           posted="$(check_post "${g}" queued "" "Queued" "Waiting for the gate-orchestrator to start this gate's run (${a})." "${REVISION}" "${PARENT}")" || { rc=1; continue; }
           id="${posted%% *}"; app_id="${posted#* }"
-          # Already green means: this App's NEWEST other check run of the gate on this head is a completed success. An older success under a newer red,
-          # cancelled or still open one is not (a skip would post a green check over it). A list that does not fit one page is not judged: the gate runs.
+          # Already green needs both:
+          #  - glidepath-api's ledger says success for this gate on this head. A check run alone is GitHub's copy: anything with the App's token can write it.
+          #  - this App's NEWEST other check run of the gate on this head is a completed success. A later run that was cancelled or is still open records
+          #    nothing in the ledger, and a skip would post a green check over it. A list that does not fit one page is not judged: the gate runs.
           prev="$(gh_ "${GITHUB_API}/repos/${OWNER}/${REPO}/commits/${REVISION}/check-runs?per_page=100&filter=all&check_name=$(enc "$(check_name "${g}")")" 2>/dev/null \
             | jq -r --argjson me "${id}" --arg app "${app_id}" '
                 if (.total_count // 0) > (.check_runs | length) then empty
                 else ([.check_runs[] | select((.app.id|tostring) == $app and .id != $me)] | max_by(.id)) as $last
                   | if $last.status == "completed" and $last.conclusion == "success" then $last.id else empty end end')" || prev=""
-          [[ -n "${app_id}" ]] || prev=""
+          [[ -n "${app_id}" && "$(jq -r --arg g "${g}" '.[$g] // ""' <<<"${ledger}")" == success ]] || prev=""
           gates="$(jq -c --arg g "${g}" --argjson id "${id}" --arg a "${a}" --arg prev "${prev}" '.[$g] = {id: $id, a: (if $prev == "" then $a else "skip" end), orig: $a, prev: $prev}' <<<"${gates}")"
         done
         # A gate stays skipped only when its new check run was completed: if that update fails, the gate runs, and its child completes the check.

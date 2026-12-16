@@ -121,7 +121,17 @@ type PlanAnswer struct {
 	PrURL       string            `json:"prUrl"`
 	Verdicts    []*Answer         `json:"verdicts"`
 	Ledger      map[string]string `json:"ledger"`
-	DryRun      bool              `json:"dryRun,omitempty"`
+	// HeadVerdicts is every gate's newest ledger entry for this commit, read after the writes above, whether or not this call listed
+	// the gate. The plan task skips a gate only when it says success here (a retest).
+	HeadVerdicts map[string]HeadVerdict `json:"headVerdicts"`
+	DryRun       bool                   `json:"dryRun,omitempty"`
+}
+
+// HeadVerdict is one gate's entry in the ledger: the verdict, and the run that recorded it (the gateRun marker beside it).
+type HeadVerdict struct {
+	Verdict    string `json:"verdict"`
+	Run        string `json:"run"`
+	RunCreated string `json:"runCreated"`
 }
 
 // owner is a run's controlling ownerReference.
@@ -399,7 +409,8 @@ func (s *Service) GatePlan(ctx context.Context, c *auth.Caller, ns, name string,
 			return nil, NotGate{fmt.Sprintf("gate %q is not in the release-guardrails matrix", g)}
 		}
 	}
-	pa := &PlanAnswer{Sha: base.Sha, PullRequest: base.PullRequest, PrURL: base.PrURL, Verdicts: []*Answer{}, Ledger: map[string]string{}, DryRun: dry}
+	pa := &PlanAnswer{Sha: base.Sha, PullRequest: base.PullRequest, PrURL: base.PrURL, Verdicts: []*Answer{}, Ledger: map[string]string{},
+		HeadVerdicts: map[string]HeadVerdict{}, DryRun: dry}
 	claim := []claim{{kind: req.ChangeKind, applicability: NA, source: req.ClassificationSource}}
 	for _, g := range req.NotApplicable {
 		a := &Answer{Gate: g, Sha: base.Sha, PullRequest: base.PullRequest, PrURL: base.PrURL, Key: "gate." + base.Sha[:12] + "." + g,
@@ -413,7 +424,30 @@ func (s *Service) GatePlan(ctx context.Context, c *auth.Caller, ns, name string,
 			pa.Ledger = a.Ledger
 		}
 	}
+	recs, err := s.Store.Records(ctx, ns)
+	if err != nil {
+		// The verdicts are written: losing them here would turn accepted n/a gates into failed checks. An empty HeadVerdicts skips
+		// nothing, so every applicable gate runs.
+		_ = s.hide("the gate ledger could not be read for headVerdicts", err)
+		return pa, nil
+	}
+	if rec := recordOf(recs, base.PrURL); rec != nil {
+		pa.HeadVerdicts = headVerdicts(rec.Data, base.Sha)
+	}
 	return pa, nil
+}
+
+// headVerdicts is the ledger's entry of each gate for commit sha. There is one per gate, and it is the newest: write replaces it unless
+// a run created later wrote it. An entry without a whole gateRun marker is left out: which run it is from is not known.
+func headVerdicts(data map[string]string, sha string) map[string]HeadVerdict {
+	out := map[string]HeadVerdict{}
+	for k, v := range ledger(data, sha) {
+		gate := strings.TrimPrefix(k, "gate."+sha[:12]+".")
+		if f := strings.Fields(data["gateRun."+sha[:12]+"."+gate]); len(f) == 3 {
+			out[gate] = HeadVerdict{Verdict: v, Run: f[1], RunCreated: f[0]}
+		}
+	}
+	return out
 }
 
 // hide logs err, a cluster read or write that failed, and returns what for the client: the API server's message stays in the log

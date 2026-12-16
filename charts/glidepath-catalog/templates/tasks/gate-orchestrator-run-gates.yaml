@@ -136,15 +136,20 @@ spec:
           (( left > 0 )) || return 1
           echo $(( left < $1 ? left : $1 ))
         }
+        not_started() { # <gate> <title> <summary>: a step of start_gate failed. Out of budget means that step was cut short: timed_out, not a gate failure
+          if budget 1 >/dev/null; then conclude "$1" failure "$2" "$3"
+          else conclude "$1" timed_out "Timed out" "The gate-orchestrator's time budget (${RUN_BUDGET_SECONDS}s) ran out before this gate was started. $3"; fi
+          rc=1
+        }
         start_gate() { # <gate>: create pending, register, start. Never starts an unregistered child, nor one whose registration used up the budget.
           local g="$1" out name uid reg wait
           wait="$(budget 30)" || return 0   # still pending: the main loop's stop_all closes its check
-          out="$(child_manifest "${g}" | timeout -k 2 "${wait}" kubectl create -n "${NAMESPACE}" -f - -o json 2>"${work}/err")" || { conclude "${g}" failure "Could not start" "The child PipelineRun could not be created: $(head -c 400 "${work}/err")"; rc=1; return; }
+          out="$(child_manifest "${g}" | timeout -k 2 "${wait}" kubectl create -n "${NAMESPACE}" -f - -o json 2>"${work}/err")" || { not_started "${g}" "Could not start" "The child PipelineRun could not be created: $(head -c 400 "${work}/err")"; return; }
           name="$(jq -r .metadata.name <<<"${out}")"; uid="$(jq -r .metadata.uid <<<"${out}")"
           st_set "${g}" child "${name}"; st_set "${g}" uid "${uid}"
           if ! reg="$(api_post "/v1/apps/${APP}/pipelineruns/${PARENT}/children" "$(jq -nc --arg n "${name}" --arg u "${uid}" --arg g "${g}" '{name: $n, uid: $u, gate: $g}')" 2>&1)"; then
             cancel_child "${name}"
-            conclude "${g}" failure "Not started" "glidepath-api would not register the child run ${name}, so it was cancelled and never started: ${reg:0:400}"; rc=1; return
+            not_started "${g}" "Not started" "glidepath-api would not register the child run ${name}, so it was cancelled and never started: ${reg:0:400}"; return
           fi
           if ! wait="$(budget 30)"; then
             cancel_child "${name}"
@@ -152,7 +157,7 @@ spec:
           fi
           if ! timeout -k 2 "${wait}" kubectl patch pipelinerun "${name}" -n "${NAMESPACE}" --type merge -p '{"spec":{"status":null}}' >/dev/null 2>"${work}/err"; then
             cancel_child "${name}"
-            conclude "${g}" failure "Could not start" "The registered child run ${name} could not be started: $(head -c 300 "${work}/err")"; rc=1; return
+            not_started "${g}" "Could not start" "The registered child run ${name} could not be started: $(head -c 300 "${work}/err")"; return
           fi
           st_set "${g}" st running
           check_patch "$(st_get "${g}" check)" in_progress "" "Running" "Child run ${name} (${g}, $(st_get "${g}" a))." || rc=1

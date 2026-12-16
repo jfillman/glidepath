@@ -842,7 +842,12 @@ child's verdict is accepted only for a registered name and uid. API 0.18.0. Fano
   matrix (422). Each n/a claim is checked as a fanout run's classify step is: `n/a` only when glidepath-api's own stored
   classification of the head and the matrix agree (and the plan's classification came from glidepath-api), otherwise `failure`
   with "classification mismatch: ...". Each gate is written as above (`gateRun` stamped with the gates- run; once per run; never
-  over a later run). Answer `{sha, pullRequest, prUrl, verdicts: [<gate-verdict answer>...], ledger}`.
+  over a later run). Answer `{sha, pullRequest, prUrl, verdicts: [<gate-verdict answer>...], ledger, headVerdicts}`. `headVerdicts`
+  (0.19.0) is every gate's entry for this commit after the call, listed or not: `{"sast": {"verdict": "success", "run": "...",
+  "runCreated": "..."}}`. There is one entry per gate, from the newest run that recorded one; an entry without its `gateRun` marker is
+  left out, and a pull request without a release record gives `{}`, as does a ledger that could not be read after the verdicts were
+  written (nothing is skipped then). `notApplicable` may be empty: the plan task then only reads, to
+  skip the gates that already passed on a retest.
 - **Store and policy.** glidepath-api writes the registration store as its own account, with the `configmaps` `create` and `patch` it
   already holds in each app's namespace (`glidepath-api-change-kind`, `glidepath-api-gate-ledger`). The control plane's
   `gate-children-writes` policy (Deny, `cicdRunAdmission.gateChildrenActions`) lets only glidepath-api create or add a key to a
