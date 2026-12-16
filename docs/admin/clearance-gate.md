@@ -491,8 +491,10 @@ coordinates with the commit they resolved to (`resolvedCommit`), the observabili
 - Of two runs for one release, the one that read the PR last stands (`joinedAt`). A later run with no inputs removes the
   earlier run's. Once the release is no longer `proposed` its inputs are fixed; the admission policy `release-record-writes`
   says the same.
+- A chart that `cicd.yaml` names without a `targetRevision` keeps no render inputs. The gate fetches `main` for it, but cannot say
+  that the Application renders `main`, so it records no revision and the next gate uses Git.
 - Results share a small budget. The register step's four results must fit `clearanceGate.resultBudgetBytes` (default 2048,
   the kubelet's share for this Task). Inputs that are equal across environments are sent once. If the joins still do not fit,
-  the inputs of the last environments are dropped first (their next gate falls back to Git), and only then whole joins.
+  the inputs of the last environments are dropped first (their next gate falls back to Git), then the last ids of `change-ids`, and only then whole joins.
   The log says which. The gate does not fail for it.
 - Test: `charts/glidepath-catalog/tests/clearance_gate_release_inputs_test.sh`.
