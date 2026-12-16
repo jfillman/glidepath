@@ -27,9 +27,10 @@ because the pipeline pods pull it without credentials.
 ## Going back to an earlier image
 
 1. Find the earlier value: `git log -p -- charts/glidepath-catalog/values.yaml`. The last image built by hand is
-   `2026-10-31-checks-only@sha256:4743f3a97b9d53609d819c9ae3cb35fcb293a7f2bc176bc986e137f899cfec01`.
-2. Set `toolboxImage` to it in all three `values.yaml` files, in one pull request.
-3. If the cause is a change in `catalog/toolbox`, `catalog/lib` or the schema, revert that change in the same pull request. The merge
+   `ghcr.io/jfillman/glidepath-toolbox:2026-10-31-checks-only@sha256:4743f3a97b9d53609d819c9ae3cb35fcb293a7f2bc176bc986e137f899cfec01`.
+2. Wait until no `toolbox-image-ci` run is pending on `main`, or cancel it: a run that is still going would set its own image again.
+3. Set `toolboxImage` to it in all three `values.yaml` files, in one pull request.
+4. If the cause is a change in `catalog/toolbox`, `catalog/lib` or the schema, revert that change in the same pull request. The merge
    then builds a new image from the reverted files and pins it.
 
 A pull request that changes only the three `values.yaml` lines does not start the workflow, so the older pin stays until one of the
