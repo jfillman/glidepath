@@ -11,6 +11,10 @@ name: platform-images-ci
 # charts/glidepath-control-plane/values.yaml in one commit, so the two never race on the same file.
 
 on:
+  pull_request:
+    paths:
+      - "glidepath/tekton-results-relay/**"
+      - ".github/workflows/platform-images-ci.yaml"
   push:
     branches: [main]
     paths:
@@ -26,7 +30,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # tekton-results-relay's tests (it verifies Results' certificate and refuses to send its token otherwise). On a pull
+  # request this is all that runs; on main the image job below needs it, so a red test builds and pins no image.
+  test-relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: glidepath/tekton-results-relay/go.mod
+          cache: false
+      - name: go vet
+        working-directory: glidepath/tekton-results-relay
+        run: go vet ./...
+      - name: go test
+        working-directory: glidepath/tekton-results-relay
+        run: go test -race ./...
+
   build-and-deploy:
+    if: github.event_name != 'pull_request'
+    needs: test-relay
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -4,6 +4,19 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### tekton-results-relay: verify the Results API's certificate (#357)
+
+- The relay no longer uses `InsecureSkipVerify`. It trusts only `tls.crt` of the operator's `tekton-results-tls` Secret (mounted
+  without the private key), checks the host name, needs TLS 1.2+, re-reads the file when it changes (renewal without a restart, pooled
+  connections included) and answers 502 without sending its token when the file is missing, empty or unparsable or the server presents
+  another certificate. `/healthz` stays 200. Tests (httptest TLS servers) run in `platform-images-ci.yaml`, on pull requests and before
+  the image is built on main (go vet, go test -race).
+- glidepath-control-plane: the relay's ServiceAccount, Deployment and Service move to `tekton-pipelines` (a pod mounts only its own
+  namespace's Secret); `tekton-results-relay.platform-system` becomes an `ExternalName` alias, so glidepath-api needs no change. The
+  ClusterRoleBinding subject follows. Rollout: the chart lands first with the old image, which ignores the new mount and keeps working;
+  the image is pinned after merge. On upgrade the old ClusterIP Service in `platform-system` must become the alias
+  and the old Deployment and ServiceAccount there are removed. Without Tekton Results the pod waits in ContainerCreating.
+
 ### glidepath-app: `gates.mode` and the `gates-` gitops template (gate orchestration GO-4)
 
 - New value `gates.mode` (`fanout` default, `orchestrated`; any other value fails the render) and `gates.parallelism` (1-99, default 3). In
