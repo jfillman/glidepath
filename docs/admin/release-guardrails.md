@@ -416,7 +416,7 @@ The gates are the cluster's effective registry (with Clearance's App, `agent-ide
 ## Orchestrated mode (gate orchestration, GO-3)
 
 > Status: the catalog ships the pieces (the Pipeline, three Tasks, the identity and the admission policies) and, since GO-4, glidepath-app
-> ships the gitops template and the `gates.mode` value that starts them. A cluster is on **fan-out** (one PaC PipelineRun per gate, the
+> ships the gitops template and the `gates.mode` value that starts them, and the ruleset script binds the checks to the platform App (GO-5). A cluster is on **fan-out** (one PaC PipelineRun per gate, the
 > default, unchanged) until its setting says `orchestrated` and each repository's onboarding resync PR has merged
 > ([Switching modes](#switching-modes-gatesmode)).
 
@@ -558,9 +558,11 @@ the files `main` and its ruleset already agree on, and every required check repo
 required check names do not change). That is why orchestrated mode fails the render without `default_branch`
 (`glidepath-app.gatesMode`). The cost is the known one (security.md): a resync PR's own checks do not test the files it delivers.
 
-**Order (GO-5, GV-1).** Do not switch a repository yet: `hack/apply-guardrail-ruleset.sh` binds the required checks to the PaC App, and until it
-can bind them to the platform App (GO-5) every pull request of a switched repository stays blocked. With GO-5: resync PR merged, then the
-ruleset script rebinds the required checks. Between those two steps a pull request to the repository starts `gates-`, which the PaC-bound
+**Order (GO-5, GV-1).** Resync PR merged, then `hack/apply-guardrail-ruleset.sh --mode orchestrated --platform-app-id <id> <owner>/gitops-<app>`
+rebinds the required checks to the platform App (back to fan-out: `--mode fanout`, which binds them to the Pipelines as Code App). Run it with `--dry-run`
+first: its guard reads `main`'s `.tekton/` and refuses (exit 3) a ruleset `main` cannot report: the other mode's file set, a missing gate or gates
+file, a trigger older than CG-8, an unreadable or truncated read ([github-ruleset.md](github-ruleset.md)). So run before the resync has merged, it
+refuses instead of leaving every PR blocked. Between those two steps a pull request to the repository starts `gates-`, which the PaC-bound
 required checks do not accept: merge the resync PR and run the script back to back, one repository at a time, and do not open other PRs there
 in between. The reverse switch has the same gap in the other direction.
 
