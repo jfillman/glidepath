@@ -13,6 +13,18 @@
 # caller is glidepath-api, in-cluster (RESULTS_URL), and the reader identity's services/proxy
 # grant on it is gone (apron#108).
 #
+# The relay runs in tekton-pipelines, next to Results, and not in platform-system (like every other template here):
+# it verifies Results' certificate, which the Tekton operator keeps in the Secret tekton-results-tls (type
+# kubernetes.io/tls, tls.crt and tls.key) in that namespace. A pod can only mount a Secret from its own namespace,
+# and the Secret holds Results' private key, so the relay neither gets `get` on it from another namespace nor a copy:
+# it mounts the one key it needs, tls.crt, through `items` (the key never enters the pod). The Secret must exist
+# before the pod starts (the mount is not optional): without Tekton Results the pod stays in ContainerCreating with a
+# FailedMount event and the Service has no endpoints, which is what a relay with nothing to relay to should look like.
+# The Service the clients know, tekton-results-relay.platform-system, stays as an ExternalName alias, so glidepath-api's
+# RESULTS_URL (default http://tekton-results-relay.platform-system.svc.cluster.local:8080) needs no change.
+# No NetworkPolicy in tekton-pipelines selects these pods (the operator's default-deny policies select Tekton's own
+# labels) and results-api's policy admits port 8080 from every namespace.
+#
 # Cluster-scoped ClusterRole (not namespaced to one app's app-<name>-cicd), same
 # reasoning as backstage-argo-rollouts-viewer in the RBAC repo:
 # onboarded apps each get their own -cicd namespace and this identity has no way to
@@ -24,7 +36,7 @@ metadata:
   labels:
     {{- include "glidepath-control-plane.labels" . | nindent 4 }}
     hangar.io/subcomponent: "tekton-results-relay"
-  namespace: platform-system
+  namespace: tekton-pipelines
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -51,7 +63,7 @@ roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: tekton-
 subjects:
   - kind: ServiceAccount
     name: tekton-results-relay
-    namespace: platform-system
+    namespace: tekton-pipelines
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -60,7 +72,7 @@ metadata:
   labels:
     {{- include "glidepath-control-plane.labels" . | nindent 4 }}
     hangar.io/subcomponent: "tekton-results-relay"
-  namespace: platform-system
+  namespace: tekton-pipelines
 spec:
   replicas: 1
   selector:
@@ -88,6 +100,14 @@ spec:
               - serviceAccountToken:
                   path: token
                   expirationSeconds: 3600
+        # Results' own certificate, the relay's only trusted root: tls.crt alone, never tls.key. The relay reads the file
+        # again when it changes, and kubelet updates a Secret volume in place, so a renewal needs no restart.
+        - name: results-ca
+          secret:
+            secretName: tekton-results-tls
+            items:
+              - key: tls.crt
+                path: tls.crt
       containers:
         - name: relay
           image: {{ .Values.tektonResultsRelayImage }}
@@ -103,7 +123,23 @@ spec:
             - name: results-token
               mountPath: /var/run/secrets/results
               readOnly: true
+            - name: results-ca
+              mountPath: /etc/tekton-results-ca
+              readOnly: true
 ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tekton-results-relay
+  labels:
+    {{- include "glidepath-control-plane.labels" . | nindent 4 }}
+    hangar.io/subcomponent: "tekton-results-relay"
+  namespace: tekton-pipelines
+spec:
+  selector: { app: tekton-results-relay }
+  ports: [{ name: http, port: 8080, targetPort: http }]
+---
+# The address glidepath-api calls (RESULTS_URL), kept so the chart can move the relay before the API's default does.
 apiVersion: v1
 kind: Service
 metadata:
@@ -113,5 +149,5 @@ metadata:
     hangar.io/subcomponent: "tekton-results-relay"
   namespace: platform-system
 spec:
-  selector: { app: tekton-results-relay }
-  ports: [{ name: http, port: 8080, targetPort: http }]
+  type: ExternalName
+  externalName: tekton-results-relay.tekton-pipelines.svc.cluster.local

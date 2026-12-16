@@ -60,7 +60,7 @@ plan() { # <loop> <scenario> <cicd.yaml text>: runs the loop for hangar-prod/pro
   sed "s#/work#${W}#g" "${loop}" > "${W}/loop.sh"
   ( cd "${W}" && cicd="$(cat cicd.yaml)" CLEARANCE_URL=http://clearance DEFAULT_CHART_REPO_URL="${REPO}" DEFAULT_CHART_PATH="${CPATH}" DEFAULT_CHART_REVISION="${REVOVR-${REV}}" \
       FETCHED="${W}/fetched" bash -c 'set -euo pipefail; eval "${PROTECTION_LIB}"; source "$2"; envs_json="$(echo "${cicd}" | yq -o json ".deploy.environments // []" 2>/dev/null || true)"
-        valid_chart_source() { return 0; }; fetch_repo() { mkdir -p "$3"; echo "$1@$2" >> "${FETCHED}"; }  # no network: a fetch is recorded
+        valid_chart_source() { return 0; }; fetched_commit() { :; }; resolve_rev() { :; }; fetch_repo() { mkdir -p "$3"; echo "$1@$2" >> "${FETCHED}"; }  # no network: a fetch is recorded
         source "$1"' _ "${W}/loop.sh" "$d/cg-guards.sh" ) > "${W}/plan.log" 2>&1; local rc=$?
   echo "${rc}" > "${W}/rc"
   if (( rc != 0 )) && [[ -z "${EXPECT_FAIL:-}" ]]; then echo "FAIL $2: the loop failed: $(cat "${W}/plan.log")"; fail=1; fi

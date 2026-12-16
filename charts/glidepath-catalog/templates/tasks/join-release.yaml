@@ -10,6 +10,10 @@
 # GET /v1/apps/{app}/releases/{chainId} and release-log-emit carry the join. clearance-gate registers one change per
 # environment, so the input is a JSON array of joins, one object per environment:
 #   [{"cluster": "...", "env": "...", "id": "...", "tree": "sha256:...", "pr": "123"}, ...]
+# W-25 (PR 2): a join may also carry `in`, the head side's render inputs (chart coordinates with the resolved commit, observability block,
+# serviceNamespacePattern, and `at`, when the gate run read the PR; or "=<row>" for an earlier row's, as rows with equal inputs share them). They are written to the record as
+# renderInputs (compact JSON, a string) and joinedAt, only after they are validated, and only while the release is proposed; of two runs
+# of one release, the one with the later `at` stands. A rerun's join without inputs clears the earlier run's.
 # Best effort, as before: a PR with no record (hand-made, swept), an entry with no id or a bad PR number, or a failed
 # patch is a message, never a failed Task.
 apiVersion: tekton.dev/v1
@@ -20,14 +24,14 @@ metadata:
     {{- include "glidepath-catalog.labels" . | nindent 4 }}
     hangar.io/catalog: "true"
 spec:
-  description: Writes the Clearance change id and tree digest of each environment into that release's record.
+  description: Writes the Clearance change id, tree digest and render inputs of each environment into that release's record.
   params:
     - name: repo-url
       type: string
       description: The gitops repository's URL (https://github.com/<owner>/<repo>); the pull request's URL is built from it and each entry's pr.
     - name: joins
       type: string
-      description: 'JSON array of {cluster, env, id, tree, pr}, one per environment clearance-gate registered. "[]" or empty: nothing to write.'
+      description: 'JSON array of {cluster, env, id, tree, pr, in}, one per environment clearance-gate registered (in optional). "[]" or empty: nothing to write.'
       default: "[]"
   results:
     - name: joined
@@ -47,33 +51,77 @@ spec:
         #!/usr/bin/env bash
         set -uo pipefail
         printf '' > "$(results.joined.path)"
-        join_release() { # <cluster> <env> <change id> <tree digest> <pr>
-          local cluster="$1" renv="$2" id="$3" tree="$4" prn="$5" slug pr_url name
+        # Everything taken from the `joins` result is checked before it is written: the result is the output of a pod that holds the
+        # Clearance token and read what the pull request's repository chose (a chart repository and revision, for one), so a value that
+        # is not of the expected shape is refused, never repaired and never printed. Values reach the patch only through jq (--arg, --argjson).
+        # in: the head side's render inputs (W-25). A row may name an earlier row's as "=<row>" (the register step shares equal ones).
+        RESOLVE_JQ='. as $r | [range(0; length) as $i | $r[$i] | objects
+          | if (.in | type) == "string" then
+              ((.in | capture("^=(?<n>[0-9]{1,2})$").n | tonumber) as $n | if $n < $i and ($r[$n].in | type) == "object" then .in = $r[$n].in else del(.in) end)? // del(.in)
+            else . end]'
+        VALID_IN_JQ='def s($re): type == "string" and test($re);
+          (.in | type == "object" and (keys - ["at", "chart", "observability", "serviceNamespacePattern"] == [])
+           and ((.at // "2026-01-01T00:00:00Z") | s("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and ((tojson | length) <= 1500)
+           and (.chart | type == "object" and (keys - ["repoURL", "path", "chart", "targetRevision", "resolvedCommit"] == [])
+                and (.repoURL | s("^(https://[a-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|oci://[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._-]+)*)$"))
+                and (.targetRevision | s("^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$") and (contains("..") | not))
+                and ((.path // "") | s("^[A-Za-z0-9._/-]{0,200}$") and (contains("..") | not) and (startswith("/") | not))
+                and ((.chart // "") | s("^([A-Za-z0-9][A-Za-z0-9._/-]{0,199})?$") and (contains("..") | not))
+                and ((.resolvedCommit // "") | s("^([0-9a-f]{40})?$")))
+           and ((.observability // {}) | type == "object" and (keys - ["namespace", "instrumentation", "runtime"] == [])
+                and ([.[]] | all(s("^[A-Za-z0-9._/:-]{0,253}$"))))
+           and ((.serviceNamespacePattern // "x") | s("^[A-Za-z0-9{}._-]{1,100}$")))'
+        P="$(mktemp -d)"; printf '%s' "${RESOLVE_JQ}" > "${P}/resolve.jq"; printf '%s' "${VALID_IN_JQ}" > "${P}/valid-in.jq"
+        join_release() { # <row JSON>
+          local row="$1" cluster renv id tree prn at slug pr_url rec name rv state old_at inp="" attempt data
+          cluster="$(jq -r '.cluster // "" | strings' <<<"${row}")"; renv="$(jq -r '.env // "" | strings' <<<"${row}")"
+          id="$(jq -r '.id // "" | strings' <<<"${row}")"; tree="$(jq -r '.tree // "" | strings' <<<"${row}")"
+          prn="$(jq -r '(.pr // "") | tostring' <<<"${row}")"; at=""
           # owner/name, the name may contain dots (acme/gitops-app.v2): strip only a trailing slash and a .git suffix
           slug="${REPO_URL:-}"; slug="${slug%/}"; slug="${slug%.git}"; slug="${slug#https://github.com/}"; slug="${slug#http://github.com/}"
           pr_url="https://github.com/${slug}/pull/${prn}"
           [[ -n "${id}" && "${prn}" =~ ^[1-9][0-9]*$ ]] || return 0
-          name="$(kubectl get configmap -n "${NAMESPACE}" \
-            -l "hangar.io/subcomponent=release-tracking,hangar.io/env=${renv},hangar.io/cluster=${cluster}" -o json 2>/dev/null \
-            | jq -r --arg u "${pr_url}" '[.items[] | select(.data.prUrl == $u)] | .[0].metadata.name // empty')"
-          if [[ -z "${name}" ]]; then
-            echo "no release record for ${pr_url} (${cluster}/${renv}) in ${NAMESPACE}: the join to ${id} is not written"
-            return 0
+          if ! [[ "${id}" =~ ^[A-Za-z0-9._:-]{1,128}$ && "${tree}" =~ ^[A-Za-z0-9._:-]{0,128}$ && "${cluster}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ \
+                 && "${renv}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+            echo "a join for ${pr_url} has a value of an unexpected shape: not written" >&2; return 0
           fi
-          if kubectl patch configmap "${name}" -n "${NAMESPACE}" --type merge \
-            -p "$(jq -nc --arg id "${id}" --arg tree "${tree}" '{data: {clearanceId: $id, clearanceTree: $tree}}')" >/dev/null; then
-            echo "${name}: clearanceId=${id}"
-            joined="${joined:+${joined},}${name}"
-          else
-            echo "warning: could not write the clearance join to ${name}" >&2
+          if jq -e 'has("in")' >/dev/null <<<"${row}"; then
+            if jq -e -f "${P}/valid-in.jq" >/dev/null 2>&1 <<<"${row}"; then inp="$(jq -c '.in | del(.at)' <<<"${row}")"; at="$(jq -r '.in.at // ""' <<<"${row}")"
+            else echo "the render inputs of ${cluster}/${renv} are not of the expected shape: not written (the join itself is)" >&2; fi
           fi
+          for attempt in 1 2 3; do
+            rec="$(kubectl get configmap -n "${NAMESPACE}" \
+              -l "hangar.io/subcomponent=release-tracking,hangar.io/env=${renv},hangar.io/cluster=${cluster}" -o json 2>/dev/null \
+              | jq -c --arg u "${pr_url}" '[.items[] | select(.data.prUrl == $u)] | .[0] // empty')"
+            if [[ -z "${rec}" ]]; then
+              echo "no release record for ${pr_url} (${cluster}/${renv}) in ${NAMESPACE}: the join to ${id} is not written"
+              return 0
+            fi
+            name="$(jq -r '.metadata.name' <<<"${rec}")"; rv="$(jq -r '.metadata.resourceVersion // ""' <<<"${rec}")"
+            state="$(jq -r '.data.state // ""' <<<"${rec}")"; old_at="$(jq -r '.data.joinedAt // ""' <<<"${rec}")"
+            # A rerun of the gate for the same release: the join of the run that read the PR last stands, whichever finishes last.
+            if [[ -n "${at}" && -n "${old_at}" ]] && jq -ne --arg a "${old_at}" --arg b "${at}" '$a > $b' >/dev/null; then
+              echo "${name}: a join from a later gate run (${old_at}) is recorded; this one (${at}) is not written"; return 0
+            fi
+            # The inputs are the base of a later gate, so they are written only while the release is only proposed (the admission policy
+            # holds the same line); a release that has merged keeps what it had, and still gets the join.
+            data="$(jq -nc --arg id "${id}" --arg tree "${tree}" '{clearanceId: $id, clearanceTree: $tree}')"
+            if [[ -z "${state}" || "${state}" == proposed ]]; then
+              data="$(jq -c --arg at "${at}" --arg inp "${inp}" '. + (if $at != "" then {joinedAt: $at} else {} end) + {renderInputs: (if $inp != "" then $inp else null end)}' <<<"${data}")"
+            fi
+            if kubectl patch configmap "${name}" -n "${NAMESPACE}" --type merge \
+              -p "$(jq -nc --arg rv "${rv}" --argjson d "${data}" '{metadata: ({resourceVersion: $rv} | with_entries(select(.value != ""))), data: $d}')" >/dev/null; then
+              echo "${name}: clearanceId=${id}$([[ -n "${inp}" ]] && echo ", render inputs")"
+              joined="${joined:+${joined},}${name}"; return 0
+            fi
+          done
+          echo "warning: could not write the clearance join to ${name}" >&2
         }
         joined=""
         if jq -e 'type == "array"' >/dev/null 2>&1 <<<"${JOINS:-[]}"; then
           while IFS= read -r -u 3 row; do
-            join_release "$(jq -r '.cluster // ""' <<<"${row}")" "$(jq -r '.env // ""' <<<"${row}")" "$(jq -r '.id // ""' <<<"${row}")" \
-              "$(jq -r '.tree // ""' <<<"${row}")" "$(jq -r '(.pr // "") | tostring' <<<"${row}")"
-          done 3< <(jq -c '.[] | objects' <<<"${JOINS:-[]}")
+            join_release "${row}"
+          done 3< <(jq -c -f "${P}/resolve.jq" <<<"${JOINS:-[]}" | jq -c '.[]')
         else
           echo "joins is not a JSON array: nothing written" >&2
         fi

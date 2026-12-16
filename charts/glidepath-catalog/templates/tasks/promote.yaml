@@ -219,12 +219,16 @@ spec:
         # The PR comment every gate leaves (comment-pr-check-result.yaml's marker, edited in place on the next run), so
         # the conversation says what happened to the image and what to do about a refusal.
         pr_comment() { # owner repo outcome summary
-          local marker="<!-- glidepath:gate:image-promotion -->" body id
+          local marker="<!-- glidepath:gate:image-promotion -->" body id retest
           if [[ "$3" == success ]]; then
             body="$(printf '### ✅ `image-promotion` passed\n\n%s\n\nPromote run: `%s`%s' "$4" "${RUN_NAME}" "${run_url:+ · workflow run: ${run_url}}")"
           else
-            body="$(printf '### ❌ `image-promotion` failed\n\n**Why:** %s\n\n**To retry:** promotion starts again when a gate finishes on this commit and every required gate is green. Fix the cause, then comment `/retest <gate>-` for any gate (for example `/retest sbom-`). Merging before promotion is a bypass and is never promoted afterwards (PROM-08). Promote run: `%s`%s' \
-              "$4" "${RUN_NAME}" "${run_url:+ · workflow run: ${run_url}}")"
+            # A repository in orchestrated mode (gates.mode) has one gates file on its default branch and no per-gate one.
+            # A failed read leaves the fan-out text.
+            retest='`/retest <gate>-` for any gate (for example `/retest sbom-`)'
+            if gh_ "https://api.github.com/repos/$1/$2/contents/.tekton/pull-request-gates.yaml" >/dev/null 2>&1; then retest='`/retest gates-`'; fi
+            body="$(printf '### ❌ `image-promotion` failed\n\n**Why:** %s\n\n**To retry:** promotion starts again when a gate finishes on this commit and every required gate is green. Fix the cause, then comment %s. Merging before promotion is a bypass and is never promoted afterwards (PROM-08). Promote run: `%s`%s' \
+              "$4" "${retest}" "${RUN_NAME}" "${run_url:+ · workflow run: ${run_url}}")"
           fi
           body="${marker}"$'\n'"${body}"
           id="$(gh_ "https://api.github.com/repos/$1/$2/issues/${PR_NUMBER}/comments?per_page=100" \

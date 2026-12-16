@@ -12,7 +12,8 @@
 #                          release-record-writer may touch only a release record (named release-tracking-*; an existing one is also
 #                          recognised by its label, a new one only by name, so the label cannot be used to adopt another ConfigMap), never
 #                          a gate-report-*, and may not change prUrl, releaseId, image, imageDigest, gitRevision or kind once they hold a
-#                          value (they may be filled in from empty: a re-run completes a record and never blanks a field).
+#                          value (they may be filled in from empty: a re-run completes a record and never blanks a field). renderInputs and joinedAt
+#                          (what a later clearance gate takes its base from) are bounded in size and shape and may change only while the release is proposed.
 #   gate-report-writes     clearance-gate and pipeline-runner may create or update only gate-report-<run> with an ownerReference to
 #                          the PipelineRun <run> (an ownerReference names an object of the same namespace, there is no cross-namespace form).
 #
@@ -82,6 +83,19 @@ spec:
           !(k in variables.oldData) || variables.oldData[k] == '' ||
           (k in variables.newData && variables.newData[k] == variables.oldData[k]))
       message: "release-record-writer may not change prUrl, releaseId, image, imageDigest, gitRevision or kind of a release record once set (it may fill one in from empty): a release's identity is fixed when it is proposed."
+    # W-25: renderInputs (the chart coordinates with the resolved commit, the observability block and serviceNamespacePattern the head side of the
+    # clearance gate was rendered with: a later gate takes its base from them) and joinedAt (when the gate run that wrote them read the PR). The
+    # shape is checked by join-release before it writes; CEL cannot parse JSON, so here only the size and the first character.
+    - expression: >-
+        variables.sa != 'release-record-writer' || request.operation == 'DELETE' ||
+        ((!('renderInputs' in variables.newData) || (size(variables.newData['renderInputs']) <= 1500 && variables.newData['renderInputs'].startsWith('{'))) &&
+         (!('joinedAt' in variables.newData) || variables.newData['joinedAt'].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')))
+      message: "release-record-writer may write renderInputs only as a JSON object of at most 1500 bytes, and joinedAt only as an RFC 3339 UTC time (docs/admin/release-state.md)."
+    - expression: >-
+        variables.sa != 'release-record-writer' || request.operation != 'UPDATE' ||
+        (('state' in variables.oldData ? variables.oldData['state'] : '') in ['', 'proposed']) ||
+        ['renderInputs', 'joinedAt'].all(k, (k in variables.oldData ? variables.oldData[k] : '') == (k in variables.newData ? variables.newData[k] : ''))
+      message: "release-record-writer may change renderInputs and joinedAt of a release record only while the release is proposed: once it has merged they are the base of the next gate and are fixed."
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

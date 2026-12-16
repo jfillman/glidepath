@@ -193,6 +193,37 @@ class RecordPolicies(unittest.TestCase):
                 del old["data"]["prUrl"]
             self.ok(self.rec, record(prUrl="https://github.com/o/gitops/pull/7"), old=old)
 
+    # ---- W-25: renderInputs and joinedAt ----
+    def test_writer_may_write_render_inputs_while_proposed(self):
+        old = record()
+        inputs = '{"chart":{"repoURL":"https://example.test/o/r","targetRevision":"v1","resolvedCommit":"' + "a" * 40 + '"}}'
+        self.ok(self.rec, record(renderInputs=inputs, joinedAt="2026-12-15T10:00:00Z"), old=old)
+        # a later run of the same release replaces them, and a rerun without inputs removes them
+        self.ok(self.rec, record(renderInputs=inputs, joinedAt="2026-12-15T11:00:00Z"), old=record(renderInputs=inputs, joinedAt="2026-12-15T10:00:00Z"))
+        self.ok(self.rec, record(joinedAt="2026-12-15T11:00:00Z"), old=record(renderInputs=inputs, joinedAt="2026-12-15T10:00:00Z"))
+        self.ok(self.rec, record(renderInputs=inputs), old=record(state=""))
+
+    def test_writer_may_not_write_oversized_or_misshapen_render_inputs(self):
+        old = record()
+        self.refused(self.rec, record(renderInputs="{" + "a" * 1500 + "}"), old=old)
+        self.refused(self.rec, record(renderInputs="not json"), old=old)
+        self.refused(self.rec, record(renderInputs="[1]"), old=old)
+        self.refused(self.rec, record(joinedAt="yesterday"), old=old)
+        self.refused(self.rec, record(joinedAt="2026-12-15 10:00:00"), old=old)
+
+    def test_render_inputs_are_fixed_once_the_release_has_left_proposed(self):
+        inputs = '{"chart":{"repoURL":"https://example.test/o/r","targetRevision":"v1"}}'
+        other = '{"chart":{"repoURL":"https://example.test/o/r","targetRevision":"v2"}}'
+        for state in ("merged", "progressing", "healthy", "superseded"):
+            old = record(state=state, renderInputs=inputs, joinedAt="2026-12-15T10:00:00Z")
+            self.refused(self.rec, record(state=state, renderInputs=other, joinedAt="2026-12-15T10:00:00Z"), old=old)      # changed
+            self.refused(self.rec, record(state=state, joinedAt="2026-12-15T10:00:00Z"), old=old)                         # removed
+            self.refused(self.rec, record(state=state, renderInputs=inputs, joinedAt="2026-12-15T12:00:00Z"), old=old)    # joinedAt moved
+            self.refused(self.rec, record(state=state, renderInputs=inputs), old=record(state=state))                    # added late
+            # the same values, and the keys it has always written, are still allowed
+            self.ok(self.rec, record(state=state, renderInputs=inputs, joinedAt="2026-12-15T10:00:00Z", clearanceId="chg-1"), old=old)
+            self.ok(self.rec, record(state=state, clearanceId="chg-2"), old=record(state=state))
+
     # ---- gate-report-writes ----
     def test_a_gate_report_with_its_run_as_owner_is_admitted(self):
         for u in (GATE, RUNNER):

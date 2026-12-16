@@ -169,6 +169,10 @@ workload without `release.image`, and the pipeline's deploy step only runs on th
 (`rollout.enabled: false` / `rollout: null` in `base.yaml` or its own file, the same check `deploy-manifests.yaml`
 makes) or when the previous environment has no release file yet. The deploy step overwrites the file on its next run.
 
+Every commit the mechanism makes (the re-sync, the governance-check re-sync, the seed above) carries a `Signed-off-by:` trailer with the
+automation's own name and address, the identity the commit is authored as, so the `dco` check passes on the PR. A repository that adds `dco`
+needs nothing else.
+
 ### Triggering a resync, and what "nothing to deliver" means
 
 A resync fires only on a push to the **app repository's `main`** that changes `cicd.yaml` (or `.tekton/flow-pr-build.yaml`): the trigger

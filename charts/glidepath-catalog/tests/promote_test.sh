@@ -68,6 +68,7 @@ route() {
     "GET "*/classification*) echo classification.json ;;
     "GET "*/pulls/*/files*) echo files.json ;;
     "GET "*/pulls/*) echo pr.json ;;
+    "GET "*/contents/.tekton/pull-request-gates.yaml) echo gates-file ;;   # only an orchestrated repository has it
     "GET "*/contents/*) echo release.yaml ;;
     "GET "*/check-runs*) if [[ -f "$FX/checks.first.json" ]]; then echo checks.first.json; else echo checks.json; fi ;;
     "POST "*/check-runs) echo check-created.json ;;
@@ -349,6 +350,13 @@ run_step report.sh   # no check-id yet (refused before opening): report opens on
 grep 'PATCH .*/issues/comments/9' "$FX/calls" | grep -q '### ❌ `image-promotion` failed.*Why:\*\* required gates are not green' \
   && ! grep -q 'POST .*/issues/7/comments' "$FX/calls" \
   || { echo "FAIL: report failure: the earlier image-promotion comment was not edited in place: $(grep comments "$FX/calls")"; fail=1; }
+grep 'PATCH .*/issues/comments/9' "$FX/calls" | grep -qF 'comment `/retest <gate>-` for any gate (for example `/retest sbom-`). Merging' \
+  || { echo "FAIL: report failure, fan-out: the retry advice changed: $(grep comments/9 "$FX/calls")"; fail=1; }
+scenario report-red-orchestrated; printf 'OWNER=jfillman\nREPO=gitops-boarding-api\nHEAD_SHA=%s\n' "$SHA" > "$FX/w/repo.env"
+echo "required gates are not green" > "$FX/w/reason"; echo '[]' > "$FX/comments.json"; echo '{}' > "$FX/gates-file"
+run_step report.sh
+grep 'POST .*/issues/7/comments' "$FX/calls" | grep -qF 'comment `/retest gates-`. Merging' && ! grep -q '/retest sbom-' "$FX/calls" \
+  || { echo "FAIL: report failure, orchestrated: no /retest gates- advice: rc=$rc $(grep comments "$FX/calls")"; fail=1; }
 
 [[ $fail == 0 ]] && echo ok
 exit $fail
