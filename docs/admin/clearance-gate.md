@@ -479,8 +479,8 @@ outcome and attestation by id. Test: `charts/glidepath-catalog/tests/clearance_g
 The same join also carries what the head side was rendered with, for each environment the gate registers: the chart
 coordinates with the commit they resolved to (`resolvedCommit`), the observability block and `serviceNamespacePattern`
 (the last two only when the head chart got them injected). `join-release` writes them to the record as `renderInputs`
-(compact JSON) and `joinedAt` (when the gate run read the PR). A later gate will take its base side from the newest
-`healthy` record's inputs; this change only writes them.
+(compact JSON) and `joinedAt` (when the gate run read the PR). A later gate takes its base side from the
+inputs of the last release that was healthy (next section).
 
 - The commit comes from the checkout of a fetched chart. For the chart baked into the validator image the revision is
   looked up in the chart repository (`git ls-remote`). When it cannot be read, or the chart is an OCI chart, the record
@@ -498,3 +498,18 @@ coordinates with the commit they resolved to (`resolvedCommit`), the observabili
   the inputs of the last environments are dropped first (their next gate falls back to Git), then the last ids of `change-ids`, and only then whole joins.
   The log says which. The gate does not fail for it.
 - Test: `charts/glidepath-catalog/tests/clearance_gate_release_inputs_test.sh`.
+
+### The base of the diff (W-25)
+
+The gate compares the proposed manifests with the last healthy release. For each registered environment the fetch step reads the
+release record with the newest `healthyAt` of the same app, cluster and environment, whatever its state is now (a failed newer release
+has already marked the running one `superseded`), fetches its chart at the recorded commit, and renders the
+base side with the recorded observability block and `serviceNamespacePattern`. Values files still come from the pull request's base.
+
+- **When Git is used instead.** No record has a `healthyAt`, the newest one has no render inputs, the inputs have an unexpected shape
+  or name no commit (an OCI chart), the chart source is not allowed by `chartSources`, or the commit cannot be fetched. The gate does not fail.
+- **Where to see it.** The pull request comment has a "Base of the diff" line per environment with the record's name, or Git and the
+  reason. `pinSource.base` in the environment's `inputs.json` is `release` or `git`.
+- **What it does not cover.** A chart that was running but never went through a Glidepath release has no record. The next diff then
+  compares with the older release, and normally shows that change again.
+- Test: `charts/glidepath-catalog/tests/clearance_gate_release_base_test.sh`.

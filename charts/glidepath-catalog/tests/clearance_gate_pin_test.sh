@@ -41,7 +41,7 @@ plan() {
   sed "s#/work#${W}#g" "$d/loop.sh" > "${W}/loop.sh"
   ( cd "${W}" && cicd="${cicd}" CLEARANCE_URL=http://clearance APP_NAME=app dev_cluster="" runtime="" FETCHED="${W}/fetched" \
       DEFAULT_CHART_REPO_URL=${REPO} DEFAULT_CHART_PATH=${CATALOG_PATH:-${CP}} DEFAULT_CHART_REVISION=${BAKED} \
-      bash -c 'set -euo pipefail; eval "${PROTECTION_LIB}"; source "$2"; envs_json="$(echo "${cicd}" | yq -o json ".deploy.environments // []")"
+      bash -c 'set -euo pipefail; eval "${PROTECTION_LIB}"; source "$2"; release_base() { REL_WHY="no record"; return 1; }; envs_json="$(echo "${cicd}" | yq -o json ".deploy.environments // []")"
         valid_chart_source() { return 0; }; fetch_repo() { mkdir -p "$3"; echo "$1@$2" >> "${FETCHED}"; echo "$2" > "$3/.rev"; }
         fetched_commit() { printf "%040x" "$(( 16#$(printf %s "$(cat "$1/.rev")" | cksum | cut -d" " -f1 | xargs printf %x) ))"; }
         resolve_rev() { echo "$2" >> "${FETCHED}.resolved"; if [[ -n "${NO_RESOLVE:-}" ]]; then return 0; fi; printf "%040x" "$(( 16#$(printf %s "$2" | cksum | cut -d" " -f1 | xargs printf %x) ))"; }
