@@ -140,7 +140,7 @@ spec:
         git config user.email "onboarding@glidepath.invalid"
         git checkout -q -b "${branch}"
         git add cicd.yaml
-        git commit --quiet -m "$(printf 'Resync onboarding files: %s\n\nOne line of cicd.yaml: the stamp that makes this merge fire the onboarding-resync PipelineRun, which delivers the platform catalog'"'"'s current .tekton/ files in a PR of its own. No developer action beyond merging.' "${VERSION}")"
+        git commit --signoff --quiet -m "$(printf 'Resync onboarding files: %s\n\nOne line of cicd.yaml: the stamp that makes this merge fire the onboarding-resync PipelineRun, which delivers the platform catalog'"'"'s current .tekton/ files in a PR of its own. No developer action beyond merging.' "${VERSION}")"
         with_retry 3 -- git push --quiet --force "${clone_url}" "${branch}"
 
         pr_body="$(jq -n \

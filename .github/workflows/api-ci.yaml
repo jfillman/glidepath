@@ -106,7 +106,7 @@ jobs:
               echo "apiImage is already ${IMAGE}"
               exit 0
             fi
-            git commit -qam "Bump glidepath-api image to ${IMAGE}"
+            git commit -s -qam "Bump glidepath-api image to ${IMAGE}"
             if git push -q origin HEAD:main; then
               exit 0
             fi
