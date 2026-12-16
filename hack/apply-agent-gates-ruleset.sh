@@ -2,7 +2,10 @@
 # The "Glidepath App Checks" GitHub ruleset for an app repo: the required status checks on its default branch, the
 # agent gates (docs/admin/agent-gates.md) and `Glidepath / cicd-validate-` (docs/admin/contract.md). Gitops repos carry
 # the agent gates in their guardrail ruleset instead (hack/apply-guardrail-ruleset.sh builds it from releaseGuardrails),
-# so this script is for app repos only and refuses a gitops-* name.
+# so this script is for app repos only and refuses a gitops-* name. That holds in both gate modes (gates.mode, GO-4/GO-5): the
+# orchestrated `gates-` file set exists only in gitops repositories, so an app repo keeps .tekton/pull-request-agent-gates.yaml
+# either way, and the guardrail script's --mode orchestrated binds a gitops repository's agent gate (see its header). If this
+# script is pointed at a repository that carries pull-request-gates.yaml instead, it says so rather than "run its resync".
 #
 # Which agent gates (C-7): by default `Glidepath / agent-gates-`, the without-Clearance guardrail. With -f VALUES (the
 # cluster's catalog values, as hack/apply-guardrail-ruleset.sh takes them) that set agentGates.clearanceUrl and
@@ -59,7 +62,7 @@ ruleset_body() {
           else {context: ($p + . + "-"), integration_id: $id} end]}}]}' "$@"
 }
 for repo in "${repos[@]}"; do
-  [[ "${repo#*/}" != gitops-* ]] || { echo "${repo}: a gitops repo gets agent-gates- from its guardrail ruleset (hack/apply-guardrail-ruleset.sh)" >&2; exit 2; }
+  [[ "${repo#*/}" != gitops-* ]] || { echo "${repo}: a gitops repo gets agent-gates- from its guardrail ruleset, in fan-out and in orchestrated mode alike (hack/apply-guardrail-ruleset.sh [--mode orchestrated --platform-app-id ID])" >&2; exit 2; }
   if [[ "${cc_on}" == true ]]; then checks=("Clearance / agent-identity" "Clearance / agent-scope"); else checks=(agent-gates); fi
   if [[ ${dry} -eq 1 ]]; then
     checks+=(cicd-validate)
@@ -67,7 +70,9 @@ for repo in "${repos[@]}"; do
   fi
   if [[ "${cc_on}" != true ]]; then
     gh api "repos/${repo}/contents/.tekton/pull-request-agent-gates.yaml" --silent 2>/dev/null \
-      || { echo "${repo}: no .tekton/pull-request-agent-gates.yaml (run its onboarding resync first)" >&2; exit 1; }
+      || { if gh api "repos/${repo}/contents/.tekton/pull-request-gates.yaml" --silent 2>/dev/null; then
+             echo "${repo}: no .tekton/pull-request-agent-gates.yaml, but it has .tekton/pull-request-gates.yaml (the orchestrated gitops file set): this is a gitops repository, whose agent gate comes from its guardrail ruleset (hack/apply-guardrail-ruleset.sh --mode orchestrated); this script is for app repos" >&2
+           else echo "${repo}: no .tekton/pull-request-agent-gates.yaml (run its onboarding resync first)" >&2; fi; exit 1; }
   fi
   if gh api "repos/${repo}/contents/.tekton/pull-request-cicd-validate.yaml" --silent 2>/dev/null; then checks+=(cicd-validate)
   else echo "${repo}: no .tekton/pull-request-cicd-validate.yaml yet, so cicd-validate- is not required; re-run after its onboarding resync" >&2; fi
