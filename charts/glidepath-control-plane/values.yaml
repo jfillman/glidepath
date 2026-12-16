@@ -417,6 +417,16 @@ pipelinesAsCode:
   # glidepath.gitopsPipelineProvenance. The app repositories are not affected.
   gitopsRepoProvenance: null
 
+# How every app's gitops repository runs its pull request gates (glidepath-app `gates`, docs/admin/release-guardrails.md "Orchestrated mode"):
+# mode fanout (one PipelineRun per gate, the default) or orchestrated (one `gates-` run per pull request, from `.tekton/pull-request-gates.yaml`);
+# parallelism, 1-99, how many gate child runs run at once in orchestrated mode (default 3). null forwards
+# the default (fanout, 3), so an app's cicd.yaml can set neither.
+# orchestrated needs pipelinesAsCode.gitopsRepoProvenance: default_branch above (glidepath-app refuses to render without it). Apron sets these from
+# cluster.yaml glidepath.gateMode and glidepath.gateParallelism.
+gates:
+  mode: null
+  parallelism: null
+
 # See templates/argocd/tenant-onboarding-applicationset.yaml's own header comment for
 # the real name collision this guards against and why it's a value, not an in-place
 # rename.

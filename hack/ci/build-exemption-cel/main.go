@@ -130,7 +130,7 @@ var everyPRCases = []prCase{
 
 var celLine = regexp.MustCompile(`(?m)^\s*pipelinesascode\.tekton\.dev/on-cel-expression: '(.*)'\s*$`)
 
-// gatesFire reads every gitops pull-request-<gate>.yaml (the push-triggered pull-request-merged excepted), asserts they
+// gatesFire reads every gitops pull-request-<gate>.yaml (the push-triggered pull-request-merged excepted) and the orchestrated pull-request-gates.yaml, asserts they
 // share one on-cel-expression, and runs that expression over everyPRCases.
 func gatesFire() int {
 	files, err := filepath.Glob(gitopsTemplates + "/gitops-repo/pull-request-*.yaml")
@@ -138,6 +138,13 @@ func gatesFire() int {
 		fmt.Fprintln(os.Stderr, "no gitops gate templates under", gitopsTemplates)
 		os.Exit(2)
 	}
+	// The orchestrated mode's one file (gates.mode: orchestrated, GO-4) must start on exactly the pull requests the per-gate files start on.
+	orchestrated, err := filepath.Glob(gitopsTemplates + "/gitops-repo-orchestrated/pull-request-gates.yaml")
+	if err != nil || len(orchestrated) != 1 {
+		fmt.Fprintln(os.Stderr, "expected exactly one orchestrated gates template under", gitopsTemplates, "got", len(orchestrated))
+		os.Exit(2)
+	}
+	files = append(files, orchestrated...)
 	exprs := map[string][]string{}
 	gates := 0
 	for _, f := range files {

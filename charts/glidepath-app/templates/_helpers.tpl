@@ -888,3 +888,38 @@ taskRunTemplate: block (10 spaces). Usage: {{ include "glidepath-app.backstageHo
                   - {{ required "backstageHostAliasIP is set but backstageHostAliasHostname is empty: set it to the host in the catalog's backstageBaseUrl" .Values.backstageHostAliasHostname }}
 {{- end }}
 {{- end -}}
+
+{{/*
+glidepath-app.gatesMode - gates.mode: "fanout" (the default; also when unset or empty) or "orchestrated". Anything else fails the render, so a
+typo can never silently deliver the wrong file set to a repository. Orchestrated also needs the gitops repository's .tekton files read from its
+default branch (pipelinesAsCode.gitopsRepoProvenance): the resync pull request that switches a repository is judged by the files on main, which
+is the only way it can report the checks main's ruleset requires in either direction (docs/admin/release-guardrails.md, "Switching modes").
+*/}}
+{{- define "glidepath-app.gatesMode" -}}
+{{- $g := .Values.gates | default dict -}}
+{{- $m := $g.mode -}}
+{{- if or (kindIs "invalid" $m) (eq (toString $m) "") -}}
+fanout
+{{- else if has (toString $m) (list "fanout" "orchestrated") -}}
+{{- if and (eq (toString $m) "orchestrated") (ne (include "glidepath-app.pacGitopsProvenance" .) "default_branch") -}}
+{{- fail "gates.mode is orchestrated but pipelinesAsCode.gitopsRepoProvenance is not default_branch: the resync pull request that switches a repository must be judged by the .tekton files on main, or it cannot report the checks main requires (docs/admin/release-guardrails.md, \"Switching modes\")" -}}
+{{- end -}}
+{{- toString $m -}}
+{{- else -}}
+{{- fail (printf "gates.mode is %v: fanout or orchestrated" $m) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* glidepath-app.gatesParallelism - gates.parallelism: a whole number from 1 to 99, default 3 (the gate-orchestrator Pipeline's own bound). */}}
+{{- define "glidepath-app.gatesParallelism" -}}
+{{- $g := .Values.gates | default dict -}}
+{{- $p := $g.parallelism -}}
+{{- if kindIs "invalid" $p -}}3
+{{- else -}}
+{{- $s := toString $p -}}
+{{- if not (regexMatch "^[1-9][0-9]?$" $s) -}}
+{{- fail (printf "gates.parallelism is %v: a whole number from 1 to 99" $p) -}}
+{{- end -}}
+{{- $s -}}
+{{- end -}}
+{{- end -}}

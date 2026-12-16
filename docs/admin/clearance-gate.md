@@ -170,7 +170,7 @@ release would register `ci: pending` and hold at tier 2. The fetch task's `wait-
   id it has seen: a change registered `ci: pending` stayed at tier 2 even after a `/retest` with every check green. On
   `stalled`, `timeout` or `incomplete` (or no recorded wait) nothing is registered and no join is written; the check fails,
   and the PR comment and the check's summary name the checks still pending and say to comment `/retest clearance-gate-`
-  once they finish. `meta.json`'s `checksWait` records how the wait ended (`complete`, `timeout`, `stalled`,
+  (`/retest gates-` in orchestrated mode, [release-guardrails.md](release-guardrails.md#orchestrated-mode-gate-orchestration-go-3)) once they finish. `meta.json`'s `checksWait` records how the wait ended (`complete`, `timeout`, `stalled`,
   `incomplete`, `skipped`). With `timeoutSeconds: 0`, or a budget the step cannot read, there is no wait: the gate then
   registers only when the other checks had already completed.
 - Every page of check runs is read (GitHub returns 100 per page). A partial list is never judged complete. If a page
@@ -185,8 +185,8 @@ for example: "raised to tier 2: ci was failing when the gate ran (`Glidepath / s
 
 A PaC check is green or red, so **holding** is red: the comment names the tier, why, who may clear it (the
 requirement), and links to Tower's Clearances page when `clearanceGate.towerUrl` is set. Someone the requirement names
-clears (or denies, with a reason) in Tower; then `/retest clearance-gate-` re-registers the same head and finds it
-cleared. A new push is a **new change**: Clearance supersedes the holding one, and people are asked again. A change
+clears (or denies, with a reason) in Tower; then `/retest clearance-gate-` (`/retest gates-` in orchestrated mode, where no per-gate
+template exists) re-registers the same head and finds it cleared. A new push is a **new change**: Clearance supersedes the holding one, and people are asked again. A change
 not cleared within the TTL expires.
 
 Clearance records every step in its evidence chain, boundary `deployment`: `deploy.request` (this check, the tier
@@ -418,7 +418,8 @@ blocks, it still reports.
 
 What a required check does:
 
-- **Held:** the check is red until the change is cleared in Tower, then `/retest clearance-gate-` re-registers the
+- **Held:** the check is red until the change is cleared in Tower, then `/retest clearance-gate-` (`/retest gates-` in orchestrated
+  mode; the gate prints the right one for its mode) re-registers the
   same head and finds it cleared (tested: nothing about the required copy changes this).
 - **A release to an environment Clearance does not protect** is registered and cleared at tier 0 (`unprotected`), so
   requiring the check does not stop it. Only a cluster with no Clearance still skips an environment that is not

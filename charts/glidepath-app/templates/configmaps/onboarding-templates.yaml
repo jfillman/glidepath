@@ -36,4 +36,19 @@ metadata:
     hangar.io/subcomponent: "onboarding"
   namespace: {{ include "glidepath-app.namespace" . }}
 data:
+  {{- $_ := include "glidepath-app.gatesParallelism" . }}{{- /* a bad gates.parallelism fails in either mode */}}
+  {{- if eq (include "glidepath-app.gatesMode" .) "orchestrated" }}
+  {{- /*
+  gates.mode: orchestrated (GO-4). The eleven per-gate templates stay in this ConfigMap on purpose: the onboarding task also builds a cloud app's
+  pin-gate files from them (deliver-app-repo-files). What the gitops repository receives is `delivered.txt` (one file name per line; the
+  task delivers those and, among the pull-request-*.yaml files it finds in .tekton/ that carry its marker, removes the rest): pull-request-gates.yaml
+  and pull-request-merged.yaml. Fan-out mode renders none of this: that ConfigMap is the plain glob below, byte for byte what it always was.
+  */}}
+  {{- $files := fromYaml (printf "%s\n" (.Files.Glob "files/onboarding-templates/gitops-repo/*").AsConfig) }}
+  {{- $_ := set $files "pull-request-gates.yaml" (.Files.Get "files/onboarding-templates/gitops-repo-orchestrated/pull-request-gates.yaml" | replace "<GATES_PARALLELISM>" (include "glidepath-app.gatesParallelism" .)) }}
+  {{- $_ := set $files "delivered.txt" "pull-request-gates.yaml\npull-request-merged.yaml\n" }}
+  {{- /* AsConfig and toYaml both trim the last newline, which would clip the last file's: put it back on each side. */}}
+  {{- toYaml $files | nindent 2 }}{{ "\n" }}
+  {{- else }}
   {{- (.Files.Glob "files/onboarding-templates/gitops-repo/*").AsConfig | nindent 2 }}
+  {{- end }}

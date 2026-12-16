@@ -1064,10 +1064,29 @@ spec:
         # wrote are candidates - every gitops template starts with a `# STUB` or `# BOILERPLATE`
         # marker line (or names the gate as "real" in its first line), and a tenant's own
         # .tekton file carries no such marker, so their customizations are left alone as before.
+        #
+        # gates.mode (GO-4): in orchestrated mode the ConfigMap also holds the eleven per-gate templates (the pin-gate files of a cloud app are built
+        # from them), so "the template exists" no longer means "this repository gets it". The ConfigMap then carries `delivered.txt`, one file name per
+        # line, and only those are delivered; every other pull-request-*.yaml with the marker above is retired by the same rule, which is how a switch
+        # from fanout deletes the eleven per-gate files and a switch back deletes pull-request-gates.yaml (its first line is `# BOILERPLATE` too). A
+        # file without the marker, and any file that is not named pull-request-*.yaml (pull-request-merged.yaml is delivered, a tenant's own file is
+        # never touched), stays. Fan-out has no delivered.txt: the set is the ConfigMap's files, exactly as before.
+        tpl_dir=/opt/platform/onboarding-templates/gitops-repo
+        delivered_list="${tpl_dir}/delivered.txt"
+        is_delivered() {
+          if [[ -f "${delivered_list}" ]]; then grep -qxF -- "$1" "${delivered_list}"; else [[ -f "${tpl_dir}/$1" ]]; fi
+        }
+        if [[ -f "${delivered_list}" ]]; then
+          while IFS= read -r listed; do
+            [[ -z "${listed}" ]] && continue
+            [[ -f "${tpl_dir}/${listed}" ]] || { echo "gitops repo: delivered.txt names ${listed}, which the template ConfigMap does not hold" >&2; exit 1; }
+          done < "${delivered_list}"
+          echo "gitops repo: gates.mode orchestrated - delivering only: $(tr '\n' ' ' < "${delivered_list}")"
+        fi
         for existing in .tekton/pull-request-*.yaml; do
           [[ -f "${existing}" ]] || continue
           base="$(basename "${existing}")"
-          [[ -f "/opt/platform/onboarding-templates/gitops-repo/${base}" ]] && continue
+          is_delivered "${base}" && continue
           IFS= read -r first_line < "${existing}" || true
           if [[ "${first_line:-}" =~ ^#\ (STUB|BOILERPLATE)([^A-Za-z0-9_]|$) || "${first_line:-}" =~ ^#\ The\ real\ \`[a-z-]+\`\ gate ]]; then
             rm -f "${existing}"
@@ -1089,6 +1108,7 @@ spec:
         templates_compared=0
         for f in /opt/platform/onboarding-templates/gitops-repo/*.yaml; do
           base="$(basename "${f}")"
+          is_delivered "${base}" || continue
           [[ "${skip_agent_gates}" == "true" && "${base}" == "pull-request-agent-gates.yaml" ]] && continue
           sed \
             -e "s|<APP_NAMESPACE>|${APP_NAMESPACE}|g" \
@@ -1136,7 +1156,7 @@ spec:
           else
             pr_body="$(jq -n \
               --arg title "Onboarding: re-sync governance-check boilerplate" \
-              --arg body "Regenerated the governance-check .tekton files from the platform catalog's onboarding templates (a file whose gate was retired is removed) - see Glidepath docs/admin/onboarding-mechanics.md." \
+              --arg body "Regenerated the governance-check .tekton files from the platform catalog's onboarding templates (a file whose gate was retired, or that the repository's gates.mode no longer uses, is removed) - see Glidepath docs/admin/onboarding-mechanics.md." \
               --arg head "${branch}" --arg base "main" \
               '{title: $title, body: $body, head: $head, base: $base}')"
             curl --fail --silent --show-error --retry 3 --retry-connrefused --max-time 15 \

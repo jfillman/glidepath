@@ -155,7 +155,7 @@ def flow(name, **kw):
 TEMPLATES = os.path.join(ROOT, "charts", "glidepath-app", "files", "onboarding-templates")
 SUBST = {"{{ repo_url }}": REPO, "{{ revision }}": SHA, "{{ pull_request_number }}": "17", "{{ body.before }}": SHA,
          "<APP_NAME>": "sample", "<APP_NAMESPACE>": NS, "<APP_TYPE>": "app", "<GITHUB_OWNER>": "o",
-         "<GITOPS_REPO_URL>": "https://github.com/o/gitops-sample"}
+         "<GITOPS_REPO_URL>": "https://github.com/o/gitops-sample", "<GATES_PARALLELISM>": "3"}
 
 
 # The catalog renderings the onboarding task's task_names filter (the <CLEARANCE_REGISTER_TASK>, <ITSM_GATE_TASK> and <IF_...> markers of the
@@ -374,6 +374,20 @@ class CicdRunAdmission(unittest.TestCase):
         self.assertEqual(forwarded("--set", "itsm.enabled=false")["itsm"], {"enabled": False})
         self.assertEqual(forwarded("--set", "itsm.enabled=true")["itsm"], {"enabled": True})
 
+    def test_gates_mode_reaches_the_tenant_onboarding_applicationset(self):
+        # GO-4: the cluster's gates.mode / gates.parallelism are forwarded to every app's glidepath-app, always both: a key left out could be set by a tenant's cicd.yaml
+        def forwarded(*extra):
+            extra = extra + ("--set", "tenantsRepoUrl=https://github.com/o/tenants")
+            sets = [d for d in render(*extra) if d["kind"] == "ApplicationSet" and d["metadata"]["name"] == "glidepath-tenant-onboarding"]
+            self.assertEqual(len(sets), 1, "the tenant-onboarding ApplicationSet must render: the comparison would be vacuous")
+            srcs = [s for s in sets[0]["spec"]["template"]["spec"]["sources"] if "valuesObject" in s.get("helm", {})]
+            self.assertEqual(len(srcs), 1)
+            return srcs[0]["helm"]["valuesObject"]
+        self.assertEqual(forwarded()["gates"], {"mode": "fanout", "parallelism": 3})
+        self.assertEqual(forwarded("--set", "gates.mode=orchestrated")["gates"], {"mode": "orchestrated", "parallelism": 3})
+        self.assertEqual(forwarded("--set", "gates.parallelism=0")["gates"], {"mode": "fanout", "parallelism": 0}, "a bad value reaches glidepath-app, which refuses it")
+        self.assertEqual(forwarded("--set", "gates.mode=fanout", "--set", "gates.parallelism=5")["gates"], {"mode": "fanout", "parallelism": 5})
+
     def test_off_renders_nothing(self):
         pols, binds = policies("--set", "cicdRunAdmission.enabled=false")
         self.assertFalse([n for n in list(pols) + list(binds) if n.startswith("cicd-run-")])
@@ -402,9 +416,10 @@ class CicdRunAdmission(unittest.TestCase):
     def test_the_pipelines_a_file_may_start_are_exactly_the_ones_the_platform_starts_from_one(self):
         from_templates = {template_pipeline(d) for _, d in delivered_templates()}
         stages = schema_stages()
-        # gate-orchestrator (GO-3): startable from a file, but no template delivers it until the gitops template of GO-4 (tests/gate_children_admission_test.py)
-        self.assertEqual(set(self.values["pipelines"]) - {"gate-orchestrator"}, from_templates | stages)
-        self.assertIn("gate-orchestrator", self.values["pipelines"])
+        # gate-orchestrator (GO-3, GO-4): started from the orchestrated-mode gitops template pull-request-gates.yaml (gitops-repo-orchestrated/), which the
+        # onboarding resync delivers in place of the eleven per-gate files when gates.mode is orchestrated (tests/gate_children_admission_test.py)
+        self.assertEqual(set(self.values["pipelines"]), from_templates | stages)
+        self.assertIn("gate-orchestrator", from_templates)
         catalog = {d["metadata"]["name"] for d in render_catalog() if d["kind"] == "Pipeline"}
         self.assertLessEqual(set(self.values["pipelines"]), catalog)
         for must_not in ("release-outcome-notify", "release-progress-notify", "release-rollback-notify", "promote", "governance-check"):
@@ -1011,7 +1026,8 @@ class CicdRunAdmission(unittest.TestCase):
                 for e in d["spec"].get("taskRunSpecs", []):
                     self.assertIn(e["pipelineTaskName"], tasks, "%s (%s): names a task %s does not have" % (os.path.basename(path), name, pname))
                 # the run-wide account is still pipeline-runner, and a glidepath-api rerun copies the entries unchanged (T5)
-                self.assertEqual(d["spec"]["taskRunTemplate"]["serviceAccountName"], "pipeline-runner")
+                # (the gates- run of orchestrated mode, GO-4, is the one template that names another: cicdRunAdmission.pipelineAccounts lists it)
+                self.assertEqual(d["spec"]["taskRunTemplate"]["serviceAccountName"], self.values.get("pipelineAccounts", {}).get(pname, "pipeline-runner"))
                 for task, account in got.items():
                     self.assertIn(task, self.values[self.SPLIT[account]].get(pname, []), (path, pname, task, account))
                     mapped_tasks.add((pname, task, account))
