@@ -101,6 +101,22 @@ class RetestAdvice(unittest.TestCase):
         out = bash(helper + '\nprintf "%s\\n" ' + " ".join("'%s'" % f for f in found) + ' | retest_fix')
         self.assertEqual(sorted(set(out.split("\n")) - {""}), found)
 
+    def test_reports_and_advisory_excerpts_go_through_the_filter(self):
+        """A gate's report and an advisory gate's log excerpt carry the gate's own commands. The report's marker line is data Tower parses: untouched."""
+        for extra in ([], ["--set", "gateReports.transport=log"]):
+            script = task("comment-pr-check-result", *extra)["spec"]["steps"][0]["script"]
+            lines = [l.strip() for l in script.splitlines()]
+            self.assertIn('excerpt="$(log_tail "${pod_name}" | retest_fix)"', lines)
+            fix = [l for l in lines if l.startswith("report=") and "retest_fix" in l]
+            self.assertEqual(len(fix), 1)
+            self.assertLess(lines.index(fix[0]), lines.index('body="${report}"'), "filtered before it is used")
+            helper = "\n".join(l for l in script.split("source", 1)[0].splitlines() if not l.startswith("#!") and not l.startswith("set "))
+            marker = '<!-- glidepath:api-compat {"reason":"/retest api-compat-"} -->'
+            report = "accept it, then `/retest api-compat-`.\n\n" + marker
+            run = "GATE_NAME=api-compat\n" + helper + "\nreport='" + report + "'\n" + fix[0] + '\nprintf %s "$report"'
+            self.assertEqual(bash(run), report, "fan-out")
+            self.assertEqual(bash(run, gates_run="gates-xyz"), "accept it, then `/retest gates-`.\n\n" + marker)
+
 
 if __name__ == "__main__":
     unittest.main()

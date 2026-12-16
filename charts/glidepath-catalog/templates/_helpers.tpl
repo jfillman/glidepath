@@ -1451,6 +1451,6 @@ RETEST_GATE="${GATE_NAME}"
 retest_fix() { cat; }
 if [[ -n "${GATES_RUN:-}" ]]; then
   RETEST_GATE=gates
-  retest_fix() { sed -E 's#/retest [a-z][a-z-]*-#/retest gates-#g'; }
+  retest_fix() { sed -E '/^<!-- glidepath:/!s#/retest [a-z][a-z-]*-#/retest gates-#g'; }
 fi
 {{- end }}

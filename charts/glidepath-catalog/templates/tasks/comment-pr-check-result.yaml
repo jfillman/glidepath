@@ -250,7 +250,7 @@ spec:
             pod_name="$(kubectl get taskrun "${advisory_failed}" -n "${NAMESPACE}" -o jsonpath='{.status.podName}' 2>/dev/null || true)"
             excerpt="(no log excerpt available)"
             if [[ -n "${pod_name}" ]]; then
-              excerpt="$(log_tail "${pod_name}")"
+              excerpt="$(log_tail "${pod_name}" | retest_fix)"
             fi
             if [[ "${ADVISORY_REASON}" == "rollback" && -n "${change_kind}" && "${change_kind}" != "rollback" ]]; then
               body="$(printf '### ⚠️ `%s` found a problem, advisory for this %s change\n\nThis gate runs as advisory for a %s change (its row in the release-guardrails matrix, docs/admin/release-guardrails.md "Change kinds"), so it did not block. The finding is recorded here and on the check run.\n\n**What it found:**\n```\n%s\n```' \
@@ -378,6 +378,8 @@ spec:
           | jq -r '.items[0].data.body // empty')"
 {{- end }}
         if [[ -n "${report}" ]]; then
+          # The report's own advice too; its machine-readable `<!-- glidepath:...` line is left as it is.
+          report="$(printf '%s' "${report}" | retest_fix)"
           if [[ "${body}" == "### ❌"* ]]; then
             # The report stays last: a gate may end it with a machine-readable line (api-compat's verdict marker).
             body="$(printf '### ❌ `%s` failed\n\n**Recommendation:** %s\n\n**To retry:** comment `/retest %s-` on this PR once the underlying issue is fixed (the check name with its dash: PaC matches the PipelineRun generateName).' \

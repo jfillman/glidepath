@@ -916,7 +916,7 @@ fanout
 {{- $p := $g.parallelism -}}
 {{- if kindIs "invalid" $p -}}3
 {{- else -}}
-{{- $s := toString (kindIs "float64" $p | ternary (int64 $p) $p) -}}
+{{- $s := toString $p -}}
 {{- if not (regexMatch "^[1-9][0-9]?$" $s) -}}
 {{- fail (printf "gates.parallelism is %v: a whole number from 1 to 99" $p) -}}
 {{- end -}}

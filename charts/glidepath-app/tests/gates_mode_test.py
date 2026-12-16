@@ -92,6 +92,7 @@ class GatesMode(unittest.TestCase):
         self.assertEqual(param("--set", "gates.parallelism=5"), "5")
         self.assertEqual(param("--set", "gates.parallelism=12"), "12")
         self.assertEqual(param("--set-string", "gates.parallelism=2"), "2")
+        self.assertEqual(param("--set-json", "gates.parallelism=4"), "4")  # a float64, as a values file's numbers are
 
     def test_the_template_is_the_one_the_run_shape_policy_admits(self):
         run = yaml.safe_load(on_disk("gitops-repo-orchestrated")["pull-request-gates.yaml"].replace("<APP_NAME>", "x")
@@ -117,6 +118,8 @@ class GatesMode(unittest.TestCase):
             (("--set", "gates.mode=orchestrated", *DEFAULT_BRANCH, "--set", "gates.parallelism=100"), "gates.parallelism"),
             (("--set", "gates.mode=orchestrated", *DEFAULT_BRANCH, "--set-string", "gates.parallelism=abc"), "gates.parallelism"),
             (("--set", "gates.parallelism=-1"), "gates.parallelism"),
+            (("--set-json", "gates.parallelism=3.5"), "gates.parallelism is 3.5"),
+            (("--set-json", "gates.parallelism=99.5"), "gates.parallelism is 99.5"),
         ):
             p = render(*extra)
             self.assertNotEqual(p.returncode, 0, extra)
