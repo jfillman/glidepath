@@ -194,7 +194,7 @@ turn it off afterwards; see the Pipelines-as-Code concurrency docs).
 Tekton Results holds every finished run; the relay in `platform-system` proxies its REST API:
 
 ```bash
-kubectl get --raw "/api/v1/namespaces/platform-system/services/tekton-results-relay:8080/proxy/apis/results.tekton.dev/v1alpha2/parents/-/results/-/records?page_size=500&filter=data_type=='tekton.dev/v1.PipelineRun'"
+kubectl get --raw "/api/v1/namespaces/tekton-pipelines/services/tekton-results-relay:8080/proxy/apis/results.tekton.dev/v1alpha2/parents/-/results/-/records?page_size=500&filter=data_type=='tekton.dev/v1.PipelineRun'"
 ```
 
 Records are base64 JSON in `.records[].data.value`. Page with `page_token=<next_page_token>`. Use
