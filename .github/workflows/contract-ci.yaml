@@ -29,6 +29,9 @@ on:
       - "docs/user/examples/**"
       - ".github/workflows/contract-ci.yaml"
 
+permissions:
+  contents: read
+
 jobs:
   contract:
     runs-on: ubuntu-latest

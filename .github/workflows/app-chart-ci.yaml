@@ -23,6 +23,9 @@ on:
       - "schemas/**"
       - "docs/user/examples/**"
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     runs-on: ubuntu-latest
