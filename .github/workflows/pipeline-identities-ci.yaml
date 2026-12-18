@@ -23,6 +23,9 @@ on:
       - "hack/ci/broker-images-changed.sh"
       - ".github/workflows/pipeline-identities-ci.yaml"
 
+permissions:
+  contents: read
+
 jobs:
   identities:
     runs-on: ubuntu-latest

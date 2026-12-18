@@ -43,6 +43,9 @@ on:
       - "hack/**"
       - "catalog/toolbox/github-web-flow.asc"
 
+permissions:
+  contents: read
+
 jobs:
   # validate-cicd-config must hand every Task a config-json whose environment fields agree, whichever
   # shape cicd.yaml uses (ADR-0019). Runs the Task's own jq programs on fixtures.

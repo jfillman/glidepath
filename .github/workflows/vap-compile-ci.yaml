@@ -22,6 +22,9 @@ on:
       - "hack/ci/vap-compile/**"
       - ".github/workflows/vap-compile-ci.yaml"
 
+permissions:
+  contents: read
+
 jobs:
   vap-compile:
     runs-on: ubuntu-latest

@@ -21,6 +21,9 @@ on:
       - "api/openapi.yaml"
       - ".github/workflows/api-ci.yaml"
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
