@@ -19,6 +19,15 @@ Notable changes to Glidepath. Newest first.
   an object, so the variable became an empty string and the plan fell back to "every gate runs". The step now reads the
   result file the classify step wrote (`/tekton/steps/step-classify/results/gate-table`). Fanout mode is unchanged.
 
+### clearance-gate: the diff starts from the last healthy release (W-25, PR 3)
+
+- The base side of the gate's render now uses the render inputs of the last release that was healthy for the same app, cluster and
+  environment (the record with the newest `healthyAt`, whatever its state is now): that release's chart at its recorded commit, with the
+  values it was injected with. A chart change made outside the pull request therefore appears in the diff. Records that never were
+  healthy are not used.
+- Without a usable record the base is Git, as before. The gate does not fail for it, and the pull request comment says which base was used and why.
+- An environment uses the new base after its first healthy release on a catalog that writes the inputs (PR 2).
+
 ### cicd.yaml: build agents nodejs-24 and nodejs-26
 
 - `build.agent` accepts `nodejs-24` and `nodejs-26`. Node 26 and its image ship neither corepack nor yarn: a build that runs

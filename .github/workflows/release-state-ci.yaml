@@ -17,6 +17,8 @@ on:
       - "charts/glidepath-catalog/templates/tasks/record-gate-verdict.yaml"
       - "charts/glidepath-catalog/templates/tasks/join-release.yaml"
       - "charts/glidepath-catalog/templates/tasks/clearance-gate-fetch.yaml"
+      - "charts/glidepath-catalog/templates/tasks/render-manifests.yaml"
+      - "charts/glidepath-catalog/files/lib/release-base.sh"
       - "charts/glidepath-control-plane/templates/admission/release-record-writes.yaml"
       - "charts/glidepath-catalog/templates/tasks/release-log-emit.yaml"
       - "charts/glidepath-catalog/tests/*.sh"
@@ -37,6 +39,8 @@ on:
       - "charts/glidepath-catalog/templates/tasks/record-gate-verdict.yaml"
       - "charts/glidepath-catalog/templates/tasks/join-release.yaml"
       - "charts/glidepath-catalog/templates/tasks/clearance-gate-fetch.yaml"
+      - "charts/glidepath-catalog/templates/tasks/render-manifests.yaml"
+      - "charts/glidepath-catalog/files/lib/release-base.sh"
       - "charts/glidepath-control-plane/templates/admission/release-record-writes.yaml"
       - "charts/glidepath-catalog/templates/tasks/release-log-emit.yaml"
       - "charts/glidepath-catalog/tests/*.sh"
@@ -75,6 +79,8 @@ jobs:
         run: charts/glidepath-catalog/tests/clearance_gate_release_join_test.sh
       - name: clearance gate render inputs on the release record
         run: charts/glidepath-catalog/tests/clearance_gate_release_inputs_test.sh
+      - name: clearance gate base side from the release record
+        run: charts/glidepath-catalog/tests/clearance_gate_release_base_test.sh
       - name: resolve-merged-pr
         run: charts/glidepath-catalog/tests/resolve_merged_pr_test.sh
       # Pipeline trust T4 step 2: the two carve-out Tasks (record-gate-verdict, join-release), and the 4 KiB result limit
