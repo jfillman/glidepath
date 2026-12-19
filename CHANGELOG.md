@@ -4,6 +4,13 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### Orchestrated gates: the plan step reads the classify step's gate table
+
+- In orchestrated mode every pull request ran every gate, even a no-op one. The plan step took the gate table through
+  `$(steps.classify.results.gate-table)`, and Tekton's entrypoint reads a step result that is a JSON object of strings as
+  an object, so the variable became an empty string and the plan fell back to "every gate runs". The step now reads the
+  result file the classify step wrote (`/tekton/steps/step-classify/results/gate-table`). Fanout mode is unchanged.
+
 ### clearance-gate: the diff starts from the last healthy release (W-25, PR 3)
 
 - The base side of the gate's render now uses the render inputs of the last release that was healthy for the same app, cluster and
