@@ -24,6 +24,9 @@ on:
       - "schemas/cicd.schema.json"
       - "contract/**"
       - ".github/workflows/validate-image-ci.yaml"
+permissions:
+  contents: read
+
 jobs:
   check:
     if: github.event_name == 'pull_request'

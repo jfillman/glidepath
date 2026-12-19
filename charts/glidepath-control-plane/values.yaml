@@ -230,12 +230,12 @@ tektonResultsRelayImage: ghcr.io/jfillman/glidepath-tekton-results-relay:sha-632
 
 # templates/api/glidepath-api.yaml (docs/admin/api.md). Empty renders nothing; api-ci.yaml sets it
 # to an immutable sha- tag on main after pushing a multi-arch image.
-apiImage: ghcr.io/jfillman/glidepath-api:sha-37eebaf@sha256:509f156512815039e4b6989034bbff4f5d475cd58d2e4a570dc9ab7f4b3d688e
+apiImage: ghcr.io/jfillman/glidepath-api:sha-15559e1@sha256:56b4b6eefeb8038f014f4ed3f9cabb45c7f92e4786b4b7c6bd6a5fc1416d7c0b
 # The glidepath-validate image (tools/validate.Containerfile), run beside the API as `glidepath validate --serve
 # 127.0.0.1:8081` for POST /v1/apps/{app}/cicd/validations (docs/admin/api.md#validate-a-cicdyaml-change): the same
 # validator the catalog's cicd-validate check runs, so the API has no second copy of the rules. validate-image-ci sets
 # this line and the catalog's to the same sha- tag; not hand-edited.
-cicdValidatorImage: ghcr.io/jfillman/glidepath-validate:sha-37eebaf@sha256:141568363206debbdb8c99ec89a659156a60bcd67406b6668f119024c992f050
+cicdValidatorImage: ghcr.io/jfillman/glidepath-validate:sha-15559e1@sha256:351583e0e86641f84cfba4be309b08bb2b1da2d44cbbedd8dd7eaf63abc8cd98
 api:
   replicas: 2
   # Usernames (as TokenReview reports them) that may send X-Glidepath-On-Behalf-Of: Tower's

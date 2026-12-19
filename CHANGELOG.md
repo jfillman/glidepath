@@ -12,6 +12,13 @@ Notable changes to Glidepath. Newest first.
 - Both workflows skip an image only when the check says "unchanged" (exit 1). A check that fails now fails the run; before, it skipped
   the image and the run was green. The check is one script, `hack/ci/image-changed.sh`.
 
+### Orchestrated gates: the plan step reads the classify step's gate table
+
+- In orchestrated mode every pull request ran every gate, even a no-op one. The plan step took the gate table through
+  `$(steps.classify.results.gate-table)`, and Tekton's entrypoint reads a step result that is a JSON object of strings as
+  an object, so the variable became an empty string and the plan fell back to "every gate runs". The step now reads the
+  result file the classify step wrote (`/tekton/steps/step-classify/results/gate-table`). Fanout mode is unchanged.
+
 ### cicd.yaml: build agents nodejs-24 and nodejs-26
 
 - `build.agent` accepts `nodejs-24` and `nodejs-26`. Node 26 and its image ship neither corepack nor yarn: a build that runs
