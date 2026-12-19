@@ -111,7 +111,9 @@ spec:
         - { name: CHANGE_KIND, value: $(steps.classify.results.change-kind) }
         - { name: JUDGED_KIND, value: $(steps.classify.results.judged-kind) }
         - { name: CLASS_SOURCE, value: $(steps.classify.results.classification-source) }
-        - { name: GATE_TABLE, value: $(steps.classify.results.gate-table) }
+        # Not $(steps.classify.results.gate-table): Tekton's entrypoint reads a step result that is a JSON object of strings as an object
+        # and puts its string value, empty, in the env, so every gate ran on every head. The file the classify step wrote is read instead.
+        - { name: GATE_TABLE_PATH, value: /tekton/steps/step-classify/results/gate-table }
         - { name: PROMOTION_ENABLED, value: {{ .Values.promotion.enabled | quote }} }
         - name: GATES_JSON
           value: {{ include "glidepath-catalog.gateOrchestratorGates" . | squote }}
@@ -128,6 +130,7 @@ spec:
           jq -nc --arg h "${REVISION}" --argjson pr "${PR_NUMBER}" '{head: $h, pr: $pr, superseded: true, gates: {}}' > "${result}"
           exit 0
         fi
+        GATE_TABLE="$(head -c 65536 "${GATE_TABLE_PATH}" 2>/dev/null || true)"
         kind="${CHANGE_KIND:-image-release}"; source_="${CLASS_SOURCE:-fallback}"
         [[ "${source_}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || source_=fallback
         jq -e 'type == "object"' <<<"${GATE_TABLE}" >/dev/null 2>&1 || { echo "no gate table from the classify step: every gate runs"; GATE_TABLE='{}'; kind=image-release; source_=fallback; }

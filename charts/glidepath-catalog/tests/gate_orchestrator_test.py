@@ -333,8 +333,10 @@ class OrchestratorTest(unittest.TestCase):
         p = subprocess.run(["bash", res], env=e, capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
         post, penv = script_of(task, "post", self.w.dir, **{"results.plan.path": out})
+        tpath = os.path.join(self.w.dir, "gate-table")  # the classify step's result file, which the post step reads (not an env var)
+        open(tpath, "w").write(tbl or table())
         e = self.w.env(penv, REPO_URL=REPO_URL, REVISION=head, PR_NUMBER=open(os.path.join(self.w.dir, "r-pr")).read(), SUPERSEDED=open(os.path.join(self.w.dir, "r-sup")).read(),
-                       **dict(dict(PARENT=PARENT, CHANGE_KIND=kind, JUDGED_KIND=kind, CLASS_SOURCE=source, GATE_TABLE=tbl or table()), **env))
+                       **dict(dict(PARENT=PARENT, CHANGE_KIND=kind, JUDGED_KIND=kind, CLASS_SOURCE=source, GATE_TABLE_PATH=tpath), **env))
         p = subprocess.run(["bash", post], env=e, capture_output=True, text=True)
         if check:
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -424,6 +426,17 @@ class OrchestratorTest(unittest.TestCase):
                 self.assertIn(task, tasks, "%s names a task %s does not have" % (g["name"], task))
 
     # ---- plan
+    def test_the_gate_table_is_read_from_the_classify_steps_result_file_not_an_env_substitution(self):
+        # Tekton's entrypoint parses a step result that is a JSON object of strings as an object and substitutes its (empty) string value
+        # into $(steps.<step>.results.<name>): the gate table arrived empty, the plan fell back to "every gate runs" on every head (GV-1 test 1).
+        task = self.r["gate-orchestrator-plan"]
+        post = [s for s in task["spec"]["steps"] if s["name"] == "post"][0]
+        env = {e["name"]: str(e.get("value", "")) for e in post["env"]}
+        self.assertEqual(env["GATE_TABLE_PATH"], "/tekton/steps/step-classify/results/gate-table")
+        self.assertNotIn("GATE_TABLE", env)
+        self.assertNotIn("results.gate-table)", json.dumps(post))
+        self.assertIn("classify", [s["name"] for s in task["spec"]["steps"]])
+
     def test_a_no_op_pr_is_all_neutral_and_starts_no_child(self):
         tbl = table(**{n: "n/a:kind:no-op" for n in self.names if n not in ("agent-gates",)})
         p, plan = self.run_plan(r=self.rp, tbl=tbl, kind="no-op")
