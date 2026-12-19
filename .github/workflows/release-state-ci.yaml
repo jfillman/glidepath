@@ -49,6 +49,9 @@ on:
       - "charts/glidepath-control-plane/tests/*.sh"
       - ".github/workflows/release-state-ci.yaml"
 
+permissions:
+  contents: read
+
 jobs:
   relay:
     runs-on: ubuntu-latest

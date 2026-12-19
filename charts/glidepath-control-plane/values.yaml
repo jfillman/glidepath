@@ -2,7 +2,7 @@
 
 # The shared toolbox image every hook Job and bash-based Task uses. Keep it equal to glidepath-catalog's and
 # glidepath-app's toolboxImage: toolbox-image-ci sets all three (docs/admin/toolbox-image.md). Override it to use your own published copy.
-toolboxImage: ghcr.io/jfillman/glidepath-toolbox:sha-06e3296@sha256:86820a762e4d65863fce5d33f2ce1fa769cbb37631c874069560431af3f890cd
+toolboxImage: ghcr.io/jfillman/glidepath-toolbox:sha-37eebaf@sha256:70a8b0a7046fd7016fd41312a8b137b7940c6b3a7bc22e2cf7d88ec6db94072f
 
 # The one shared namespace Testkube CE installs into (CE cannot run workflows in other namespaces;
 # executionNamespaces is a Pro/Enterprise feature). Keep it equal to glidepath-app's testkubeNamespace.
@@ -210,28 +210,32 @@ cicdRunAdmission:
 selfManageNamespace: false
 
 # Built and pinned by .github/workflows/platform-images-ci.yaml (immutable sha- tag committed back here).
-doraExporterImage: ghcr.io/jfillman/glidepath-dora-exporter:sha-a56b481@sha256:9d77844ffafcc77cf75ed10602ead457fea0a64bf0f3657f8274e0c0df295886
+doraExporterImage: ghcr.io/jfillman/glidepath-dora-exporter:sha-6328c96@sha256:0af080013e0d0369bec959d1ad0d8d090ecf0f4977fadf80147de1cf93541232
 
 # The cdevents-broker-auth Deployment's image (templates/broker/interceptor.yaml). Not hand-bumped:
 # .github/workflows/broker-image-ci.yaml pushes a `sha-<short-sha>` tag on every push to main touching
 # glidepath/broker/** and commits it to this line; Argo CD's sync of this chart rolls the Deployment.
 # Always an immutable tag: a floating tag with IfNotPresent keeps serving a node's cached image.
-interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-a56b481@sha256:8bdc6b863b1a39ea4b96d24a017c7670c84907874af7c8c932561f7289e27c52
+interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-e65d129@sha256:aba79f2595a98f4805685779d78b571bd3a2c4b479aa26c443df1a86d7b2adab
 
-# templates/clusters/glidepath-relay.yaml's image (the release relay, ADR-0021).
-relayImage: ghcr.io/jfillman/glidepath-relay:p4-48fca37
+# templates/clusters/glidepath-relay.yaml's image (the release relay, ADR-0021). Not hand-bumped: broker-image-ci.yaml
+# builds it from glidepath/broker/cmd/glidepath-relay for both architectures, starts it by digest and commits an
+# immutable sha-<short>@sha256:<digest> here, next to interceptorImage. Until its first run the value is the hand-built
+# p4-48fca37 (no digest); to go back to an older image, set it to that tag or digest by hand in the gitops values and
+# see docs/admin/installation.md.
+relayImage: ghcr.io/jfillman/glidepath-relay:sha-e65d129@sha256:5a809fddfe9da142559e6c266c23207f2ab84d664f560ccb8feb983bfd4e710e
 
 # templates/tekton/tekton-results-relay.yaml's image, built and pinned by platform-images-ci.yaml.
-tektonResultsRelayImage: ghcr.io/jfillman/glidepath-tekton-results-relay:sha-a56b481@sha256:9dddfa163d792b814a5f63b5607f620b4d5d570fcf8b1db7f4ed7f2ead5599ab
+tektonResultsRelayImage: ghcr.io/jfillman/glidepath-tekton-results-relay:sha-6328c96@sha256:eac724cabab28e7829983dcec408a6c6ab60aa5c2cb78edbea6b959502ca9f6a
 
 # templates/api/glidepath-api.yaml (docs/admin/api.md). Empty renders nothing; api-ci.yaml sets it
 # to an immutable sha- tag on main after pushing a multi-arch image.
-apiImage: ghcr.io/jfillman/glidepath-api:sha-f95aa29@sha256:398d37695eea6c624d1690695ec15c67fddc8d7ceeb1c44f968764315c7df65f
+apiImage: ghcr.io/jfillman/glidepath-api:sha-15559e1@sha256:56b4b6eefeb8038f014f4ed3f9cabb45c7f92e4786b4b7c6bd6a5fc1416d7c0b
 # The glidepath-validate image (tools/validate.Containerfile), run beside the API as `glidepath validate --serve
 # 127.0.0.1:8081` for POST /v1/apps/{app}/cicd/validations (docs/admin/api.md#validate-a-cicdyaml-change): the same
 # validator the catalog's cicd-validate check runs, so the API has no second copy of the rules. validate-image-ci sets
 # this line and the catalog's to the same sha- tag; not hand-edited.
-cicdValidatorImage: ghcr.io/jfillman/glidepath-validate:sha-f95aa29@sha256:a1948a5a95353a8841ecfbdd049a7082c70c40005a0e501f17f61f4efd00c0b6
+cicdValidatorImage: ghcr.io/jfillman/glidepath-validate:sha-15559e1@sha256:351583e0e86641f84cfba4be309b08bb2b1da2d44cbbedd8dd7eaf63abc8cd98
 api:
   replicas: 2
   # Usernames (as TokenReview reports them) that may send X-Glidepath-On-Behalf-Of: Tower's

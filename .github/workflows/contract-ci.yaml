@@ -9,6 +9,8 @@ on:
     paths:
       - "schemas/**"
       - "tools/**"
+      - "catalog/lib/build-agents.env"
+      - "docs/user/cicd-yaml-reference.md"
       - "contract/**"
       - "api/openapi.yaml"
       - "charts/glidepath-catalog/values.yaml"
@@ -19,11 +21,16 @@ on:
     paths:
       - "schemas/**"
       - "tools/**"
+      - "catalog/lib/build-agents.env"
+      - "docs/user/cicd-yaml-reference.md"
       - "contract/**"
       - "api/openapi.yaml"
       - "charts/glidepath-catalog/values.yaml"
       - "docs/user/examples/**"
       - ".github/workflows/contract-ci.yaml"
+
+permissions:
+  contents: read
 
 jobs:
   contract:
@@ -37,5 +44,7 @@ jobs:
         run: python3 tools/gen_contract.py --check
       - name: glidepath validate tests
         run: python3 tools/test_glidepath_validate.py
+      - name: Every build agent has an image and is documented
+        run: python3 tools/test_build_agents.py
       - name: Every example validates
         run: tools/glidepath-validate docs/user/examples/*.yaml

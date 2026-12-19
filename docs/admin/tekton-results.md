@@ -108,9 +108,29 @@ about one TaskRun in ten during release-gate bursts):
 To check a run, decode its Log records and read their `status`:
 
 ```shell
-kubectl get --raw "/api/v1/namespaces/platform-system/services/tekton-results-relay:8080/proxy/apis/results.tekton.dev/v1alpha2/parents/<ns>/results/<result>/records?page_size=100" \
+kubectl get --raw "/api/v1/namespaces/tekton-pipelines/services/tekton-results-relay:8080/proxy/apis/results.tekton.dev/v1alpha2/parents/<ns>/results/<result>/records?page_size=100" \
   | jq -r '.records[] | select(.data.type | endswith("Log")) | .data.value | @base64d | fromjson | "\(.spec.resource.name) \(.status)"'
 ```
+
+## The relay verifies Results' certificate
+
+`tekton-results-relay` calls the Results API with its own ServiceAccount token, so it must be sure who answers. It runs in
+`tekton-pipelines`, next to Results, and trusts one thing: the `tls.crt` of the operator's `tekton-results-tls` Secret,
+mounted (through `items`, so `tls.key` is never in the pod) at `/etc/tekton-results-ca/tls.crt`. No system roots; normal
+hostname verification against `tekton-results-api-service.tekton-pipelines.svc.cluster.local`; TLS 1.2 or later.
+
+- **Renewal:** the file is checked on each request and parsed again when it changed, and idle connections to the old
+  certificate are closed. A renewed certificate needs no restart.
+- **Fail closed:** a missing, empty or unparsable file, or a server presenting any other certificate, gives the caller
+  `502` and the token is not sent. The reason is logged when it changes, not per request. `/healthz` stays `200`: a
+  missing certificate is not fixed by a restart.
+- **Where it runs:** a pod can mount only a Secret of its own namespace, and the Secret holds Results' private key, so the
+  relay lives in `tekton-pipelines` instead of getting `get` on that Secret or a copy of it. The old address
+  `tekton-results-relay.platform-system` is an `ExternalName` Service to it, so glidepath-api's `RESULTS_URL` is unchanged.
+- **No Tekton Results:** the Secret does not exist, the pod stays in `ContainerCreating` (`FailedMount` event) and the
+  Service has no endpoints; Results reads fail as they would with a relay that cannot reach Results.
+- **Check it:** `kubectl -n tekton-pipelines logs deploy/tekton-results-relay` shows `results certificate loaded` or the
+  reason it refuses.
 
 ## Querying archived runs
 

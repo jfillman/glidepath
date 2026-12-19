@@ -13,6 +13,59 @@ Notable changes to Glidepath. Newest first.
 - Without a usable record the base is Git, as before. The gate does not fail for it, and the pull request comment says which base was used and why.
 - An environment uses the new base after its first healthy release on a catalog that writes the inputs (PR 2).
 
+### cicd.yaml: build agents nodejs-24 and nodejs-26
+
+- `build.agent` accepts `nodejs-24` and `nodejs-26`. Node 26 and its image ship neither corepack nor yarn: a build that runs
+  `corepack enable` or `yarn` needs `nodejs-24`.
+- The names are baked into the toolbox image, so an app can use them once the toolbox image is rebuilt and `toolboxImage` is raised.
+- `tools/test_build_agents.py` checks that the schema, `catalog/lib/build-agents.env` and the reference name the same agents.
+
+### broker-image-ci builds, tests and pins the relay image (`relayImage`)
+
+- `relayImage` was the one platform image still built and pinned by hand (`ghcr.io/<owner>/glidepath-relay:p4-48fca37`,
+  no digest). `broker-image-ci.yaml` now builds `glidepath-relay` beside the interceptor: on a push to main it builds
+  each image whose source changed since the commit it is pinned to (a command's own directory rebuilds that image; `glidepath/broker/internal/`, `go.mod`,
+  `go.sum`, the workflow and its `hack/ci/` scripts rebuild both), checks the manifest list holds amd64 and arm64, starts the relay
+  by its pushed digest on both (non-root, read-only filesystem, answers `/healthz`; no cluster is needed, so it does not
+  prove the relay can read a release record), and commits `sha-<short>@sha256:<digest>` to `relayImage` and
+  `interceptorImage` in one commit, applied to main as it is and retried; a run never replaces a pin whose commit it
+  does not contain (`hack/ci/pin-image.sh`).
+- On a pull request the workflow runs the relay's `go vet` and `go test`, builds both images for both architectures
+  without pushing and starts the relay image, with a read-only token.
+- The relay's Dockerfile now cross-compiles (`--platform=$BUILDPLATFORM`, `GOOS/GOARCH`) like the interceptor's; before, an
+  arm64 build ran the Go toolchain under emulation.
+- The first CI build ships everything since `p4-48fca37`: the relay's own Go source is unchanged since then (only its tests,
+  which use `example-prod` names, and its Dockerfile), so the differences are the Go 1.26 toolchain and the bumped
+  indirect dependencies (`golang.org/x/net`, `oauth2`, `sys`, `term`, `text`). No flag, env var, port or API changed.
+- The first run needs write access for the repository on the `glidepath-relay` package. To go back to the old image, set
+  `relayImage: ghcr.io/<owner>/glidepath-relay:p4-48fca37` in the values the control-plane Application uses
+  (an override in the gitops repository; the next rebuild would pin a new image in the chart's own `values.yaml`).
+- Tests: `charts/glidepath-control-plane/tests/platform_images_pin_test.sh` covers `relayImage` (accepts the `p4-` tag and
+  the `sha-` form) and `hack/ci/pin-image.sh`.
+
+### tekton-results-relay: verify the Results API's certificate (#357)
+
+- The relay no longer uses `InsecureSkipVerify`. It trusts only `tls.crt` of the operator's `tekton-results-tls` Secret (mounted
+  without the private key), checks the host name, needs TLS 1.2+, re-reads the file when it changes (renewal without a restart, pooled
+  connections included) and answers 502 without sending its token when the file is missing, empty or unparsable or the server presents
+  another certificate. `/healthz` stays 200. Tests (httptest TLS servers) run in `platform-images-ci.yaml`, on pull requests and before
+  the image is built on main (go vet, go test -race).
+- glidepath-control-plane: the relay's ServiceAccount, Deployment and Service move to `tekton-pipelines` (a pod mounts only its own
+  namespace's Secret); `tekton-results-relay.platform-system` becomes an `ExternalName` alias, so glidepath-api needs no change. The
+  ClusterRoleBinding subject follows. Rollout: the chart lands first with the old image, which ignores the new mount and keeps working;
+  the image is pinned after merge. Upgrade
+  step: the Application does not prune on its own, so once the new relay answers, delete the old ones by hand:
+  `kubectl -n platform-system delete deployment/tekton-results-relay serviceaccount/tekton-results-relay`. Do not delete the Service of that
+  name there, it is the alias. Until then the Application shows OutOfSync. Without Tekton Results the pod waits in ContainerCreating.
+
+### Bot commits carry a DCO sign-off (glidepath#343)
+
+- Every commit the platform makes with `git commit` now has a `Signed-off-by:` trailer with the bot's own name and address, so the `dco` check
+  passes on the pull requests the bots open: the onboarding re-sync, the governance-check re-sync, the first-image deploy commit, the resync
+  stamp, the release and rollback commits and the manifest bump (all in the catalog), and the image-pin commits the CI workflows push to main.
+  New `commit_signoff_test.py` fails when any commit step lacks it. Commits made through the GitHub API are unchanged: GitHub signs them for the
+  App and `dco` exempts them.
+
 ### clearance-gate: render inputs written to the release record (W-25, PR 2)
 
 - The gate's `joins` result now carries, per environment, the head side's render inputs: chart coordinates with the resolved commit, the

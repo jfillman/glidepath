@@ -873,7 +873,7 @@ spec:
           commit_message="$(printf 'Release: promote %s to %s @ %s\n\nX-App-Repo: %s\nX-App-Commit: %s' \
             "${APP_NAME}" "${ENV}" "${IMAGE_REF}" "${GIT_URL}" "${GIT_REVISION}")"
         fi
-        git commit --quiet -m "${commit_message}"
+        git commit --signoff --quiet -m "${commit_message}"
         # --force is safe/correct here, not just convenient: this branch name is
         # deterministic and exclusively owned by this automation (see above), so the
         # only way a remote branch with this exact name already exists is a stale
