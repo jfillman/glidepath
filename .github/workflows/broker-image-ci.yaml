@@ -26,6 +26,7 @@ on:
       - "glidepath/broker/go.mod"
       - "glidepath/broker/go.sum"
       - "hack/ci/broker-images-changed.sh"
+      - "hack/ci/image-changed.sh"
       - "hack/ci/pin-image.sh"
       - "hack/ci/smoke-relay.sh"
       - ".github/workflows/broker-image-ci.yaml"
@@ -38,6 +39,7 @@ on:
       - "glidepath/broker/go.mod"
       - "glidepath/broker/go.sum"
       - "hack/ci/broker-images-changed.sh"
+      - "hack/ci/image-changed.sh"
       - "hack/ci/pin-image.sh"
       - "hack/ci/smoke-relay.sh"
       - ".github/workflows/broker-image-ci.yaml"
@@ -121,7 +123,9 @@ jobs:
           : > "${RUNNER_TEMP}/pins"
           # command  image-name  values-key
           while read -r cmd name key; do
-            "${GITHUB_WORKSPACE}/hack/ci/broker-images-changed.sh" "${cmd}" "${EVENT}" "${GITHUB_WORKSPACE}/charts/glidepath-control-plane/values.yaml" "${key}" || { echo "skip ${name}: unchanged"; continue; }
+            # Only 1 means unchanged. Any other failure stops the run: a skipped image would look like a green one.
+            rc=0; "${GITHUB_WORKSPACE}/hack/ci/broker-images-changed.sh" "${cmd}" "${EVENT}" "${GITHUB_WORKSPACE}/charts/glidepath-control-plane/values.yaml" "${key}" || rc=$?
+            case "${rc}" in 0) ;; 1) echo "skip ${name}: unchanged"; continue;; *) echo "::error::cannot tell whether ${name} changed (exit ${rc})"; exit 1;; esac
             image="ghcr.io/${owner}/${name}:${sha_tag}"
             docker buildx build --platform linux/amd64,linux/arm64 --push -f "cmd/${cmd}/Dockerfile" -t "${image}" .
 

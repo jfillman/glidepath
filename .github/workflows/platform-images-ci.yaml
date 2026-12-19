@@ -7,19 +7,21 @@ name: platform-images-ci
 # re-push (interceptorImage's comment has that history).
 #
 # Runs on a push to main that touches either image's source or this file, and by hand. Each image is built only when
-# its own source changed (or on a manual run), then the new `sha-<short>@sha256:<digest>` pins are committed back to
+# its own source changed since the commit it is pinned to (hack/ci/image-changed.sh), or on a manual run, then the new `sha-<short>@sha256:<digest>` pins are committed back to
 # charts/glidepath-control-plane/values.yaml in one commit, so the two never race on the same file.
 
 on:
   pull_request:
     paths:
       - "glidepath/tekton-results-relay/**"
+      - "hack/ci/image-changed.sh"
       - ".github/workflows/platform-images-ci.yaml"
   push:
     branches: [main]
     paths:
       - "glidepath/dora-exporter/**"
       - "glidepath/tekton-results-relay/**"
+      - "hack/ci/image-changed.sh"
       - ".github/workflows/platform-images-ci.yaml"
   workflow_dispatch:
 
@@ -69,24 +71,18 @@ jobs:
         id: images
         env:
           EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           sha_tag="sha-$(git rev-parse --short HEAD)"
-          # The whole push, not only its last commit: a source change followed by a docs-only commit still builds.
-          # A manual run, or a push with no usable base, builds both.
-          changed() {
-            [ "${EVENT}" = workflow_dispatch ] && return 0
-            case "${BEFORE}" in ""|0000000000000000000000000000000000000000) return 0;; esac
-            git cat-file -e "${BEFORE}^{commit}" 2>/dev/null || return 0
-            git diff --name-only "${BEFORE}" HEAD | grep -qE "^(glidepath/$1/|\.github/workflows/platform-images-ci\.yaml$)"
-          }
           : > "${RUNNER_TEMP}/pins"
           # name  build-context  dockerfile  values-key
           while read -r name ctx dockerfile key; do
-            changed "${ctx##*/}" || { echo "skip ${name}: unchanged"; continue; }
+            # Compared with the pinned image's commit, so the change of a push whose own run was dropped is still built. Only 1 means
+            # unchanged. Any other failure stops the run: a skipped image would look like a green one.
+            rc=0; hack/ci/image-changed.sh "${EVENT}" charts/glidepath-control-plane/values.yaml "${key}" "^(${ctx}/|hack/ci/image-changed\.sh$|\.github/workflows/platform-images-ci\.yaml$)" || rc=$?
+            case "${rc}" in 0) ;; 1) echo "skip ${name}: unchanged"; continue;; *) echo "::error::cannot tell whether ${name} changed (exit ${rc})"; exit 1;; esac
             image="ghcr.io/${owner}/glidepath-${name}:${sha_tag}"
             docker buildx build --platform linux/amd64,linux/arm64 --push -f "${ctx}/${dockerfile}" -t "${image}" "${ctx}"
             # Refuse to pin an image that is missing an arch a cluster runs on.

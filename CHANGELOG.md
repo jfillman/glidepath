@@ -4,6 +4,14 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### platform-images-ci no longer loses a change, and an error no longer reads as "unchanged"
+
+- `platform-images-ci.yaml` compares each image's source with the commit of the image pinned now, as `broker-image-ci.yaml` does, not
+  with the push's own start. GitHub keeps one waiting run per concurrency group, so a push could lose its run and its change was
+  then in no image.
+- Both workflows skip an image only when the check says "unchanged" (exit 1). A check that fails now fails the run; before, it skipped
+  the image and the run was green. The check is one script, `hack/ci/image-changed.sh`.
+
 ### Orchestrated gates: the plan step reads the classify step's gate table
 
 - In orchestrated mode every pull request ran every gate, even a no-op one. The plan step took the gate table through
