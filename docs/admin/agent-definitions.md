@@ -53,8 +53,10 @@ and the cases) to do three things per changed `agents/<name>.yaml`, and reports 
 
 A failing case, a refused launch, or runs that do not finish within `agentPreflight.maxWaitSeconds` fail the check.
 With no `agentPreflight.gatewayUrl` the check reports "not run" and passes. The pod authenticates with a projected token
-(`agentPreflight.audience`); the gateway must list its service account in `CLEARANCE_DELEGATES` and
-`agentPreflight.onBehalfOf` as a platform admin (`CLEARANCE_ADMINS`) or owner of the agents. Apron's gateway ingress
+(`agentPreflight.audience`, default `autopilot`, which must be one of the gateway's `AUTOPILOT_RUN_AUDIENCES`); the
+gateway must list its service account in `AUTOPILOT_DELEGATES` (`<namespace>/pipeline-runner`, one entry per cicd
+namespace) and `agentPreflight.onBehalfOf` (`user:<name>`) as a platform admin (`AUTOPILOT_ADMINS`) or owner of the
+agents. Apron's gateway ingress
 NetworkPolicy must admit pods labelled `hangar.io/autopilot-gateway-client: agent-preflight`.
 
 ## Files

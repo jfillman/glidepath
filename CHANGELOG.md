@@ -4,6 +4,14 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### preflight: the gateway token's default audience is `autopilot`
+
+- `agentPreflight.audience` now defaults to `autopilot`, the audience Autopilot's gateway accepts for in-cluster
+  service-account tokens (`AUTOPILOT_RUN_AUDIENCES`, default `autopilot`). The old default, `autopilot-gateway`, was
+  refused, so the check could not launch runs once `agentPreflight.gatewayUrl` was set. The docs and value comments
+  now name the gateway's current settings (`AUTOPILOT_DELEGATES`, `AUTOPILOT_ADMINS`) instead of the retired
+  `CLEARANCE_*` names.
+
 ### platform-images-ci no longer loses a change, and an error no longer reads as "unchanged"
 
 - `platform-images-ci.yaml` compares each image's source with the commit of the image pinned now, as `broker-image-ci.yaml` does, not

@@ -236,10 +236,12 @@ agentPreflight:
   # pod with a projected token for `audience`. Empty gatewayUrl: no gateway on this cluster, so the check reports "not
   # run" and passes.
   gatewayUrl: ""
-  audience: autopilot-gateway
-  # The person the candidate runs act as (X-Hangar-On-Behalf-Of): the check's service account must be one of the
-  # gateway's delegates (CLEARANCE_DELEGATES), and this person a platform admin (CLEARANCE_ADMINS) or the owner of
-  # the agents being checked, or the gateway refuses the launch.
+  # The audience of the pod's projected token: one the gateway accepts for in-cluster service-account tokens
+  # (AUTOPILOT_RUN_AUDIENCES, default `autopilot`). Any other value is refused.
+  audience: autopilot
+  # The person the candidate runs act as (X-Hangar-On-Behalf-Of), `user:<name>`: the check's service account must be
+  # one of the gateway's delegates (AUTOPILOT_DELEGATES, `<namespace>/pipeline-runner`), and this person a platform
+  # admin (AUTOPILOT_ADMINS) or the owner of the agents being checked, or the gateway refuses the launch.
   onBehalfOf: "user:preflight"
   # Each run's model-token budget (the gateway caps it at its own limit) and how long the check waits for the runs.
   modelTokens: "150000"
