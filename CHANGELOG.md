@@ -4,6 +4,12 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### glidepath-api reads people-dex's keys over https with a named CA
+
+- New `OIDC_JWKS_CA_FILE`: a PEM added to the system roots for the OIDC key fetch only. The chart's
+  `api.oidc.jwksCAConfigMap` (default empty, so the default render is unchanged) mounts a ConfigMap's `ca.crt`
+  read-only and sets it. A plain-http `OIDC_JWKS_URL` now logs a warning at start; it is not refused.
+
 ### preflight: the gateway token's default audience is `autopilot`
 
 - `agentPreflight.audience` now defaults to `autopilot`, the audience Autopilot's gateway accepts for in-cluster
