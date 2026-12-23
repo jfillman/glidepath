@@ -7,7 +7,7 @@ ok()  { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 render() { helm template t . -f tests/values.example.yaml --set api.oidc.issuer=https://dex.example/dex --set 'api.oidc.allowedUsers={a}' "$@" --show-only templates/api/glidepath-api.yaml; }
 api() { yq 'select(.kind == "Deployment") | '"$1"; }
-off="$(render)"
+off="$(render)" || exit 1
 [[ -z "$(api '.spec.template.spec.containers[] | select(.name == "api") | .env[] | select(.name == "OIDC_JWKS_CA_FILE")' <<<"${off}")" ]] && ok "default: no OIDC_JWKS_CA_FILE" || bad "default sets OIDC_JWKS_CA_FILE"
 [[ -z "$(api '.spec.template.spec.volumes[] | select(.name == "oidc-jwks-ca")' <<<"${off}")" ]] && ok "default: no CA volume" || bad "default mounts a CA volume"
 on="$(render --set api.oidc.jwksCAConfigMap=hangar-cluster-ca)"
