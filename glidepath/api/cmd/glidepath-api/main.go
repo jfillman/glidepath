@@ -19,6 +19,8 @@
 //	OIDC_ISSUER         people-dex's issuer: its ID tokens are verified here (unset: TokenReview only)
 //	OIDC_JWKS_URL       where its keys are read in cluster (default <issuer>/keys); OIDC_AUDIENCE glidepath-api's
 //	                    client id there (default glidepath-api); OIDC_ALLOWED_USERS comma-separated GitHub logins (required)
+//	OIDC_JWKS_CA_FILE   PEM added to the system roots for the key fetch only, for an https OIDC_JWKS_URL signed by a cluster CA
+//	                    (unreadable or no certificate: refuses to start). A plain-http key URL logs a warning.
 //	OTEL_EXPORTER_OTLP_ENDPOINT  OTLP/HTTP collector for traces (unset: none exported); OTEL_TRACES_SAMPLER/_ARG
 //	                    as the SDK reads them (default parentbased_always_on)
 //	LIVE_MAX_STREAMS    live streams (GET /v1/apps/{app}/live/stream) per replica (default 200)
@@ -219,8 +221,14 @@ func main() {
 	// People's ID tokens from people-dex, for calls over the Gateway route (auth/oidc.go). Off without OIDC_ISSUER.
 	var people *auth.OIDC
 	if iss := os.Getenv("OIDC_ISSUER"); iss != "" {
-		people, err = auth.NewOIDC(iss, env("OIDC_JWKS_URL", strings.TrimSuffix(iss, "/")+"/keys"), env("OIDC_AUDIENCE", "glidepath-api"),
-			strings.Split(os.Getenv("OIDC_ALLOWED_USERS"), ","), tracing.Client(&http.Client{Timeout: 10 * time.Second}))
+		jwksURL := env("OIDC_JWKS_URL", strings.TrimSuffix(iss, "/")+"/keys")
+		auth.WarnPlainJWKS(logger, jwksURL)
+		jwksClient, cerr := auth.JWKSClient(os.Getenv("OIDC_JWKS_CA_FILE"), &http.Client{Timeout: 10 * time.Second})
+		if cerr != nil {
+			log.Fatalf("glidepath-api: %v", cerr)
+		}
+		people, err = auth.NewOIDC(iss, jwksURL, env("OIDC_AUDIENCE", "glidepath-api"),
+			strings.Split(os.Getenv("OIDC_ALLOWED_USERS"), ","), tracing.Client(jwksClient))
 		if err != nil {
 			log.Fatalf("glidepath-api: %v", err)
 		}

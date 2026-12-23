@@ -136,6 +136,11 @@ trusts. The API server and its proxy are not in the path.
   signature against Dex's keys (read in cluster, `api.oidc.jwksUrl`), `iss`, `aud` (glidepath-api's own client id,
   `api.oidc.audience`, so a token minted for Clearance is refused here), and `exp`. Every other token still goes to
   TokenReview, so ServiceAccounts and Tower's federated identities work over the route too.
+- **Key URL over https.** `api.oidc.jwksUrl` should be Dex's https key URL. When the cluster CA signs it, set
+  `api.oidc.jwksCAConfigMap` to a ConfigMap in the release namespace holding the CA as `ca.crt`: the chart mounts it
+  read-only and sets `OIDC_JWKS_CA_FILE`, and glidepath-api adds that PEM to the system roots for the key fetch only.
+  An unreadable file, or one with no certificate, stops glidepath-api at start. A plain-http key URL still works but
+  logs a warning at start.
 - **Who it is.** The person is `people:<GitHub login>` (from `preferred_username`), authorized by the same
   SubjectAccessReview as every caller. What a person may do is RBAC on that user name. With `api.oidc.bindReaders`
   (the default) every allowed person is bound to `glidepath-api-reader`; writes need the name under

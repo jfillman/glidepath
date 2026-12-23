@@ -434,6 +434,11 @@ spec:
               value: {{ $oidc.audience | default "glidepath-api" | quote }}
             - name: OIDC_ALLOWED_USERS
               value: {{ join "," $oidc.allowedUsers | quote }}
+            {{- if $oidc.jwksCAConfigMap }}
+            # The CA that signs an https jwksUrl: added to the system roots for the key fetch only.
+            - name: OIDC_JWKS_CA_FILE
+              value: /var/run/glidepath/oidc-jwks-ca/ca.crt
+            {{- end }}
             {{- end }}
             {{- $tracing := .Values.api.tracing | default dict }}
             {{- if $tracing.otlpEndpoint }}
@@ -485,6 +490,13 @@ spec:
             - name: peer-token
               mountPath: /var/run/secrets/glidepath/peer
               readOnly: true
+            {{- if (.Values.api.oidc | default dict).jwksCAConfigMap }}
+            {{- if (.Values.api.oidc).issuer }}
+            - name: oidc-jwks-ca
+              mountPath: /var/run/glidepath/oidc-jwks-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
         # `glidepath validate --serve`: the validator for POST /v1/apps/{app}/cicd/validations, the same image and
         # rules the catalog's cicd-validate check runs (docs/admin/api.md#validate-a-cicdyaml-change). Loopback only:
         # nothing in it authenticates, and the API is its only caller. Python writes no bytecode on a read-only root.
@@ -524,6 +536,16 @@ spec:
                   audience: glidepath-api-peer
                   expirationSeconds: 3600
                   path: token
+        {{- if (.Values.api.oidc | default dict).jwksCAConfigMap }}
+        {{- if (.Values.api.oidc).issuer }}
+        # api.oidc.jwksCAConfigMap: a ConfigMap in this namespace holding the CA (key ca.crt) that signs api.oidc.jwksUrl.
+        - name: oidc-jwks-ca
+          configMap:
+            name: {{ .Values.api.oidc.jwksCAConfigMap | quote }}
+            items:
+              - { key: ca.crt, path: ca.crt }
+        {{- end }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service
