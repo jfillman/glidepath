@@ -4,6 +4,13 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### Offboarding deletes an app's AppProjects after its Applications (OFF-1)
+
+- The three AppProjects `glidepath-app` renders carry `resources-finalizer.argocd.argoproj.io`, so Argo CD keeps each
+  until no Application names it. Before, `<app>-lower` could go while its environments' Applications still needed it to
+  delete their workloads, leaving them stuck. A project can outlast its last Application by up to
+  `timeout.reconciliation`.
+
 ### Rollout duration on the release record and glidepath-api (RO-5a)
 
 - The relay accepts an optional `status.duration` (Argo Rollouts 1.11) on a fact and carries `startedAt`, `finishedAt`,
