@@ -26,6 +26,12 @@ updates:
       applies-to: security-updates
       patterns:
       - '*'
+  ignore:
+  - dependency-name: github.com/google/cel-go
+  - dependency-name: 'k8s.io/*'
+    update-types:
+    - version-update:semver-minor
+    - version-update:semver-major
 - package-ecosystem: docker
   directories:
   - /catalog/toolbox
