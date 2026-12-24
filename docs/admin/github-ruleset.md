@@ -38,6 +38,25 @@ The detective control that complements it: `pull-request-merged.yaml` (check `by
 flags a merge that did not have every required check green. It is the only control on a plan where the ruleset cannot be
 enforced.
 
+## Alongside Airframe's base ruleset
+
+**On a Hangar install** Airframe's app compositions already create a ruleset named `airframe-default-branch` on both
+repositories of every app, the source repository and `gitops-<app>`, as soon as the repository's starter files are
+written. It targets the default branch and is active; it requires changes by pull request (zero required approvals, so
+the person who opened a pull request may merge it), blocks force-pushes and blocks deletion of the branch. The GitHub Apps
+listed in the cluster registry's `scm.rulesetBypassApps` may bypass it (as integrations, always); with that list empty
+nothing can. See Airframe's
+[architecture notes](https://github.com/jfillman/airframe/blob/main/docs/admin/architecture.md) for how it is rendered.
+
+GitHub applies every active ruleset on a branch together, so on a gitops repository Airframe's ruleset and `Glidepath
+Guardrail Checks` stack: Airframe's says "by pull request, no force-push, no deletion", Glidepath's adds "and these checks
+must pass". Airframe does **not** create the guardrail ruleset, and Glidepath cannot (it holds no Administration
+permission, [security.md](security.md)). It stays a manual step: run `hack/apply-guardrail-ruleset.sh` for the repository
+after its onboarding resync has merged, as in "Applying it" below.
+
+**A standalone Glidepath install, without Airframe,** gets no base ruleset. Keep the pull-request rule in the guardrail
+ruleset as the table above has it; nothing in the script changes.
+
 ## Plan requirement
 
 Rulesets (and branch protection) on **private** repositories need a paid GitHub plan; on the free plan the API answers
