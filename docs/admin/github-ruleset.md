@@ -45,7 +45,8 @@ repositories of every app, the source repository and `gitops-<app>`, as soon as 
 written. It targets the default branch and is active; it requires changes by pull request (zero required approvals, so
 the person who opened a pull request may merge it), blocks force-pushes and blocks deletion of the branch. The GitHub Apps
 listed in the cluster registry's `scm.rulesetBypassApps` may bypass it (as integrations, always); with that list empty
-nothing can. See Airframe's
+nothing can, so every App that writes straight to a default branch (the platform App, see "Problems found" items 3 and 4
+below) has to be listed there. See Airframe's
 [architecture notes](https://github.com/jfillman/airframe/blob/main/docs/admin/architecture.md) for how it is rendered.
 
 GitHub applies every active ruleset on a branch together, so on a gitops repository Airframe's ruleset and `Glidepath
@@ -84,9 +85,15 @@ These are invisible while the ruleset is not enforced and would surface the day 
 3. **Bots write straight to the default branch.** The `ApplicationEnvironment` composition commits the bootstrap
    `values.yaml` (and, once built, `configmap/kustomization.yaml`) to `gitops-<app>` through provider-github, not through a
    PR, and the ruleset's pull-request rule would refuse it. The GitHub App or token those writes use must be a bypass
-   actor (`--bypass-app-id`), scoped as narrowly as GitHub allows.
+   actor (`--bypass-app-id`), scoped as narrowly as GitHub allows. `--bypass-app-id` configures only this guardrail ruleset:
+   on a Hangar install, also list that App in `scm.rulesetBypassApps`, because Airframe's `airframe-default-branch` ruleset
+   admits only the Apps in that list.
 4. **App repos are not covered, on purpose.** Ground environments are edited by direct commits to the app repo's
-   `main` (the self-service tier), so nothing enforces a check on them. Only the gitops repos are gated.
+   `main` (the self-service tier), so nothing enforces a check on them. Only the gitops repos are gated. On a Hangar
+   install Airframe's `airframe-default-branch` ruleset does cover the app repo and requires a pull request there, so a
+   direct commit now needs a bypass actor: the platform App that the Ground `deploy-manifests` Task writes the release
+   file with must be listed in `scm.rulesetBypassApps`, or that deploy is refused at the ref update; a person's direct
+   edit of a Ground environment needs a pull request. The Task itself still commits directly, not by pull request.
 5. **`require_extra_approval_for_unattributed_changes`** appears in the export; it is a newer GitHub option and is not
    emitted by the generator (it defaults sensibly).
 
