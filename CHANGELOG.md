@@ -4,6 +4,13 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### Rollout duration on the release record and glidepath-api (RO-5a)
+
+- The relay accepts an optional `status.duration` (Argo Rollouts 1.11) on a fact and carries `startedAt`, `finishedAt`,
+  `manualPauseSeconds` and `completionStatus` to the release CDEvents and the release record (`duration*` keys).
+  `GET /v1/apps/{app}/releases[/{chainId}]` returns them as `duration`, `null` when no fact reported one, never zero.
+  A fact without the field (a 1.9 or 1.10 controller) is accepted as before. See ADR-0021.
+
 ### glidepath-api reads people-dex's keys over https with a named CA
 
 - New `OIDC_JWKS_CA_FILE`: a PEM added to the system roots for the OIDC key fetch only. The chart's

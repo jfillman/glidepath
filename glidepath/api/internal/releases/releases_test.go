@@ -2,6 +2,8 @@ package releases
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,5 +127,38 @@ func TestRecordCarriesTheReissueLink(t *testing.T) {
 	}
 	if r := newRecord("release-tracking-a", map[string]string{"reissuedBy": "b", "state": "closed"}); r.Reissue == nil || r.Reissue.By != "b" || r.Reissue.Of != "" {
 		t.Fatalf("closed release: %+v", r.Reissue)
+	}
+}
+
+// RO-5a: the record's duration is null when no fact carried it, never zero.
+func TestRecordDuration(t *testing.T) {
+	none := newRecord("release-tracking-a", map[string]string{"state": "healthy"})
+	if none.Duration != nil {
+		t.Fatalf("a record without duration keys must have nil duration, got %+v", none.Duration)
+	}
+	b, _ := json.Marshal(none)
+	if !strings.Contains(string(b), `"duration":null`) {
+		t.Errorf("duration must serialize as null, got %s", b)
+	}
+
+	full := newRecord("release-tracking-b", map[string]string{
+		"durationStartedAt": "2026-12-23T10:00:00Z", "durationFinishedAt": "2026-12-23T10:05:30Z",
+		"durationManualPauseSeconds": "90", "durationCompletionStatus": "Promoted"})
+	d := full.Duration
+	if d == nil || *d.StartedAt != "2026-12-23T10:00:00Z" || *d.FinishedAt != "2026-12-23T10:05:30Z" || *d.ManualPauseSeconds != 90 || *d.CompletionStatus != "Promoted" {
+		t.Fatalf("full duration: %+v", d)
+	}
+
+	// in progress and aborted early: partial fields, each unreported one null; a reported zero stays zero
+	part := newRecord("release-tracking-c", map[string]string{"durationStartedAt": "2026-12-23T10:00:00Z", "durationManualPauseSeconds": "0", "durationCompletionStatus": "Aborted"})
+	b, _ = json.Marshal(part)
+	if !strings.Contains(string(b), `"duration":{"startedAt":"2026-12-23T10:00:00Z","finishedAt":null,"manualPauseSeconds":0,"completionStatus":"Aborted"}`) {
+		t.Errorf("partial duration: %s", b)
+	}
+
+	// a garbled pause count is not reported, not zero
+	bad := newRecord("release-tracking-d", map[string]string{"durationStartedAt": "x", "durationManualPauseSeconds": "abc"})
+	if bad.Duration == nil || bad.Duration.ManualPauseSeconds != nil {
+		t.Errorf("garbled pause: %+v", bad.Duration)
 	}
 }

@@ -41,6 +41,7 @@ One ConfigMap per release, `release-tracking-<chain-id>`, in the Application's o
 | `emittedLive`, `emittedShadow` | relay | The CDEvent kinds already sent, per mode (below). |
 | `supersededBy` | relay | The release that replaced this one. |
 | `healthyAt` | relay | When the release first reached `healthy`. Kept through `superseded` and `rolled-back`: "this image ran healthy here" is what rollback eligibility reads. |
+| `durationStartedAt`, `durationFinishedAt`, `durationManualPauseSeconds`, `durationCompletionStatus` | relay | Argo Rollouts 1.11 `status.duration`, copied from the fact that carries it ([ADR-0021](adr/0021-rollout-facts-and-release-record.md#rollout-duration-ro-5a)). A key exists only once the controller has reported it; a fact without `status.duration` (a 1.10 or older controller) writes none and clears none. `GET /v1/apps/{app}/releases/{chainId}` returns them as `duration`, `null` when none is set. |
 | `rolledBackBy` | relay | The rollback release that replaced this one. |
 | `changeRequestId`, `changeRequestNumber`, `changeRequestUrl` | `open-release-pr` | The release's change request in the change tool ([change-management.md](change-management.md)); empty without a provider. |
 | `changeRequestState`, `changeRequestApproval`, `rolledBackByChange` | `itsm-gate`, `itsm-change` | The change as last seen by the gate, then `implementing`, `implementing-failed`, `closed-successful` or `closed-unsuccessful` (with the rollback's emergency change). |
