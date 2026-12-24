@@ -428,7 +428,7 @@ one PaC PipelineRun per pull request, `gates-`, runs the catalog Pipeline `gate-
 |---|---|---|
 | `plan` | `gate-orchestrator-plan` | classifies the head **once** (the `classify-change` StepAction, fail closed as ever: no answer is an image release); posts **every** gate's check run at once as the platform App; records the n/a gates in the gate ledger |
 | `run-gates` | `gate-orchestrator-run-gates` | runs each applicable gate as a child PipelineRun of that gate's existing Pipeline, at most `parallelism` (default 3) at once, `clearance-gate` only after every other child has ended; keeps each check run current |
-| `finalize` (finally) | `gate-orchestrator-finalize` | concludes any check run of this `gates-` run still open (`cancelled` when the head moved, else `failure`, with the reason) and cancels any child still unfinished |
+| `finalize` (finally) | `gate-orchestrator-finalize` | concludes any check run of this `gates-` run still open (`cancelled` when the head moved, else `failure`, with the reason), except the run's own `Glidepath / gates-`, which Pipelines-as-Code concludes, and cancels any child still unfinished |
 
 The three names `plan`, `run-gates` and `gate-orchestrator-plan`/`-run-gates` are fixed: glidepath-api checks the calling pod's
 labels against them ([api.md](api.md#orchestrated-gates-child-runs-and-the-gate-plan)).
