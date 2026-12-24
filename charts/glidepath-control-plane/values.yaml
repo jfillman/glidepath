@@ -210,7 +210,7 @@ cicdRunAdmission:
 selfManageNamespace: false
 
 # Built and pinned by .github/workflows/platform-images-ci.yaml (immutable sha- tag committed back here).
-doraExporterImage: ghcr.io/jfillman/glidepath-dora-exporter:sha-cae15a2@sha256:5025a1bbf123b63fda301e7f93aa5961c34557145837bcfee25815b71fca6737
+doraExporterImage: ghcr.io/jfillman/glidepath-dora-exporter:sha-3d61cb8@sha256:4a666983bcdeb6aee765e683903178ab1f5890e07c39124e4e6e031a84adc9d2
 
 # The cdevents-broker-auth Deployment's image (templates/broker/interceptor.yaml). Not hand-bumped:
 # .github/workflows/broker-image-ci.yaml pushes a `sha-<short-sha>` tag on every push to main touching
