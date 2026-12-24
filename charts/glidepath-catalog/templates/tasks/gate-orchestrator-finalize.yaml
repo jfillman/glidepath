@@ -64,9 +64,10 @@ spec:
           head="$(pr_head "${PR_NUMBER}" 2>/dev/null)" || head=""
           if [[ -n "${head}" && "${head}" != "${REVISION}" ]]; then conclusion=cancelled; title="Superseded"; why="Pull request #${PR_NUMBER}'s head moved to ${head:0:12}; this run was for ${REVISION:0:12}."; fi
         fi
+        # Pipelines-as-Code gives the check run of this gates- run itself the same external id, and concludes it once this task has ended: skip it
         for page in 1 2 3 4 5; do
           runs="$(gh_ "${GITHUB_API}/repos/${OWNER}/${REPO}/commits/${REVISION}/check-runs?per_page=100&filter=all&page=${page}")" || { orch_log "could not read the check runs"; exit 1; }
-          open="$(jq -c --arg ext "${PARENT}" --arg pre "${PAC_APP_NAME} / " '[.check_runs[] | select(.external_id == $ext and .status != "completed" and (.name | startswith($pre)))]' <<<"${runs}")"
+          open="$(jq -c --arg ext "${PARENT}" --arg pre "${PAC_APP_NAME} / " --arg own "$(check_name gates)" '[.check_runs[] | select(.external_id == $ext and .status != "completed" and .name != $own and (.name | startswith($pre)))]' <<<"${runs}")"
           for id in $(jq -r '.[].id' <<<"${open}"); do
             check_patch "${id}" completed "${conclusion}" "${title}" "${why}" && echo "check run ${id}: ${conclusion}" || rc=1
           done

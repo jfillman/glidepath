@@ -946,6 +946,22 @@ class OrchestratorTest(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", path], env=e, capture_output=True, text=True).returncode, 0)
         self.assertEqual(len([e for e in self.w.events_list() if e["t"] == "check-patch"]), n)
 
+    def test_finalize_leaves_the_gates_runs_own_check_to_pipelines_as_code(self):
+        # Pipelines-as-Code gives the check run of the gates- run the run's name as external id too, and it is still in progress while finalize runs.
+        p, plan = self.run_plan()
+        own = dict(next(iter(self.w.checks.values())), id=min(self.w.checks) - 1, name="Glidepath / gates-", status="in_progress", external_id=PARENT)
+        own.pop("conclusion", None)
+        self.w.checks[own["id"]] = own
+        self.last("sast").update(status="completed", conclusion="success")
+        self.last("sbom").update(status="in_progress")                                # a child gate left unfinished
+        path, env = script_of(self.r["gate-orchestrator-finalize"], "finalize", self.w.dir)
+        e = self.w.env(env, REPO_URL=REPO_URL, REVISION=SHA, PR_NUMBER="17", PARENT=PARENT, PIPELINE_STATUS="Failed")
+        proc = subprocess.run(["bash", path], env=e, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual((own["status"], own.get("conclusion")), ("in_progress", None))
+        self.assertEqual((self.last("sbom")["status"], self.last("sbom")["conclusion"]), ("completed", "failure"))
+        self.assertEqual([c["name"] for c in self.w.checks.values() if c["status"] != "completed"], ["Glidepath / gates-"], "every gate's check is closed")
+
     def test_no_token_is_ever_printed(self):
         p, plan = self.run_plan()
         rc, out = self.run_gates(plan)
