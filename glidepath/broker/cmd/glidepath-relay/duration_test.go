@@ -129,3 +129,52 @@ func TestReduceMergesDuration(t *testing.T) {
 		t.Errorf("a fact without duration cleared it: %+v", s.Duration)
 	}
 }
+
+// Abort, then retry under the same release id: the record and the API's source keys must show the new start
+// with no end, never the new start with the old "Aborted".
+func TestAbortThenRetryClearsTheOldEnd(t *testing.T) {
+	h, _ := newTestHandler(t, "emit")
+	f := durFactBody(rel1, "Degraded", `{"rolloutStartedAt":"2026-12-23T10:00:00Z","finishedAt":"2026-12-23T10:03:00Z","totalManualPauseDurationSeconds":40,"completionStatus":"Aborted"}`)
+	post(h, "example-prod", "Bearer tok", strings.Replace(f, `"phase":"Degraded"`, `"phase":"Degraded","abort":true`, 1))
+	if d := record1(t, h); d["state"] != "aborted" || d["durationCompletionStatus"] != "Aborted" {
+		t.Fatalf("not aborted: %v", d)
+	}
+	// retry with a fresh start and no end yet
+	post(h, "example-prod", "Bearer tok", durFactBody(rel1, "Progressing", `{"rolloutStartedAt":"2026-12-23T11:00:00Z"}`))
+	d := record1(t, h)
+	if d["state"] != "progressing" || d["durationStartedAt"] != "2026-12-23T11:00:00Z" {
+		t.Fatalf("retry not recorded: %v", d)
+	}
+	for _, k := range []string{keyDurFinishedAt, keyDurCompletion, keyDurManualPause} {
+		if v, has := d[k]; has {
+			t.Errorf("%s=%q survived the retry", k, v)
+		}
+	}
+	// a retry fact that carries no duration at all (template not sending it) still drops the old end
+	h2, _ := newTestHandler(t, "emit")
+	post(h2, "example-prod", "Bearer tok", strings.Replace(f, `"phase":"Degraded"`, `"phase":"Degraded","abort":true`, 1))
+	post(h2, "example-prod", "Bearer tok", durFactBody(rel1, "Progressing", ""))
+	d2 := record1(t, h2)
+	if _, has := d2[keyDurFinishedAt]; has {
+		t.Errorf("old finishedAt survived a retry: %v", d2)
+	}
+	if _, has := d2[keyDurCompletion]; has {
+		t.Errorf("old completionStatus survived a retry: %v", d2)
+	}
+}
+
+// A new startedAt alone (no abort in between) is a new attempt too.
+func TestChangedStartedAtIsANewAttempt(t *testing.T) {
+	var s relState
+	st1, st2, fin, cs := "2026-12-23T10:00:00Z", "2026-12-23T11:00:00Z", "2026-12-23T10:05:00Z", "Successful"
+	n := int64(5)
+	f0 := mk("Progressing", "h1", false)
+	f0.Status.Duration = &factDuration{RolloutStartedAt: &st1, FinishedAt: &fin, CompletionStatus: &cs, TotalManualPauseDurationSeconds: &n}
+	reduce(&s, f0, t0)
+	f := mk("Progressing", "h1", false)
+	f.Status.Duration = &factDuration{RolloutStartedAt: &st2}
+	reduce(&s, f, t0)
+	if s.Duration.StartedAt != st2 || s.Duration.FinishedAt != "" || s.Duration.CompletionStatus != "" || s.Duration.ManualPauseSeconds != nil {
+		t.Errorf("old attempt leaked into the new one: %+v", s.Duration)
+	}
+}

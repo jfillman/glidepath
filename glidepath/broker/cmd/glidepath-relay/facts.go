@@ -121,7 +121,13 @@ func durationOf(f *fact) relDuration {
 
 // merge keeps what is already known and takes what the newer fact reports; a fact without a field
 // never clears it.
+//
+// A different startedAt is a new rollout attempt (a retry, or a new one under the same release id): nothing
+// of the old attempt survives, so a new start is never shown with the old end or pause total.
 func (d relDuration) merge(n relDuration) relDuration {
+	if n.StartedAt != "" && d.StartedAt != "" && n.StartedAt != d.StartedAt {
+		d = relDuration{}
+	}
 	if n.StartedAt != "" {
 		d.StartedAt = n.StartedAt
 	}
@@ -479,13 +485,18 @@ func (h *handler) persistState(ctx context.Context, cm *corev1.ConfigMap, st rel
 	if !st.HealthyAt.IsZero() {
 		d[keyHealthyAt] = ts(st.HealthyAt)
 	}
+	// A value that is not reported is removed, so a retry's cleared end does not linger on the record.
 	for k, v := range map[string]string{keyDurStartedAt: st.Duration.StartedAt, keyDurFinishedAt: st.Duration.FinishedAt, keyDurCompletion: st.Duration.CompletionStatus} {
 		if v != "" {
 			d[k] = v
+		} else {
+			delete(d, k)
 		}
 	}
 	if st.Duration.ManualPauseSeconds != nil {
 		d[keyDurManualPause] = strconv.FormatInt(*st.Duration.ManualPauseSeconds, 10)
+	} else {
+		delete(d, keyDurManualPause)
 	}
 	d[emittedKey(h.mode())] = strings.Join(em, ",")
 	_, err := h.clientset.CoreV1().ConfigMaps(cm.Namespace).Update(ctx, next, metav1.UpdateOptions{})

@@ -334,9 +334,14 @@ now accepts an optional `status.duration`; the facts do not carry it until the a
   all. The record's `duration*` keys, the CDEvent's `subject.content.duration` and glidepath-api's `duration` are
   `null` (or have a `null` field) rather than `0` or `""`. A reported `0` is kept as `0`. A fact without the field
   never clears a value an earlier fact reported, so a mixed fleet and a heartbeat that predates the template are safe.
-- **Which fact wins.** The newest fact of the release's own pod template that carries a field. A drift fact (a different
-  pod template) is not applied, as for the rest of the state. `completionStatus` is set as soon as the controller
-  knows the outcome, possibly before `finishedAt`, so `finishedAt` is the terminal signal.
+- **Which fact wins, and what a retry does.** Within one attempt, the newest fact of the release's own pod
+  template that carries a field wins, and a fact without a field never clears it. A new attempt is told apart two
+  ways: a retry of an aborted release (state `aborted`, then a Progressing or Paused fact without `abort`) drops the
+  old `finishedAt` and `completionStatus` before the fact is applied, and any fact whose `rolloutStartedAt` differs
+  from the stored one drops the whole old duration (start, end, pause total). So a new start is never shown with
+  the old "Aborted"; the cleared keys are removed from the record and the API shows them as `null`. A drift fact (a
+  different pod template) is not applied. `completionStatus` is set as soon as the controller knows the outcome,
+  possibly before `finishedAt`, so `finishedAt` is the terminal signal.
 - **Events.** The `deploying` event goes out on the first Progressing fact and carries only what was known then;
   `deployed-success` and `deployed-failure` carry the duration as of the fact that ended the release, so an aborted
   release reports `completionStatus` with its failure. The event id does not include the duration, so idempotency is

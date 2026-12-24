@@ -144,6 +144,15 @@ func reduce(s *relState, f *fact, now time.Time) decision {
 	// Duration is release data, not a state change: any fact of this release's own pod template that
 	// carries it updates it (a drift fact describes another template, and returned above). A fact
 	// without it leaves what is known untouched.
+	//
+	// An attempt is told apart from a later fact of the same attempt in two ways. (1) A retry of an aborted
+	// release (the Retry branch below: the state is aborted and a Progressing or Paused fact arrives without
+	// abort) starts a new attempt, so the old end (finishedAt, completionStatus) is dropped first. (2) Any fact
+	// whose rolloutStartedAt differs from the stored one is a new attempt, and merge drops the whole old
+	// duration. Otherwise the fact is the same attempt and only fills in or updates fields.
+	if s.State == stAborted && !f.Status.Abort && (f.Status.Phase == "Progressing" || f.Status.Phase == "Paused") {
+		s.Duration.FinishedAt, s.Duration.CompletionStatus = "", ""
+	}
 	s.Duration = s.Duration.merge(durationOf(f))
 
 	// emit adds kind to the decision once, in order, and records it.
