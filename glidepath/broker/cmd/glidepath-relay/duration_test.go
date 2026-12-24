@@ -34,13 +34,13 @@ func TestFactWithDurationIsRecordedAndEmitted(t *testing.T) {
 	h, sent := newTestHandler(t, "emit")
 	post(h, "example-prod", "Bearer tok", durFactBody(rel1, "Progressing", `{"rolloutStartedAt":"2026-12-23T10:00:00Z","manualPauseStartedAt":"2026-12-23T10:02:00Z"}`))
 	rec := post(h, "example-prod", "Bearer tok", durFactBody(rel1, "Healthy",
-		`{"rolloutStartedAt":"2026-12-23T10:00:00Z","finishedAt":"2026-12-23T10:05:30Z","totalManualPauseDurationSeconds":90,"completionStatus":"Successful"}`))
+		`{"rolloutStartedAt":"2026-12-23T10:00:00Z","finishedAt":"2026-12-23T10:05:30Z","totalManualPauseDurationSeconds":90,"completionStatus":"Promoted"}`))
 	if rec.Code != 202 {
 		t.Fatalf("code %d", rec.Code)
 	}
 	d := record1(t, h)
 	if d["durationStartedAt"] != "2026-12-23T10:00:00Z" || d["durationFinishedAt"] != "2026-12-23T10:05:30Z" ||
-		d["durationManualPauseSeconds"] != "90" || d["durationCompletionStatus"] != "Successful" {
+		d["durationManualPauseSeconds"] != "90" || d["durationCompletionStatus"] != "Promoted" {
 		t.Fatalf("duration not stored on the record: %v", d)
 	}
 	if len(*sent) != 2 {
@@ -53,7 +53,7 @@ func TestFactWithDurationIsRecordedAndEmitted(t *testing.T) {
 	}
 	ok := eventContent(t, (*sent)[1])["duration"].(map[string]any)
 	if ok["startedAt"] != "2026-12-23T10:00:00Z" || ok["finishedAt"] != "2026-12-23T10:05:30Z" ||
-		ok["manualPauseSeconds"] != float64(90) || ok["completionStatus"] != "Successful" {
+		ok["manualPauseSeconds"] != float64(90) || ok["completionStatus"] != "Promoted" {
 		t.Errorf("success event duration: %v", ok)
 	}
 }
@@ -118,7 +118,7 @@ func TestReduceMergesDuration(t *testing.T) {
 	var s relState
 	f := mk("Progressing", "h1", false)
 	n := int64(7)
-	st, cs := "2026-12-23T10:00:00Z", "Successful"
+	st, cs := "2026-12-23T10:00:00Z", "Promoted"
 	f.Status.Duration = &factDuration{RolloutStartedAt: &st, TotalManualPauseDurationSeconds: &n, CompletionStatus: &cs}
 	reduce(&s, f, t0)
 	if s.Duration.StartedAt != st || s.Duration.ManualPauseSeconds == nil || *s.Duration.ManualPauseSeconds != 7 || s.Duration.CompletionStatus != cs {
@@ -166,7 +166,7 @@ func TestAbortThenRetryClearsTheOldEnd(t *testing.T) {
 // A new startedAt alone (no abort in between) is a new attempt too.
 func TestChangedStartedAtIsANewAttempt(t *testing.T) {
 	var s relState
-	st1, st2, fin, cs := "2026-12-23T10:00:00Z", "2026-12-23T11:00:00Z", "2026-12-23T10:05:00Z", "Successful"
+	st1, st2, fin, cs := "2026-12-23T10:00:00Z", "2026-12-23T11:00:00Z", "2026-12-23T10:05:00Z", "Promoted"
 	n := int64(5)
 	f0 := mk("Progressing", "h1", false)
 	f0.Status.Duration = &factDuration{RolloutStartedAt: &st1, FinishedAt: &fin, CompletionStatus: &cs, TotalManualPauseDurationSeconds: &n}
@@ -176,5 +176,21 @@ func TestChangedStartedAtIsANewAttempt(t *testing.T) {
 	reduce(&s, f, t0)
 	if s.Duration.StartedAt != st2 || s.Duration.FinishedAt != "" || s.Duration.CompletionStatus != "" || s.Duration.ManualPauseSeconds != nil {
 		t.Errorf("old attempt leaked into the new one: %+v", s.Duration)
+	}
+}
+
+// A late fact naming an earlier attempt's start leaves the retry's duration alone.
+func TestStaleAttemptFactIsIgnored(t *testing.T) {
+	var s relState
+	old, cur := "2026-12-23T10:00:00Z", "2026-12-23T11:00:00Z"
+	fin, cs := "2026-12-23T10:03:00Z", "Aborted"
+	f1 := mk("Progressing", "h1", false)
+	f1.Status.Duration = &factDuration{RolloutStartedAt: &cur}
+	reduce(&s, f1, t0)
+	f2 := mk("Progressing", "h1", false)
+	f2.Status.Duration = &factDuration{RolloutStartedAt: &old, FinishedAt: &fin, CompletionStatus: &cs}
+	reduce(&s, f2, t0)
+	if s.Duration.StartedAt != cur || s.Duration.FinishedAt != "" || s.Duration.CompletionStatus != "" {
+		t.Errorf("stale fact overwrote the current attempt: %+v", s.Duration)
 	}
 }

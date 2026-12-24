@@ -143,9 +143,9 @@ func TestRecordDuration(t *testing.T) {
 
 	full := newRecord("release-tracking-b", map[string]string{
 		"durationStartedAt": "2026-12-23T10:00:00Z", "durationFinishedAt": "2026-12-23T10:05:30Z",
-		"durationManualPauseSeconds": "90", "durationCompletionStatus": "Successful"})
+		"durationManualPauseSeconds": "90", "durationCompletionStatus": "Promoted"})
 	d := full.Duration
-	if d == nil || *d.StartedAt != "2026-12-23T10:00:00Z" || *d.FinishedAt != "2026-12-23T10:05:30Z" || *d.ManualPauseSeconds != 90 || *d.CompletionStatus != "Successful" {
+	if d == nil || *d.StartedAt != "2026-12-23T10:00:00Z" || *d.FinishedAt != "2026-12-23T10:05:30Z" || *d.ManualPauseSeconds != 90 || *d.CompletionStatus != "Promoted" {
 		t.Fatalf("full duration: %+v", d)
 	}
 

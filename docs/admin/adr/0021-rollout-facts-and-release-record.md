@@ -338,7 +338,8 @@ now accepts an optional `status.duration`; the facts do not carry it until the a
   template that carries a field wins, and a fact without a field never clears it. A new attempt is told apart two
   ways: a retry of an aborted release (state `aborted`, then a Progressing or Paused fact without `abort`) drops the
   old `finishedAt` and `completionStatus` before the fact is applied, and any fact whose `rolloutStartedAt` differs
-  from the stored one drops the whole old duration (start, end, pause total). So a new start is never shown with
+  from the stored one drops the whole old duration (start, end, pause total), unless it names an earlier start than
+  the stored one: that is a late fact of an earlier attempt and is ignored. So a new start is never shown with
   the old "Aborted"; the cleared keys are removed from the record and the API shows them as `null`. A drift fact (a
   different pod template) is not applied. `completionStatus` is set as soon as the controller knows the outcome,
   possibly before `finishedAt`, so `finishedAt` is the terminal signal.

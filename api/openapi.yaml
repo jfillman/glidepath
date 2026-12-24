@@ -1855,7 +1855,7 @@ components:
             startedAt: { type: string, format: date-time, nullable: true, description: "When this rollout attempt started (`rolloutStartedAt`)" }
             finishedAt: { type: string, format: date-time, nullable: true, description: "When the attempt reached a terminal state (promoted, aborted or superseded); null while in progress" }
             manualPauseSeconds: { type: integer, format: int64, minimum: 0, nullable: true, description: "Accumulated manual-pause time (`totalManualPauseDurationSeconds`)" }
-            completionStatus: { type: string, nullable: true, description: "The Rollout's outcome for this attempt, as the controller names it (for example `Successful` or `Aborted`)" }
+            completionStatus: { type: string, nullable: true, description: "The Rollout's outcome for this attempt, as the controller names it (for example `Promoted` or `Aborted`)" }
         clearance:
           type: object
           required: [id]

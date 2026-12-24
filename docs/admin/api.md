@@ -1371,7 +1371,7 @@ audit line's `traceId`.
 
 ```json
 "duration": {"startedAt": "2026-12-23T10:00:00Z", "finishedAt": "2026-12-23T10:05:30Z",
-             "manualPauseSeconds": 90, "completionStatus": "Successful"}
+             "manualPauseSeconds": 90, "completionStatus": "Promoted"}
 ```
 
 The property is always present. It is `null` when no fact has carried a duration (a cluster on Argo Rollouts 1.10 or

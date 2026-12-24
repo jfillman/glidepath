@@ -126,6 +126,13 @@ func durationOf(f *fact) relDuration {
 // of the old attempt survives, so a new start is never shown with the old end or pause total.
 func (d relDuration) merge(n relDuration) relDuration {
 	if n.StartedAt != "" && d.StartedAt != "" && n.StartedAt != d.StartedAt {
+		nt, e1 := time.Parse(time.RFC3339, n.StartedAt)
+		dt, e2 := time.Parse(time.RFC3339, d.StartedAt)
+		if e1 == nil && e2 == nil && nt.Before(dt) {
+			// A late fact from an earlier attempt (facts arrive out of order): it must not undo the
+			// current attempt's duration.
+			return d
+		}
 		d = relDuration{}
 	}
 	if n.StartedAt != "" {
