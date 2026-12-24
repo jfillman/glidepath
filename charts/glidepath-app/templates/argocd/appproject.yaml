@@ -31,6 +31,10 @@ apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
   name: {{ $appNamespace }}
+  # Argo CD keeps the project until no Application names it, so an Application's own finalizer can still run on
+  # offboarding (without its project it hangs). No cycle: <app>-cicd, which renders this, is in platform-onboarding.
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
   labels:
     {{- include "glidepath-app.labels" . | nindent 4 }}
     hangar.io/subcomponent: "argocd"
@@ -76,6 +80,9 @@ metadata:
   # possibility of ambiguity by making the name unique, rather than keep chasing the
   # exact internal cache/lookup mechanism.
   name: {{ $appNamespace }}-pr
+  # Same as the release project above: the preview Applications (and sourceNamespaces) are counted before it goes.
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
   labels:
     {{- include "glidepath-app.labels" . | nindent 4 }}
     hangar.io/subcomponent: "argocd"

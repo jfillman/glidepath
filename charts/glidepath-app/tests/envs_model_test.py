@@ -593,5 +593,21 @@ class BackstageHostAlias(unittest.TestCase):
         self.assertIn("backstageHostAliasHostname is empty", err)
 
 
+class AppProjectDeletedLast(unittest.TestCase):
+    def test_every_app_project_waits_for_its_applications(self):
+        config = cicd(WITH_RELEASE, {"environments": [{"name": "dev", "tier": "ground"}, {"name": "staging", "tier": "flight"}]})
+        config["ephemeralEnvironments"] = {"pullRequest": {"enabled": True}}
+        rc, out, err = render(config)
+        self.assertEqual(rc, 0, err[:400])
+        projects = {(d["metadata"]["namespace"], d["metadata"]["name"]): d["metadata"].get("finalizers")
+                    for d in docs(out) if d["kind"] == "AppProject"}
+        finalizer = ["resources-finalizer.argocd.argoproj.io"]
+        self.assertEqual(projects, {
+            ("argocd", "app-sample-cicd"): finalizer,
+            ("argocd-apps", "app-sample-cicd-pr"): finalizer,
+            ("argocd-apps", "sample-lower"): finalizer,
+        })
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

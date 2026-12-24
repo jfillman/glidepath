@@ -140,6 +140,21 @@ cluster - see [installation.md](installation.md).
 
 7. Push to `main`. Watch the Grafana dashboard.
 
+## Offboarding one Application
+
+Remove `tenants/<app-name>/` from the tenants repo. The `ApplicationSet` deletes `<app-name>-cicd`, which deletes what
+the app chart rendered. The chart's three AppProjects (`<type>-<app-name>-cicd` in `argocd`; `<type>-<app-name>-cicd-pr`
+and `<app-name>-lower` in `argocd-apps`) carry `resources-finalizer.argocd.argoproj.io`: each stays `Terminating` while
+any Application names it, so those Applications can still delete their workloads. Argo CD re-checks a Terminating
+project on its resync, so a project and `<app-name>-cicd` can outlast the last Application by up to
+`timeout.reconciliation` (plus jitter). Nothing needs editing by hand.
+
+- The same wait applies when a `cicd.yaml` change drops the release stage or preview environments: the sync of
+  `<app-name>-cicd` stays `Running` until the pruned project is gone.
+- An Application created by hand in one of these projects keeps it `Terminating` until that Application is deleted. The
+  controller logs `Cannot remove project ... as is referenced by N applications`.
+- Re-adding the app while a project is still `Terminating`: wait for the old Applications and the project to go first.
+
 ## Keeping onboarding boilerplate in sync
 
 Two things used to go stale silently: an Application's `cicd.yaml` changing (nothing

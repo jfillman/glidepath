@@ -12,6 +12,10 @@ kind: AppProject
 metadata:
   name: {{ $app }}-lower
   namespace: argocd-apps
+  # Argo CD keeps the project until no Application names it: without it, the lower-envs Applications' own finalizer
+  # hangs on offboarding. No cycle: <app>-cicd, which renders this, is in platform-onboarding (argocd).
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
   labels:
     hangar.io/component: cluster-config
     hangar.io/subcomponent: tenant-onboarding
