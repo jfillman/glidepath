@@ -38,6 +38,26 @@ The detective control that complements it: `pull-request-merged.yaml` (check `by
 flags a merge that did not have every required check green. It is the only control on a plan where the ruleset cannot be
 enforced.
 
+## Alongside Airframe's base ruleset
+
+**On a Hangar install** Airframe's app compositions already create a ruleset named `airframe-default-branch` on both
+repositories of every app, the source repository and `gitops-<app>`, as soon as the repository's starter files are
+written. It targets the default branch and is active; it requires changes by pull request (zero required approvals, so
+the person who opened a pull request may merge it), blocks force-pushes and blocks deletion of the branch. The GitHub Apps
+listed in the cluster registry's `scm.rulesetBypassApps` may bypass it (as integrations, always); with that list empty
+nothing can, so every App that writes straight to a default branch (the platform App, see "Problems found" items 3 and 4
+below) has to be listed there. See Airframe's
+[architecture notes](https://github.com/jfillman/airframe/blob/main/docs/admin/architecture.md) for how it is rendered.
+
+GitHub applies every active ruleset on a branch together, so on a gitops repository Airframe's ruleset and `Glidepath
+Guardrail Checks` stack: Airframe's says "by pull request, no force-push, no deletion", Glidepath's adds "and these checks
+must pass". Airframe does **not** create the guardrail ruleset, and Glidepath cannot (it holds no Administration
+permission, [security.md](security.md)). It stays a manual step: run `hack/apply-guardrail-ruleset.sh` for the repository
+after its onboarding resync has merged, as in "Applying it" below.
+
+**A standalone Glidepath install, without Airframe,** gets no base ruleset. Keep the pull-request rule in the guardrail
+ruleset as the table above has it; nothing in the script changes.
+
 ## Plan requirement
 
 Rulesets (and branch protection) on **private** repositories need a paid GitHub plan; on the free plan the API answers
@@ -65,9 +85,15 @@ These are invisible while the ruleset is not enforced and would surface the day 
 3. **Bots write straight to the default branch.** The `ApplicationEnvironment` composition commits the bootstrap
    `values.yaml` (and, once built, `configmap/kustomization.yaml`) to `gitops-<app>` through provider-github, not through a
    PR, and the ruleset's pull-request rule would refuse it. The GitHub App or token those writes use must be a bypass
-   actor (`--bypass-app-id`), scoped as narrowly as GitHub allows.
+   actor (`--bypass-app-id`), scoped as narrowly as GitHub allows. `--bypass-app-id` configures only this guardrail ruleset:
+   on a Hangar install, also list that App in `scm.rulesetBypassApps`, because Airframe's `airframe-default-branch` ruleset
+   admits only the Apps in that list.
 4. **App repos are not covered, on purpose.** Ground environments are edited by direct commits to the app repo's
-   `main` (the self-service tier), so nothing enforces a check on them. Only the gitops repos are gated.
+   `main` (the self-service tier), so nothing enforces a check on them. Only the gitops repos are gated. On a Hangar
+   install Airframe's `airframe-default-branch` ruleset does cover the app repo and requires a pull request there, so a
+   direct commit now needs a bypass actor: the platform App that the Ground `deploy-manifests` Task writes the release
+   file with must be listed in `scm.rulesetBypassApps`, or that deploy is refused at the ref update; a person's direct
+   edit of a Ground environment needs a pull request. The Task itself still commits directly, not by pull request.
 5. **`require_extra_approval_for_unattributed_changes`** appears in the export; it is a newer GitHub option and is not
    emitted by the generator (it defaults sensibly).
 
