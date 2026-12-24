@@ -69,10 +69,15 @@ type relState struct {
 	// Emitted is the set of CDEvent kinds already sent for this release, per mode, so that
 	// switching shadow -> emit sends the history instead of believing it already did.
 	Emitted map[string]bool
+	// Duration is Argo Rollouts 1.11's status.duration as last reported for this release (RO-5a); the
+	// zero value means no fact has carried one.
+	Duration relDuration
 }
 
 type emission struct {
 	Kind, EventType, Phase, Outcome, Status string
+	// Duration is stamped on by reduce from the release's state; it is not part of the kind's identity.
+	Duration relDuration
 }
 
 type decision struct {
@@ -85,12 +90,12 @@ type decision struct {
 }
 
 var (
-	emDeploying = emission{kindDeploying, eventDeploying, "Syncing", "in_progress", "Syncing"}
-	emSuccess   = emission{kindSuccess, eventDeployed, "Succeeded", "success", "Succeeded"}
-	emFailure   = emission{kindFailure, eventDeployed, "Failed", "failure", "Failed"}
+	emDeploying = emission{Kind: kindDeploying, EventType: eventDeploying, Phase: "Syncing", Outcome: "in_progress", Status: "Syncing"}
+	emSuccess   = emission{Kind: kindSuccess, EventType: eventDeployed, Phase: "Succeeded", Outcome: "success", Status: "Succeeded"}
+	emFailure   = emission{Kind: kindFailure, EventType: eventDeployed, Phase: "Failed", Outcome: "failure", Status: "Failed"}
 	// The rollback release reports its own deployed-success like any release; this one is about
 	// the release it replaced.
-	emRolledBack = emission{kindRolledBack, eventRolledBack, "RolledBack", "rolled_back", "RolledBack"}
+	emRolledBack = emission{Kind: kindRolledBack, EventType: eventRolledBack, Phase: "RolledBack", Outcome: "rolled_back", Status: "RolledBack"}
 )
 
 func terminal(state string) bool {
@@ -136,10 +141,16 @@ func reduce(s *relState, f *fact, now time.Time) decision {
 		s.Drift = ""
 	}
 
+	// Duration is release data, not a state change: any fact of this release's own pod template that
+	// carries it updates it (a drift fact describes another template, and returned above). A fact
+	// without it leaves what is known untouched.
+	s.Duration = s.Duration.merge(durationOf(f))
+
 	// emit adds kind to the decision once, in order, and records it.
 	emit := func(e emission) {
 		if !s.Emitted[e.Kind] {
 			s.Emitted[e.Kind] = true
+			e.Duration = s.Duration
 			d.Emits = append(d.Emits, e)
 		}
 	}

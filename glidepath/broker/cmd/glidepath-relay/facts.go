@@ -29,6 +29,7 @@ import (
 	"log"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,7 +69,95 @@ type fact struct {
 		CurrentPodHash     string `json:"currentPodHash"`
 		CurrentStepIndex   *int   `json:"currentStepIndex"`
 		ObservedGeneration string `json:"observedGeneration"`
+		// Duration is Argo Rollouts 1.11's status.duration (RO-5a). Absent on a 1.9/1.10 controller, and
+		// the apron template may not send it yet: nil means "not reported", never zero.
+		Duration *factDuration `json:"duration"`
 	} `json:"status"`
+}
+
+// factDuration mirrors the v1.11.0 CRD's status.duration. Every field is optional on the wire, so each
+// one that can be absent is a pointer: a missing field stays nil and is never turned into zero.
+// manualPauseStartedAt is accepted and ignored (an in-progress pause is not part of the record).
+type factDuration struct {
+	RolloutStartedAt                *string `json:"rolloutStartedAt"`
+	FinishedAt                      *string `json:"finishedAt"`
+	TotalManualPauseDurationSeconds *int64  `json:"totalManualPauseDurationSeconds"`
+	CompletionStatus                *string `json:"completionStatus"`
+}
+
+// relDuration is the release-level view carried on emissions and stored on the record. A nil pointer
+// is "not reported". The Rollout sets completionStatus as soon as the outcome is known, before
+// finishedAt, so the two can arrive on different facts.
+type relDuration struct {
+	StartedAt          string
+	FinishedAt         string
+	ManualPauseSeconds *int64
+	CompletionStatus   string
+}
+
+func (d relDuration) isZero() bool {
+	return d.StartedAt == "" && d.FinishedAt == "" && d.ManualPauseSeconds == nil && d.CompletionStatus == ""
+}
+
+// durationOf is the fact's duration with empty strings treated as absent; zero value when none.
+func durationOf(f *fact) relDuration {
+	fd := f.Status.Duration
+	if fd == nil {
+		return relDuration{}
+	}
+	var d relDuration
+	if fd.RolloutStartedAt != nil {
+		d.StartedAt = *fd.RolloutStartedAt
+	}
+	if fd.FinishedAt != nil {
+		d.FinishedAt = *fd.FinishedAt
+	}
+	d.ManualPauseSeconds = fd.TotalManualPauseDurationSeconds
+	if fd.CompletionStatus != nil {
+		d.CompletionStatus = *fd.CompletionStatus
+	}
+	return d
+}
+
+// merge keeps what is already known and takes what the newer fact reports; a fact without a field
+// never clears it.
+func (d relDuration) merge(n relDuration) relDuration {
+	if n.StartedAt != "" {
+		d.StartedAt = n.StartedAt
+	}
+	if n.FinishedAt != "" {
+		d.FinishedAt = n.FinishedAt
+	}
+	if n.ManualPauseSeconds != nil {
+		v := *n.ManualPauseSeconds
+		d.ManualPauseSeconds = &v
+	}
+	if n.CompletionStatus != "" {
+		d.CompletionStatus = n.CompletionStatus
+	}
+	return d
+}
+
+// content is the CDEvent's duration object: null when nothing was reported, else the four fields with
+// null for each one the controller did not send.
+func (d relDuration) content() any {
+	if d.isZero() {
+		return nil
+	}
+	str := func(s string) any {
+		if s == "" {
+			return nil
+		}
+		return s
+	}
+	var pause any
+	if d.ManualPauseSeconds != nil {
+		pause = *d.ManualPauseSeconds
+	}
+	return map[string]any{
+		"startedAt": str(d.StartedAt), "finishedAt": str(d.FinishedAt),
+		"manualPauseSeconds": pause, "completionStatus": str(d.CompletionStatus),
+	}
 }
 
 // record is what open-release-pr.yaml stores on dev for a release.
@@ -281,6 +370,7 @@ func buildEvent(rec *record, relID string, em emission) ([]byte, error) {
 				"flowStartTime": rec.FlowStartTime, "finishedAt": now,
 				"configJson": cfg,
 				"releaseId":  relID, "releaseKind": rec.Kind, "rollbackOf": rec.RollbackOf, "image": rec.Image,
+				"duration": em.Duration.content(),
 			},
 		},
 		"customData": map[string]any{
@@ -326,6 +416,10 @@ const (
 	keyPodHash, keyDrift, keyLastError                    = "podHash", "drift", "lastError"
 	keyEmittedLive, keyEmittedShadow                      = "emittedLive", "emittedShadow"
 	keyHealthyAt, keyRolledBackBy                         = "healthyAt", "rolledBackBy"
+	// RO-5a: Argo Rollouts 1.11 status.duration. A key is written only once its value is reported, so a
+	// record from a 1.9/1.10 cluster has none of them and glidepath-api answers null, never zero.
+	keyDurStartedAt, keyDurFinishedAt   = "durationStartedAt", "durationFinishedAt"
+	keyDurManualPause, keyDurCompletion = "durationManualPauseSeconds", "durationCompletionStatus"
 )
 
 func emittedKey(mode string) string {
@@ -346,7 +440,11 @@ func stateFromRecord(cm *corev1.ConfigMap, mode string) relState {
 		State: d[keyState], StateAt: parseTime(d[keyStateAt]), LastFactAt: parseTime(d[keyLastFactAt]),
 		LastFactPhase: d[keyLastFactPhase], PodHash: d[keyPodHash], Drift: d[keyDrift], LastError: d[keyLastError],
 		HealthyAt: parseTime(d[keyHealthyAt]), Kind: d["kind"], RollbackOf: d["rollbackOf"],
-		Emitted: map[string]bool{},
+		Emitted:  map[string]bool{},
+		Duration: relDuration{StartedAt: d[keyDurStartedAt], FinishedAt: d[keyDurFinishedAt], CompletionStatus: d[keyDurCompletion]},
+	}
+	if v, err := strconv.ParseInt(d[keyDurManualPause], 10, 64); err == nil {
+		st.Duration.ManualPauseSeconds = &v
 	}
 	if st.State == "" {
 		st.State = stProposed
@@ -380,6 +478,14 @@ func (h *handler) persistState(ctx context.Context, cm *corev1.ConfigMap, st rel
 	d[keyPodHash], d[keyDrift], d[keyLastError] = st.PodHash, st.Drift, st.LastError
 	if !st.HealthyAt.IsZero() {
 		d[keyHealthyAt] = ts(st.HealthyAt)
+	}
+	for k, v := range map[string]string{keyDurStartedAt: st.Duration.StartedAt, keyDurFinishedAt: st.Duration.FinishedAt, keyDurCompletion: st.Duration.CompletionStatus} {
+		if v != "" {
+			d[k] = v
+		}
+	}
+	if st.Duration.ManualPauseSeconds != nil {
+		d[keyDurManualPause] = strconv.FormatInt(*st.Duration.ManualPauseSeconds, 10)
 	}
 	d[emittedKey(h.mode())] = strings.Join(em, ",")
 	_, err := h.clientset.CoreV1().ConfigMaps(cm.Namespace).Update(ctx, next, metav1.UpdateOptions{})

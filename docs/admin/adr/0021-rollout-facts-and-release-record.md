@@ -319,3 +319,27 @@ earlier one; everything below is what makes it recognisable and what that change
 
 Verifiable by: a live rollback of sky-marshall on staging after an aborted canary, with the
 content gates advisory, the old record `rolled-back`, and one `service.rolledback` event.
+
+## Rollout duration (RO-5a)
+
+Argo Rollouts 1.11 adds `status.duration` to the Rollout: `rolloutStartedAt`, `manualPauseStartedAt`, `finishedAt`,
+`totalManualPauseDurationSeconds` and `completionStatus` (checked against the CRD at tag v1.11.0). The relay's `fact`
+now accepts an optional `status.duration`; the facts do not carry it until the apron notification template sends it
+(RO-5b), and a 1.9 or 1.10 controller never will.
+
+- **What is carried.** `startedAt` (`rolloutStartedAt`), `finishedAt`, `manualPauseSeconds`
+  (`totalManualPauseDurationSeconds`) and `completionStatus`. `manualPauseStartedAt` is accepted and dropped: an
+  open pause is not release data.
+- **Absent is null, never zero.** Each field is a pointer on the wire, and an unreported one is stored as no key at
+  all. The record's `duration*` keys, the CDEvent's `subject.content.duration` and glidepath-api's `duration` are
+  `null` (or have a `null` field) rather than `0` or `""`. A reported `0` is kept as `0`. A fact without the field
+  never clears a value an earlier fact reported, so a mixed fleet and a heartbeat that predates the template are safe.
+- **Which fact wins.** The newest fact of the release's own pod template that carries a field. A drift fact (a different
+  pod template) is not applied, as for the rest of the state. `completionStatus` is set as soon as the controller
+  knows the outcome, possibly before `finishedAt`, so `finishedAt` is the terminal signal.
+- **Events.** The `deploying` event goes out on the first Progressing fact and carries only what was known then;
+  `deployed-success` and `deployed-failure` carry the duration as of the fact that ended the release, so an aborted
+  release reports `completionStatus` with its failure. The event id does not include the duration, so idempotency is
+  unchanged.
+- **Public contract.** `Release.duration` on `GET /v1/apps/{app}/releases[/{chainId}]` is an addition to
+  `api/openapi.yaml` (see [api.md](api.md#a-releases-rollout-duration)); nothing existing changes shape.

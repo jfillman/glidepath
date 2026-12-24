@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,6 +37,38 @@ type Record struct {
 	// Reissue links a release whose PR was closed unmerged to the release that replaced it (docs/admin/release-state.md#reissue):
 	// `of` is set on the new release (the chain it reissues), `by` on the old one (the chain that replaced it).
 	Reissue *ReissueRef `json:"reissue,omitempty"`
+	// Duration is Argo Rollouts 1.11's status.duration for this release, as the relay stored it (RO-5a). Always
+	// present in the JSON: null when no fact has carried it (a 1.9/1.10 cluster), and each field null on its own
+	// when the controller did not report it. Never zero for "not reported".
+	Duration *Duration `json:"duration"`
+}
+
+// Duration is startedAt, finishedAt, manualPauseSeconds and completionStatus of the record's `duration*` keys.
+// A nil field marshals to null.
+type Duration struct {
+	StartedAt          *string `json:"startedAt"`
+	FinishedAt         *string `json:"finishedAt"`
+	ManualPauseSeconds *int64  `json:"manualPauseSeconds"`
+	CompletionStatus   *string `json:"completionStatus"`
+}
+
+// durationOf reads the relay's duration keys; nil when none is set. A malformed pause count is treated as not
+// reported rather than as zero.
+func durationOf(d map[string]string) *Duration {
+	str := func(k string) *string {
+		if v := d[k]; v != "" {
+			return &v
+		}
+		return nil
+	}
+	out := Duration{StartedAt: str("durationStartedAt"), FinishedAt: str("durationFinishedAt"), CompletionStatus: str("durationCompletionStatus")}
+	if v, err := strconv.ParseInt(d["durationManualPauseSeconds"], 10, 64); err == nil && v >= 0 {
+		out.ManualPauseSeconds = &v
+	}
+	if out.StartedAt == nil && out.FinishedAt == nil && out.ManualPauseSeconds == nil && out.CompletionStatus == nil {
+		return nil
+	}
+	return &out
 }
 
 // ReissueRef is reissueOf and reissuedBy of the record: chain ids.
@@ -61,7 +94,7 @@ type ClearanceRef struct {
 // newRecord is the record for a ConfigMap's data, with its clearance join when the gate wrote one.
 func newRecord(name string, d map[string]string) Record {
 	d = data(d)
-	r := Record{Name: name, Data: d}
+	r := Record{Name: name, Data: d, Duration: durationOf(d)}
 	if id := d["clearanceId"]; id != "" {
 		r.Clearance = &ClearanceRef{ID: id, Tree: d["clearanceTree"]}
 	}

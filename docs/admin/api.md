@@ -1364,6 +1364,25 @@ which sends each call's `traceparent`, so a Tower call's spans are in hangar-pro
 hangar-dev's, under one trace id. A failed call's warning in Tower's log ends with `(trace <id>)`. That id is the
 audit line's `traceId`.
 
+## A release's rollout duration
+
+`GET /v1/apps/{app}/releases/{chainId}` (and each item of the list) carries `duration`, Argo Rollouts 1.11's
+`status.duration` for the release as the relay stored it:
+
+```json
+"duration": {"startedAt": "2026-12-23T10:00:00Z", "finishedAt": "2026-12-23T10:05:30Z",
+             "manualPauseSeconds": 90, "completionStatus": "Successful"}
+```
+
+The property is always present. It is `null` when no fact has carried a duration (a cluster on Argo Rollouts 1.10 or
+older, or an apron fact template that does not send it yet), and each field is `null` on its own when the controller has
+not reported it; `manualPauseSeconds: 0` means a reported zero, never "unknown". `completionStatus` can be set before
+`finishedAt` (the controller classifies the outcome while the attempt is still ending), so `finishedAt` is the terminal
+signal. Progression time, the time spent progressing and not waiting for a person, is `finishedAt - startedAt -
+manualPauseSeconds`. The same four values travel on the release's CDEvents as `subject.content.duration`
+([ADR-0021](adr/0021-rollout-facts-and-release-record.md#rollout-duration-ro-5a)). The `data` map also carries them as the
+`duration*` keys of the [release record](release-state.md).
+
 ## Joining a release to its clearance
 
 `GET /v1/apps/{app}/releases/{chainId}` (and each item of the list) carries `clearance: {id, tree}` once the

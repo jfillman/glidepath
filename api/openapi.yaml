@@ -1840,6 +1840,22 @@ components:
           properties:
             of: { type: string }
             by: { type: string }
+        duration:
+          type: object
+          nullable: true
+          description: >-
+            Argo Rollouts 1.11's `status.duration` for this release, from the record's `durationStartedAt`,
+            `durationFinishedAt`, `durationManualPauseSeconds` and `durationCompletionStatus` keys (written by the
+            relay). The property is always present: `null` when no fact has carried a duration (a cluster on
+            Argo Rollouts 1.10 or older, or a fact template that does not send it yet), and each field is `null` when
+            the controller has not reported it. Never zero for "not reported"; `manualPauseSeconds: 0` is a reported
+            zero. `completionStatus` is set as soon as the outcome is known, which can be before `finishedAt`;
+            `finishedAt` is the terminal signal. Progression time is `finishedAt - startedAt - manualPauseSeconds`.
+          properties:
+            startedAt: { type: string, format: date-time, nullable: true, description: "When this rollout attempt started (`rolloutStartedAt`)" }
+            finishedAt: { type: string, format: date-time, nullable: true, description: "When the attempt reached a terminal state (promoted, aborted or superseded); null while in progress" }
+            manualPauseSeconds: { type: integer, format: int64, minimum: 0, nullable: true, description: "Accumulated manual-pause time (`totalManualPauseDurationSeconds`)" }
+            completionStatus: { type: string, nullable: true, description: "The Rollout's outcome for this attempt, as the controller names it (for example `Successful` or `Aborted`)" }
         clearance:
           type: object
           required: [id]
