@@ -1,0 +1,68 @@
+# Dependabot version updates (Hangar Upkeep spec, DEP-5). Weekly, one grouped pull request per ecosystem for minor and patch
+# updates; majors arrive one at a time. Security updates are grouped separately. Dependabot commits are made and signed
+# by GitHub, which the dco workflow exempts.
+version: 2
+updates:
+- package-ecosystem: gomod
+  directories:
+  - /glidepath/api
+  - /glidepath/broker
+  - /glidepath/dora-exporter
+  - /glidepath/tekton-results-relay
+  - /hack/ci/build-exemption-cel
+  - /hack/ci/vap-compile
+  schedule:
+    interval: weekly
+  open-pull-requests-limit: 3
+  groups:
+    all:
+      applies-to: version-updates
+      patterns:
+      - '*'
+      update-types:
+      - minor
+      - patch
+    security:
+      applies-to: security-updates
+      patterns:
+      - '*'
+- package-ecosystem: docker
+  directories:
+  - /catalog/toolbox
+  - /glidepath/api/cmd/glidepath-api
+  - /glidepath/broker/cmd/glidepath-relay
+  - /glidepath/broker/cmd/token-review-interceptor
+  - /glidepath/dora-exporter/cmd/dora-exporter
+  - /glidepath/tekton-results-relay/cmd/tekton-results-relay
+  schedule:
+    interval: weekly
+  open-pull-requests-limit: 3
+  groups:
+    all:
+      applies-to: version-updates
+      patterns:
+      - '*'
+      update-types:
+      - minor
+      - patch
+    security:
+      applies-to: security-updates
+      patterns:
+      - '*'
+- package-ecosystem: github-actions
+  directory: /
+  schedule:
+    interval: weekly
+  open-pull-requests-limit: 3
+  groups:
+    all:
+      applies-to: version-updates
+      patterns:
+      - '*'
+      update-types:
+      - minor
+      - patch
+    security:
+      applies-to: security-updates
+      patterns:
+      - '*'
