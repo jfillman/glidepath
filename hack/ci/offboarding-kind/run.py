@@ -2,7 +2,7 @@
 """A removed app's pipeline namespace is deleted with the app, and by nothing else (OFF-2), on a real Argo CD.
 
 Runs in .github/workflows/offboarding-kind.yaml against an empty kind cluster (the current kubectl context, which must
-be named kind-*). Never run it anywhere else.
+be kind-offboarding). Never run it anywhere else.
 
 What is real: Argo CD, the glidepath-app chart, and the tenant-onboarding ApplicationSet and platform-onboarding
 AppProject of glidepath-control-plane, both as they were before OFF-2 (BEFORE, by commit) and as they are in this
@@ -189,7 +189,7 @@ class Platform:
 
 def main():
     context = run("kubectl", "config", "current-context").stdout.strip()
-    check(context.startswith("kind-"), f"the kubectl context is a kind cluster ({context})")
+    check(context == "kind-offboarding", f"the kubectl context is this test's own kind cluster ({context})")
     node = run("kubectl", "get", "nodes", "-o", "name").stdout.split()[0].split("/")[1]
     host = run("docker", "exec", node, "ip", "-4", "route", "show", "default").stdout.split()[2]  # the runner, seen from the node
     base = f"http://{host}:{PORT}/fixture-org"
