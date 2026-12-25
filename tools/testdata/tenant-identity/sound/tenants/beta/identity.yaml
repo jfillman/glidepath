@@ -3,5 +3,5 @@ platformIdentity:
   type: infra
   gitopsRepoUrl: ''
   appRepoUrl: https://git.example.test/org/beta
-  githubOwner: example-org
+  githubOwner: "y"
   catalogNamespace: example-catalog

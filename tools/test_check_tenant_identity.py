@@ -18,6 +18,10 @@ FAULTS = {
     "app-field-missing": [f"{A}: platformIdentity.githubOwner: missing"],
     "app-field-empty": [f"{A}: platformIdentity.catalogNamespace: empty"],
     "app-field-not-a-string": [f"{A}: platformIdentity.githubOwner: must be a string, is a boolean (quote it)"],
+    "app-field-short-boolean": [
+        f"{A}: platformIdentity.githubOwner: must be a string, is a boolean (quote it)",
+        f"{A}: platformIdentity.catalogNamespace: must be a string, is a number (quote it)",
+    ],
     "app-type-unknown": [f"{A}: platformIdentity.type: must be app or infra"],
     "app-folder-differs": [f"{A}: platformIdentity.appName: differs from the folder name"],
     "env-field-missing": [f"{E}: gitopsRepoUrl: missing"],

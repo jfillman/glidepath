@@ -19,6 +19,7 @@ Where the fields come from. The four ApplicationSets are:
 A change to any of them needs the same change here.
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -52,6 +53,16 @@ ENV_OPTIONAL_FLAGS = (
 )
 
 
+class Loader(yaml.SafeLoader):
+    """SafeLoader, reading the scalars Argo CD's parser (go-yaml v2) reads differently from PyYAML the way Argo CD does."""
+
+
+Loader.bool_values = {**yaml.SafeLoader.bool_values, "y": True, "n": False}
+Loader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^[yYnN]$"), list("yYnN"))
+Loader.add_implicit_resolver(
+    "tag:yaml.org,2002:float", re.compile(r"^[-+]?[0-9]+(\.[0-9]*)?[eE][-+]?[0-9]+$"), list("-+0123456789"))
+
+
 def shown(path):
     text = str(path)
     return text if text.isprintable() else ascii(text)
@@ -69,7 +80,7 @@ class Check:
     def load(self, path):
         """The file's top-level mapping, or None after reporting why there is none."""
         try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            data = yaml.load(path.read_text(encoding="utf-8"), Loader=Loader)  # a SafeLoader
         except yaml.MarkedYAMLError as e:
             # The parser's own message quotes the file, so only the position is reported.
             mark = e.problem_mark or e.context_mark

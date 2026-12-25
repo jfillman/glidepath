@@ -1,0 +1,7 @@
+platformIdentity:
+  appName: alpha
+  type: app
+  gitopsRepoUrl: https://git.example.test/org/gitops-alpha
+  appRepoUrl: https://git.example.test/org/alpha
+  githubOwner: n
+  catalogNamespace: 1e3
