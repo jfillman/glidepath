@@ -170,10 +170,10 @@ spec:
       message: "image-repo must be this application's own image repository (<registry>/<owner>/<app-name>, or -pr): a build may not push anywhere else."
     - expression: >-
         variables.ps.all(p, !has(p.name) || !has(p.value) || type(p.value) != string || p.name != 'gitops-repo-url' ||
-          (variables.org != '' && variables.appName != '' && p.value == 'https://github.com/' + variables.org + '/gitops-' + variables.appName)) &&
+          (variables.org != '' && variables.appName != '' && p.value in ['', 'https://github.com/' + variables.org + '/gitops-' + variables.appName])) &&
         variables.ps.all(p, !has(p.name) || !has(p.value) || type(p.value) != string || p.name != 'github-owner' ||
           (variables.org != '' && p.value == variables.org))
-      message: "onboarding-resync may only target this application's own gitops repository (https://github.com/<owner>/gitops-<app-name>) under the repository's own owner."
+      message: "onboarding-resync may only target this application's own gitops repository (https://github.com/<owner>/gitops-<app-name>) under the repository's own owner: gitops-repo-url must be exactly that URL, or empty for an application without a gitops repository."
     - expression: >-
         has(object.spec.taskRunTemplate) && has(object.spec.taskRunTemplate.serviceAccountName) &&
         object.spec.taskRunTemplate.serviceAccountName == (variables.pipelineName in variables.accounts ? variables.accounts[variables.pipelineName] : 'pipeline-runner')

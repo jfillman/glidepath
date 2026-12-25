@@ -390,7 +390,9 @@ What each part does.
   by the Pipelines-as-Code controller in a `(app|infra)-*-cicd` namespace only:
   - `cicd-run-shape` (always Deny): `tekton.dev/v1` only, a cluster-resolver `pipelineRef` to one of the Pipelines in
     `cicdRunAdmission.pipelines` (the 18 PR-check and post-merge Pipelines the onboarding templates deliver, and the five flow
-    stages), only the parameters each takes, shaped by `paramPatterns` and tied to what Pipelines-as-Code recorded (see below), no
+    stages), only the parameters each takes, shaped by `paramPatterns` and tied to what Pipelines-as-Code recorded (see below;
+    `onboarding-resync`'s `gitops-repo-url` is exactly the app's own `https://github.com/<owner>/gitops-<app-name>`, or empty for an app
+    without one), no
     inline `pipelineSpec`, run-wide account `pipeline-runner`, one `taskRunSpecs` entry per task and only for `source-runner`, `image-pusher`
     (only `push-image`, `cicdRunAdmission.pusherTasks`), `glidepath-cloud-deployer` (which has its own policy) or one of the split
     accounts on the tasks `cicdRunAdmission.recordWriterTasks`, `clearanceTasks` and `testRunnerTasks` list, a `podTemplate` of

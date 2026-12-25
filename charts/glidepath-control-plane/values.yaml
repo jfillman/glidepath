@@ -183,7 +183,9 @@ cicdRunAdmission:
   paramPatterns:
     repo-url: '^https://[a-z0-9.-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
     git-url: '^https://[a-z0-9.-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
-    gitops-repo-url: '^https://[a-z0-9.-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
+    # Empty for an app without a gitops repository (its onboarding-resync file still carries the parameter); the policy holds any other
+    # value to the app's own repository.
+    gitops-repo-url: '^(https://[a-z0-9.-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)?$'
     revision: '^[0-9a-f]{40}$'
     git-revision: '^[0-9a-f]{40}$'
     before: '^[0-9a-f]{40}$'

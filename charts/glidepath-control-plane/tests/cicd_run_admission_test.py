@@ -799,6 +799,50 @@ class CicdRunAdmission(unittest.TestCase):
         # nothing in a pull request needs it (it runs when cicd.yaml changes on main), so a pull request cannot start it
         self.refused(run("onboarding-resync", metadata=meta("pull_request", "main"), taskRunSpecs=None, params=good), msg="push event")
 
+    def resync(self, omit=(), **kw):
+        """An onboarding-resync run from a push to main, for an app without a gitops repository; kw replaces values, omit drops them."""
+        params = with_params(prm(git_url=REPO, app_namespace=NS, app_name="sample", app_type="app", github_owner="o", gitops_repo_url=""), **kw)
+        return run("onboarding-resync", metadata=meta("push", "main"), taskRunSpecs=None, params=[p for p in params if p["name"] not in omit])
+
+    def test_onboarding_resync_of_an_app_without_a_gitops_repository_is_admitted(self):
+        # the template always writes the parameter, so such an app's file carries gitops-repo-url: ""
+        self.admitted(self.resync())
+        self.admitted(self.resync(omit=("gitops-repo-url",)))
+
+    def test_the_gitops_repository_url_is_exactly_empty_or_the_apps_own(self):
+        own = "https://github.com/o/gitops-sample"
+        self.admitted(self.resync(gitops_repo_url=own))
+        for bad in (" ", "\n", "\t", own + "\n", own + " ", " " + own, own + "/", own + ".git", "http://github.com/o/gitops-sample",
+                    "https://github.com/o/gitops-other", "https://github.com/victim/gitops-sample", "https://evil.example/o/gitops-sample"):
+            with self.subTest(url=bad):
+                self.refused(self.resync(gitops_repo_url=bad), msg="own gitops repository")
+
+    def test_an_empty_gitops_repository_url_leaves_the_app_and_the_owner_fixed(self):
+        # For an empty value deliver-onboarding-files may write https://github.com/<github-owner>/gitops-<app-name> into the app's own
+        # trigger file, so both must be this run's own.
+        self.refused(self.resync(app_name="other"), msg="recorded for this event")
+        self.refused(self.resync(github_owner="victim"), msg="own gitops repository")
+        self.refused(self.resync(omit=("app-name",)), msg="own gitops repository")
+        no_org = self.resync()
+        del no_org["metadata"]["labels"]["pipelinesascode.tekton.dev/url-org"]
+        self.refused(no_org, msg="own gitops repository")
+        # a file cannot leave either out and get a default: the Pipeline has none, so Tekton refuses the run
+        pipeline = [d for d in render_catalog() if d["kind"] == "Pipeline" and d["metadata"]["name"] == "onboarding-resync"][0]
+        declared = {p["name"]: p for p in pipeline["spec"]["params"]}
+        for name in ("app-name", "github-owner"):
+            self.assertNotIn("default", declared[name], name)
+
+    def test_only_the_gitops_repository_url_may_be_empty(self):
+        takes = {}
+        for pipeline, cfg in self.values["pipelines"].items():
+            for p in cfg["params"]:
+                takes.setdefault(p, []).append(pipeline)
+        self.assertEqual(takes.pop("gitops-repo-url"), ["onboarding-resync"])
+        self.assertTrue({"repo-url", "git-url", "app-name", "github-owner"} <= set(takes))
+        for name, pipelines in takes.items():
+            with self.subTest(param=name):
+                self.refused(flow(pipelines[0], params=[{"name": name, "value": ""}]), msg="expected shape")
+
     def test_a_service_account_is_allowed_only_on_the_tasks_that_need_it(self):
         deployer = [{"pipelineTaskName": "deploy-aws-lambda", "serviceAccountName": "glidepath-cloud-deployer"},
                     {"pipelineTaskName": "deploy-aws-ecs", "serviceAccountName": "glidepath-cloud-deployer"}]
