@@ -1,0 +1,4 @@
+appName: alpha
+env: staging
+gitopsRepoUrl: https://git.example.test/org/gitops-alpha
+runtime: ''

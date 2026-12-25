@@ -1,0 +1,48 @@
+name: tenant-identity
+
+# Reusable: a tenants repository calls this to check its identity files before the onboarding ApplicationSets read them
+# (tools/check_tenant_identity.py). The script is checked out from the same commit of this repository as this file, so the
+# caller's pin covers both. No secret and no repository setting is needed while this repository is public: the caller's
+# own token can read it. See docs/admin/onboarding-mechanics.md.
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        description: The tenants repository's root, relative to the caller's checkout.
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # In a called workflow, `github.*` describes the caller; `job.workflow_*` describes this file. An empty ref would
+      # make the checkout below take the default branch without saying so.
+      - name: Know which commit this workflow is
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          test -n "$WORKFLOW_REPOSITORY" && test -n "$WORKFLOW_SHA" || { echo "no job.workflow_sha on this runner"; exit 1; }
+      # Before any checkout, so that nothing in the caller's repository is on Python's path.
+      - run: python3 -m pip install pyyaml==6.0.3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: caller
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: glidepath
+          sparse-checkout: tools
+          persist-credentials: false
+      - name: Check the identity files
+        env:
+          DIRECTORY: ${{ inputs.directory }}
+        run: python3 glidepath/tools/check_tenant_identity.py "caller/$DIRECTORY"
