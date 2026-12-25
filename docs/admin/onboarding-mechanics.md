@@ -212,6 +212,10 @@ Tekton Results directly. An app added again under the same name starts with an e
 - **Stuck?** An object in the namespace whose finalizer is not cleared holds the namespace and the Application. Tekton
   Chains and Tekton Results put finalizers on runs. `kubectl get ns <namespace> -o yaml` names what remains under
   `status.conditions`; fix the controller that owns the finalizer.
+- **Nothing happens yet?** Argo CD starts to delete an Application only when no sync of it is in progress, and a failing
+  sync that waits for its next retry counts as in progress. With the default five retries that takes a little over five
+  minutes; a sync that waits for a hook that never finishes has no limit. `argocd app terminate-op <app-name>-cicd` ends
+  the sync.
 - **Only removing the app deletes it.** The Namespace is annotated `Prune=false`, so a chart that stops rendering it
   leaves it in place. That holds only while the `ApplicationSet` sets no `managedNamespaceMetadata`, which would
   overwrite the annotation.
@@ -235,7 +239,9 @@ kubectl -n argocd annotate applications.argoproj.io glidepath-control-plane --ov
 ```
 
 The `platform-onboarding` AppProject carries `resources-finalizer.argocd.argoproj.io`, so it goes after the Applications
-that need it. A confirmation covers everything in that sync or deletion that waits for one. To stop instead, end the sync
+that need it. Expect an uninstall to take as long as its slowest Application: over five minutes when one has a failing
+sync (see "Nothing happens yet?" above). After the last one the AppProject can wait for one more
+`timeout.reconciliation` (two minutes by default). A confirmation covers everything in that sync or deletion that waits for one. To stop instead, end the sync
 (`argocd app terminate-op glidepath-control-plane`); a deletion that has started cannot be taken back.
 
 **What it does not guard.** Nobody is asked, and the Applications and their namespaces go, when:
@@ -245,8 +251,10 @@ that need it. A confirmation covers everything in that sync or deletion that wai
   removal too. Review and the [check above](#checking-a-tenants-repository) are the guard there, and the check does not
   object to a file that is gone.
 
-An identity file that is emptied but still there should delete nothing: its Application gets an invalid name, and the
-`ApplicationSet` stops with an error before it deletes any. No app is removed until the file is repaired.
+An identity file that is emptied but still there removes no app: its Application gets an invalid name, and the
+`ApplicationSet` stops with an error before it deletes any. No app is removed until the file is repaired. The app itself
+is not untouched: its chart reads the same file, so optional settings fall back to their defaults until then. An emptied
+`extraGitopsRepos`, for example, prunes the `Repository` objects of those repositories.
 
 ## Keeping onboarding boilerplate in sync
 

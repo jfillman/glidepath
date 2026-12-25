@@ -82,6 +82,34 @@ def wait(text, cond, timeout=240):
     check(False, f"{text}: not within {timeout}s")
 
 
+def progress(obj):
+    """One line on how far an object's removal is; for an Application also on the sync that can hold it up."""
+    if obj is None:
+        return "gone"
+    text = "deleting" if obj["metadata"].get("deletionTimestamp") else "not deleted yet"
+    if obj["kind"] == "Application":
+        state = obj.get("status", {}).get("operationState") or {}
+        text += (f"; sync {'in progress' if obj.get('operation') else 'not in progress'}, last {state.get('phase')}, "
+                 f"retries {state.get('retryCount', 0)}: {' '.join(state.get('message', '').split())[:400]}")
+    return text
+
+
+def watch_removal(objects, timeout):
+    """Wait until all the objects are gone, and print each change on the way with the seconds since the start."""
+    start, seen = time.time(), {}
+    while time.time() - start < timeout:
+        for name, ref in objects.items():
+            now = "gone" if seen.get(name) == "gone" else progress(get(*ref))
+            if seen.get(name) != now:
+                seen[name] = now
+                say(f"     +{time.time() - start:.0f}s {name}: {now}")
+        if all(state == "gone" for state in seen.values()):
+            say(f"ok   all gone: {', '.join(objects)} ({time.time() - start:.0f}s)")
+            return
+        time.sleep(2)
+    check(False, f"not gone within {timeout}s: {', '.join(n for n, state in seen.items() if state != 'gone')}")
+
+
 # --- the fixture repositories ------------------------------------------------------------------------------------------
 
 class Repo:
@@ -412,16 +440,23 @@ def main():
         time.sleep(45)
         check(owner() is not None, "45s after its deletion, control-plane waits (the earlier confirmation does not count)")
         still_there("the owning Application deleted, not confirmed")
+        # Longer than the general limit, for this step only. Argo CD does not start to delete an Application while a sync
+        # of it is running or waiting for its next retry. Emptying theta's identity file above also dropped its
+        # registerPipelinesAsCode=false, so theta's sync now fails here, and it keeps retrying that revision after the
+        # repair: 5 retries, 10+20+40+80+160 = 310s, plus the attempts. eta, whose sync is fine, shows the difference.
+        # The AppProject can then wait for one more resync (15s here). watch_removal prints when each object goes.
         confirm()
-        wait("after the confirmation control-plane and the ApplicationSet are gone", lambda: owner() is None and get(
-            "applicationsets.argoproj.io", APPSET, "argocd") is None)
-        for app in ("eta", "theta"):
-            gone(app)
-            check(uid(app) is None, f"{ns(app)} went with the ApplicationSet")
-        check(get("appprojects.argoproj.io", "platform-onboarding", "argocd") is None, "the AppProject the apps needed is gone too")
+        watch_removal({
+            "control-plane": ("applications.argoproj.io", "control-plane", "argocd"),
+            "ApplicationSet": ("applicationsets.argoproj.io", APPSET, "argocd"),
+            "AppProject": ("appprojects.argoproj.io", "platform-onboarding", "argocd"),
+            **{f"{app}-cicd": ("applications.argoproj.io", f"{app}-cicd", "argocd") for app in ("eta", "theta")},
+            **{ns(app): ("namespace", ns(app)) for app in ("eta", "theta")},
+        }, timeout=480)
         say("PASS")
     finally:
         server.terminate()
 
 
-main()
+if __name__ == "__main__":
+    main()

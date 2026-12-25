@@ -68,7 +68,8 @@ jobs:
         if: failure()
         run: |
           kubectl get namespaces --show-labels
-          kubectl -n argocd get pods,applications,applicationsets -o wide
-          kubectl -n argocd get applications,applicationsets -o json | jq '.items[] | {name: .metadata.name, deletion: .metadata.deletionTimestamp, sync: .status.sync.status, conditions: .status.conditions, operation: (.status.operationState | {phase, message})}'
-          kubectl -n argocd logs statefulset/argocd-application-controller --tail=150
+          kubectl -n argocd get pods,applications,applicationsets,appprojects -o wide
+          kubectl -n argocd get applications,applicationsets,appprojects -o json | jq '.items[] | {kind, name: .metadata.name, deletion: .metadata.deletionTimestamp, finalizers: .metadata.finalizers, sync: .status.sync.status, conditions: .status.conditions, operation: (.status.operationState | {phase, message})}'
+          # Long enough for the longest step (the uninstall), without the lines every refresh repeats.
+          kubectl -n argocd logs statefulset/argocd-application-controller --since=15m | grep -vE 'Refreshing app status|Comparing app state|GetRepoObjs|Reconciliation completed|No status changes|Ignore status' || true
           kubectl -n argocd logs deployment/argocd-applicationset-controller --tail=60
