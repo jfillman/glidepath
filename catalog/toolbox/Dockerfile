@@ -46,16 +46,16 @@
 # deliberate, see docs/user/cicd-yaml-reference.md. .github/workflows/toolbox-image-ci.yaml does both after a merge
 # (docs/admin/toolbox-image.md).
 
-FROM ghcr.io/kyverno/kyverno-cli:v1.19.0@sha256:f40718123e3eea8dc36960023e2af7a980bcc76dec24842ad8705c82f4c9172e AS kyverno-cli
+FROM ghcr.io/kyverno/kyverno-cli:v1.20.0@sha256:bd2b8b7c9d550ecf04e0bacaf351adce2f82ce67fd3f291075edcee7f8ab4ab4 AS kyverno-cli
 
-FROM golang:1.22-alpine AS yajsv-build
+FROM golang:1.27-alpine AS yajsv-build
 ARG YAJSV_VERSION=1.4.1
 RUN CGO_ENABLED=0 go install "github.com/neilpa/yajsv@v${YAJSV_VERSION}"
 
 # GitHub's web-flow keys, dearmored into a gpgv keyring in a throwaway stage (full gnupg is
 # needed only here; the final image gets just gpgv). The assert lists every primary
 # fingerprint the keyring may hold, so an extra or swapped key fails the build too.
-FROM alpine:3.20 AS web-flow-keyring
+FROM alpine:3.25 AS web-flow-keyring
 RUN apk add --no-cache gnupg
 COPY catalog/toolbox/github-web-flow.asc /tmp/github-web-flow.asc
 RUN set -eu; \
@@ -64,7 +64,7 @@ RUN set -eu; \
     want="5DE3E0509C47EA3CF04A42D34AEE18F83AFDEB23 968479A1AFF927E37D1A566BB5690EEEBB952194"; \
     if [ "${got}" != "${want}" ]; then echo "web-flow key fingerprints '${got}' != pinned '${want}'" >&2; exit 1; fi
 
-FROM alpine:3.20
+FROM alpine:3.25
 
 ARG OTEL_CLI_VERSION=0.4.5
 ARG YQ_VERSION=4.44.3
