@@ -805,7 +805,7 @@ class CicdRunAdmission(unittest.TestCase):
         return run("onboarding-resync", metadata=meta("push", "main"), taskRunSpecs=None, params=[p for p in params if p["name"] not in omit])
 
     def test_onboarding_resync_of_an_app_without_a_gitops_repository_is_admitted(self):
-        # the template always writes the parameter, so such an app's file carries gitops-repo-url: "" (smoke-ecs, 2026-12-25)
+        # the template always writes the parameter, so such an app's file carries gitops-repo-url: ""
         self.admitted(self.resync())
         self.admitted(self.resync(omit=("gitops-repo-url",)))
 
