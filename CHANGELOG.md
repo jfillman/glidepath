@@ -11,6 +11,8 @@ Notable changes to Glidepath. Newest first.
   [onboarding-mechanics.md](docs/admin/onboarding-mechanics.md#offboarding-one-application).
 - The Namespace is annotated `Prune=false`: only deleting the Application deletes it. `tenant-onboarding` no longer sets
   `CreateNamespace` or `managedNamespaceMetadata`. To undo it, add `Delete=false` to the annotation.
+- The `tenant-onboarding` ApplicationSet is annotated `Prune=confirm,Delete=confirm`: Argo CD asks a person before it
+  removes it, and every app with it. It does not guard a `kubectl delete` or files removed from the tenants repository.
 - New `offboarding-kind` workflow: the real chart and ApplicationSet on Argo CD v3.5.0 in kind.
 
 ### A check for a tenants repository's identity files (GATE-3)

@@ -70,6 +70,9 @@ class PipelineNamespace(unittest.TestCase):
             "--show-only", "templates/argocd/onboarding-appproject.yaml")}
         spec = docs["ApplicationSet"]["spec"]["template"]["spec"]
         self.assertEqual(spec["syncPolicy"], {"automated": {"prune": True, "selfHeal": True}})
+        # Losing the ApplicationSet loses every pipeline namespace: Argo CD asks a person first.
+        self.assertEqual(docs["ApplicationSet"]["metadata"]["annotations"],
+                         {"argocd.argoproj.io/sync-options": "Prune=confirm,Delete=confirm"})
         self.assertEqual(spec["project"], docs["AppProject"]["metadata"]["name"])
         self.assertIn({"group": "", "kind": "Namespace"}, docs["AppProject"]["spec"]["clusterResourceWhitelist"])
 

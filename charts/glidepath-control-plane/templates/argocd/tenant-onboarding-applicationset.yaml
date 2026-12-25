@@ -63,12 +63,18 @@ metadata:
   # ApplicationSet also named "tenant-onboarding". Renaming it on a live cluster
   # deletes and regenerates every tenant's Application via k8s GC (they carry
   # ownerReferences + resources-finalizer back to this object), and every pipeline
-  # namespace with them, so set it once when a cluster is built and leave it. Defaults to glidepath-tenant-onboarding (the old
-  # platform-cicd-tenant-onboarding name was retired with the October 2026 rebuild).
+  # namespace with them, so set it once when a cluster is built and leave it. Defaults to
+  # glidepath-tenant-onboarding (the old platform-cicd-tenant-onboarding name was
+  # retired with the October 2026 rebuild).
   name: {{ $tenantOnboardingSetName }}
   labels:
     {{- include "glidepath-control-plane.labels" . | nindent 4 }}
     hangar.io/subcomponent: "argocd"
+  annotations:
+    # Losing this object removes every app with its pipeline namespace, so Argo CD waits for a person before it prunes
+    # or deletes it. It guards only what Argo CD does through the Application that owns this one, not a kubectl delete
+    # or a change in the tenants repo (docs/admin/onboarding-mechanics.md, "Removing every app at once").
+    argocd.argoproj.io/sync-options: Prune=confirm,Delete=confirm
   namespace: argocd
 spec:
   goTemplate: true

@@ -151,6 +151,13 @@ class Platform:
     def apply_control_plane(self, tree):
         apply(self.render_control_plane(tree))
 
+    def push_control_plane(self, note, with_appset=True):
+        """The rendered control plane as plain manifests, for the Application that stands in for glidepath-control-plane."""
+        docs = [d for d in self.render_control_plane("after") if with_appset or d["kind"] != "ApplicationSet"]
+        docs.append({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "off2-note", "namespace": "argocd"}, "data": {"note": note}})
+        self.repo.write("control-plane/all.yaml", yaml.safe_dump_all(docs))
+        self.repo.push(f"control plane: {note}")
+
 
 def main():
     context = run("kubectl", "config", "current-context").stdout.strip()
@@ -342,6 +349,75 @@ def main():
         gone("alpha")
         time.sleep(30)
         say("OBSERVED after the revert, app removed: its namespace was " + ("KEPT" if uid("alpha") == uids["alpha"] else "DELETED"))
+        say("--- 5. the ApplicationSet itself: Argo CD asks before it prunes or deletes it")
+        platform.push_chart("after")
+        platform.apply_control_plane("after")
+        for app in ("eta", "theta"):
+            add_tenant(app)
+        refresh_appset()
+        for app in ("eta", "theta"):
+            wait(f"{app}-cicd is synced", lambda: synced(app))
+            uids[app] = uid(app)
+
+        def still_there(when):
+            check(get("applicationsets.argoproj.io", APPSET, "argocd") is not None, f"{when}: the ApplicationSet is still there")
+            for app in ("eta", "theta"):
+                check("deletionTimestamp" not in application(app)["metadata"], f"{when}: {app}-cicd is not being deleted")
+                intact(app, uids[app], when)
+
+        def owner():
+            return get("applications.argoproj.io", "control-plane", "argocd")
+
+        def owner_note():
+            return ((get("configmap", "off2-note", "argocd") or {}).get("data") or {}).get("note")
+
+        def confirm():
+            run("kubectl", "-n", "argocd", "annotate", "applications.argoproj.io", "control-plane", "--overwrite",
+                "argocd.argoproj.io/deletion-approved=" + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+
+        # The Application that owns it, with the sync policy hangar-dev's glidepath-control-plane has: self-heal, no automated prune.
+        platform.push_control_plane("first")
+        apply([{"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+                "metadata": {"name": "control-plane", "namespace": "argocd", "finalizers": ["resources-finalizer.argocd.argoproj.io"]},
+                "spec": {"project": "default", "source": {"repoURL": f"{base}/glidepath.git", "targetRevision": "main", "path": "control-plane"},
+                         "destination": {"server": "https://kubernetes.default.svc", "namespace": "argocd"},
+                         "syncPolicy": {"automated": {"selfHeal": True}}}}])
+        wait("control-plane is Synced", lambda: owner_note() == "first" and owner().get("status", {}).get("sync", {}).get("status") == "Synced")
+        live = get("applicationsets.argoproj.io", APPSET, "argocd")["metadata"]["annotations"]
+        check(live.get(SYNC_OPTIONS) == "Prune=confirm,Delete=confirm" and TRACKING in live, "the ApplicationSet is tracked and annotated")
+        still_there("control-plane synced")
+
+        platform.push_control_plane("dropped", with_appset=False)
+        wait("the sync that no longer finds the ApplicationSet waits for confirmation", lambda: "confirmation" in (
+            (owner().get("status", {}).get("operationState") or {}).get("message") or ""))
+        time.sleep(30)
+        still_there("ApplicationSet dropped from the chart, not confirmed")
+        confirm()
+        wait("after the confirmation that sync ends", lambda: owner_note() == "dropped" and owner()["status"]["operationState"]["phase"] == "Succeeded")
+        still_there("confirmed, but without automated prune")
+        platform.push_control_plane("restored")
+        wait("control-plane is Synced again", lambda: owner_note() == "restored" and owner()["status"]["sync"]["status"] == "Synced")
+
+        tenants.write("tenants/theta/identity.yaml", "")
+        tenants.push("theta's identity file is emptied")
+        refresh_appset()
+        time.sleep(45)
+        still_there("an identity file emptied")
+        conditions = get("applicationsets.argoproj.io", APPSET, "argocd").get("status", {}).get("conditions") or []
+        check(any(c["type"] == "ErrorOccurred" and c["status"] == "True" for c in conditions), "the ApplicationSet reports an error")
+        run("git", "-C", tenants.work, "checkout", "-q", "HEAD~1", "--", "tenants/theta/identity.yaml")
+        tenants.push("theta's identity file is repaired")
+
+        run("kubectl", "-n", "argocd", "delete", "applications.argoproj.io", "control-plane", "--wait=false")
+        time.sleep(45)
+        check(owner() is not None, "45s after its deletion, control-plane waits (the earlier confirmation does not count)")
+        still_there("the owning Application deleted, not confirmed")
+        confirm()
+        wait("after the confirmation control-plane and the ApplicationSet are gone", lambda: owner() is None and get(
+            "applicationsets.argoproj.io", APPSET, "argocd") is None)
+        for app in ("eta", "theta"):
+            gone(app)
+            check(uid(app) is None, f"{ns(app)} went with the ApplicationSet")
         say("PASS")
     finally:
         server.terminate()

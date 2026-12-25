@@ -196,8 +196,7 @@ project on its resync, so a project and `<app-name>-cicd` can outlast the last A
 - Re-adding the app while a project is still `Terminating`: wait for the old Applications and the project to go first.
 
 **The pipeline namespace goes too.** The chart renders `<type>-<app-name>-cicd` (`templates/namespace.yaml`), so it is
-deleted with `<app-name>-cicd`, and Argo CD keeps the Application until the namespace is gone. Deleting or renaming the
-`ApplicationSet` removes every app, and so every pipeline namespace.
+deleted with `<app-name>-cicd`, and Argo CD keeps the Application until the namespace is gone.
 
 | Lost with the namespace | Kept elsewhere |
 |---|---|
@@ -217,6 +216,36 @@ Tekton Results directly. An app added again under the same name starts with an e
   leaves it in place. That holds only while the `ApplicationSet` sets no `managedNamespaceMetadata`, which would
   overwrite the annotation.
 - **To keep the namespaces again**, change the annotation to `Prune=false,Delete=false` rather than removing the template.
+
+### Removing every app at once
+
+Deleting the tenant-onboarding `ApplicationSet` deletes every `<app-name>-cicd` Application, and with them every pipeline
+namespace. It is annotated `argocd.argoproj.io/sync-options: Prune=confirm,Delete=confirm`, so Argo CD waits for a person
+before it prunes it (removed from the chart, or renamed) or deletes it with the Application that owns it,
+`glidepath-control-plane`. Until then that sync, or that deletion, does not finish. Where that Application syncs without
+pruning, a confirmed sync finishes and leaves the `ApplicationSet` in place.
+
+To go ahead, for example to uninstall Glidepath, confirm on the owning Application **after** the sync or deletion has
+started; Argo CD ignores an earlier confirmation. Use the button in the Argo CD UI, or one of:
+
+```shell
+argocd app confirm-deletion glidepath-control-plane
+kubectl -n argocd annotate applications.argoproj.io glidepath-control-plane --overwrite \
+  argocd.argoproj.io/deletion-approved="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+It covers everything in that sync or deletion that waits for confirmation. To stop instead, end the sync
+(`argocd app terminate-op glidepath-control-plane`); a deletion that has started cannot be taken back.
+
+**What it does not guard.** Nobody is asked, and the Applications and their namespaces go, when:
+
+- someone deletes the `ApplicationSet`, an `<app-name>-cicd` Application or a namespace directly, with `kubectl` for example;
+- identity files leave the tenants repository, by mistake or not, one or all of them. A changed `appName` counts as a
+  removal too. Review and the [check above](#checking-a-tenants-repository) are the guard there, and the check does not
+  object to a file that is gone.
+
+An identity file that is emptied but still there should delete nothing: its Application gets an invalid name, and the
+`ApplicationSet` stops with an error before it deletes any. No app is removed until the file is repaired.
 
 ## Keeping onboarding boilerplate in sync
 
