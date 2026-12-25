@@ -52,8 +52,8 @@ jobs:
   config-json-environments:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: python3 charts/glidepath-catalog/tests/validate_config_envs_test.py
       - run: python3 charts/glidepath-catalog/tests/resolve_deploy_target_env_test.py
@@ -64,8 +64,8 @@ jobs:
   schema-yajsv:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: "1.22"
       - run: go run github.com/neilpa/yajsv@v1.4.1 -s schemas/cicd.schema.json docs/user/examples/*.yaml
@@ -76,8 +76,8 @@ jobs:
   build-exemption-cel:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: hack/ci/build-exemption-cel/go.mod
       - run: go run .
@@ -87,8 +87,8 @@ jobs:
   aws-credentials:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: charts/glidepath-catalog/tests/aws_credentials_test.sh
 
@@ -97,8 +97,8 @@ jobs:
   registries:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: charts/glidepath-catalog/tests/registries_test.sh
 
@@ -107,8 +107,8 @@ jobs:
   promote:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: charts/glidepath-catalog/tests/promote_test.sh
 
@@ -117,8 +117,8 @@ jobs:
   ref-protection:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: python3 charts/glidepath-catalog/tests/ref_protection_pipelines_test.py
 
@@ -126,8 +126,8 @@ jobs:
   promotion-lineage:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: python3 charts/glidepath-catalog/tests/promotion_lineage_test.py
 
@@ -135,8 +135,8 @@ jobs:
   release-reissue:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: python3 charts/glidepath-catalog/tests/release_reissue_test.py
       - run: python3 charts/glidepath-catalog/tests/release_record_survives_test.py
@@ -148,8 +148,8 @@ jobs:
   promotion-fan-in:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: charts/glidepath-catalog/tests/promotion_fan_in_test.sh
 
   # comment-pr-check-result's post-comment: "false" records the verdict for the fan-in and posts nothing (agent-gates).
@@ -158,8 +158,8 @@ jobs:
   chain-delivery:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: charts/glidepath-catalog/tests/chain_delivery_test.sh
       # A cancelled or stopped test run sends outcome Cancelled and never chains; a when-skipped pass still does (I-71).
       - run: charts/glidepath-catalog/tests/cancelled_test_no_chain_test.sh
@@ -167,8 +167,8 @@ jobs:
   post-comment:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: charts/glidepath-catalog/tests/post_comment_test.sh
       # gateReports.transport (W-8): log carries api-compat's and policy-validation's report in the gate's own step log, read
       # back by comment-pr from that pod only; configmap renders as before.
@@ -179,8 +179,8 @@ jobs:
   detect-bypass-merge:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: charts/glidepath-catalog/tests/detect_bypass_merge_test.sh
 
   # The propose-class merge audit for app repos (detect-propose-merge): a PR marked for a person to merge, merged by a bot, an
@@ -188,32 +188,32 @@ jobs:
   detect-propose-merge:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: charts/glidepath-catalog/tests/detect_propose_merge_test.sh
 
   # validate-values and policy-validation-gate on a /retest: pr-number arrives as the unsubstituted PaC template.
   retest-pr-number:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: charts/glidepath-catalog/tests/retest_pr_number_test.sh
 
   # open-release-pr's close_stale_proposals: an earlier proposal whose PR closed unmerged becomes closed (docs/admin/release-state.md).
   close-stale-proposals:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: charts/glidepath-catalog/tests/close_stale_proposals_test.sh
 
   # onboarding-resync decides "nothing to deliver" from a captured git status, never from a pipe (docs/admin/onboarding-mechanics.md).
   onboarding-resync-decision:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: charts/glidepath-catalog/tests/onboarding_resync_decision_test.sh
       - run: pip install pyyaml
       - run: charts/glidepath-catalog/tests/gates_mode_resync_test.sh
@@ -222,16 +222,16 @@ jobs:
   propose-resync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: charts/glidepath-catalog/tests/propose_resync_test.sh
 
   # Every commit the platform makes with git carries a Signed-off-by trailer (the dco check), and every Git Data API commit is the App's, GitHub-signed.
   commit-signoff:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: python3 charts/glidepath-catalog/tests/commit_signoff_test.py
 
@@ -239,8 +239,8 @@ jobs:
   image-scan-exceptions:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: charts/glidepath-catalog/tests/image_scan_exceptions_test.sh
 
@@ -248,7 +248,7 @@ jobs:
   pipefail-early-exit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: python3 charts/glidepath-catalog/tests/pipefail_early_exit_test.py
       - run: python3 charts/glidepath-catalog/tests/kubectl_in_cluster_test.py
 
@@ -256,8 +256,8 @@ jobs:
   cicd-validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml jsonschema
       - run: charts/glidepath-catalog/tests/cicd_validate_test.sh
 
@@ -265,8 +265,8 @@ jobs:
   test-failure-report:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: charts/glidepath-catalog/tests/test_failure_report_test.sh
       - run: python3 charts/glidepath-catalog/tests/testworkflow_secret_forward_test.py
 
@@ -276,8 +276,8 @@ jobs:
   gate-required:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: charts/glidepath-catalog/tests/gate_required_test.sh
       # The ruleset script's modes and guard (GO-5), against a stubbed gh: no network.
@@ -289,8 +289,8 @@ jobs:
   change-kinds:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: charts/glidepath-catalog/tests/change_kinds_test.sh
 
@@ -300,8 +300,8 @@ jobs:
   commit-signature:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: charts/glidepath-catalog/tests/verify_commit_signature_test.sh
       # CG-5: the config variant - the gitops PR's own commits and reviews, and its merge after it lands.
@@ -315,8 +315,8 @@ jobs:
   change-management:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: charts/glidepath-catalog/tests/itsm_test.sh
       - run: python3 charts/glidepath-catalog/tests/sec5a_catalog_defaults_test.py
@@ -335,8 +335,8 @@ jobs:
   policy-validation:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: |
           curl -fsSL -o /tmp/kyverno.tar.gz https://github.com/kyverno/kyverno/releases/download/v1.19.0/kyverno-cli_v1.19.0_linux_x86_64.tar.gz
@@ -369,8 +369,8 @@ jobs:
   gate-orchestrator:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - run: pip install pyyaml
       - run: python3 charts/glidepath-catalog/tests/gate_orchestrator_test.py
       # GO-4: the advice text per mode, and the resync that switches a repository
@@ -381,16 +381,16 @@ jobs:
   chain-slug:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: hack/ci/chain_slug_test.sh
 
   lint-and-render:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
 
       - name: helm lint
         run: helm lint charts/glidepath-catalog -f charts/glidepath-catalog/tests/values.example.yaml

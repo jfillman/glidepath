@@ -32,10 +32,10 @@ jobs:
       contents: read
     steps:
       # No token in .git/config: the steps below mount the checkout into the image under test.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Build
         run: docker buildx build --load -f catalog/toolbox/Dockerfile -t glidepath-toolbox:ci .
       - name: Smoke test
@@ -68,15 +68,15 @@ jobs:
       contents: write
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false # as above; only the last step's push gets the token
       # The Dockerfile picks its downloads by `uname -m`, so the arm64 half runs under emulation.
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
         with:
           platforms: arm64
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Build, push and smoke-test
         id: image
         run: |

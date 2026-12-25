@@ -32,8 +32,8 @@ jobs:
   identities:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       # cel-python evaluates the admission policies' own CEL, so a typo in an expression fails here, not in production.
       - run: pip install pyyaml cel-python
       - run: python3 charts/glidepath-app/tests/pipeline_least_privilege_test.py
