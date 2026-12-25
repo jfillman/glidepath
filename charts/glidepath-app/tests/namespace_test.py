@@ -73,6 +73,8 @@ class PipelineNamespace(unittest.TestCase):
         # Losing the ApplicationSet loses every pipeline namespace: Argo CD asks a person first.
         self.assertEqual(docs["ApplicationSet"]["metadata"]["annotations"],
                          {"argocd.argoproj.io/sync-options": "Prune=confirm,Delete=confirm"})
+        # The project outlives the Applications in it, or their finalizers could not run.
+        self.assertEqual(docs["AppProject"]["metadata"]["finalizers"], ["resources-finalizer.argocd.argoproj.io"])
         self.assertEqual(spec["project"], docs["AppProject"]["metadata"]["name"])
         self.assertIn({"group": "", "kind": "Namespace"}, docs["AppProject"]["spec"]["clusterResourceWhitelist"])
 

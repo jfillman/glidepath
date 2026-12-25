@@ -234,7 +234,8 @@ kubectl -n argocd annotate applications.argoproj.io glidepath-control-plane --ov
   argocd.argoproj.io/deletion-approved="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-It covers everything in that sync or deletion that waits for confirmation. To stop instead, end the sync
+The `platform-onboarding` AppProject carries `resources-finalizer.argocd.argoproj.io`, so it goes after the Applications
+that need it. A confirmation covers everything in that sync or deletion that waits for one. To stop instead, end the sync
 (`argocd app terminate-op glidepath-control-plane`); a deletion that has started cannot be taken back.
 
 **What it does not guard.** Nobody is asked, and the Applications and their namespaces go, when:

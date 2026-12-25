@@ -418,6 +418,7 @@ def main():
         for app in ("eta", "theta"):
             gone(app)
             check(uid(app) is None, f"{ns(app)} went with the ApplicationSet")
+        check(get("appprojects.argoproj.io", "platform-onboarding", "argocd") is None, "the AppProject the apps needed is gone too")
         say("PASS")
     finally:
         server.terminate()
