@@ -216,14 +216,14 @@ doraExporterImage: ghcr.io/jfillman/glidepath-dora-exporter:sha-3d61cb8@sha256:4
 # .github/workflows/broker-image-ci.yaml pushes a `sha-<short-sha>` tag on every push to main touching
 # glidepath/broker/** and commits it to this line; Argo CD's sync of this chart rolls the Deployment.
 # Always an immutable tag: a floating tag with IfNotPresent keeps serving a node's cached image.
-interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-cae15a2@sha256:6e81e66dbb77b63b50ca3ff03cf17ef25d6bade031222dd3bc44aff445fbb8a6
+interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-6f327e93@sha256:2c4ff2a08533f0cfd9e8678c656ad4ff1d304406117a450e03e95a84d86f99c9
 
 # templates/clusters/glidepath-relay.yaml's image (the release relay, ADR-0021). Not hand-bumped: broker-image-ci.yaml
 # builds it from glidepath/broker/cmd/glidepath-relay for both architectures, starts it by digest and commits an
 # immutable sha-<short>@sha256:<digest> here, next to interceptorImage. Until its first run the value is the hand-built
 # p4-48fca37 (no digest); to go back to an older image, set it to that tag or digest by hand in the gitops values and
 # see docs/admin/installation.md.
-relayImage: ghcr.io/jfillman/glidepath-relay:sha-7142252@sha256:a4932d90b8f26a7a9640ef3d16a554de9bf2a0354ad9843190e70aa189163342
+relayImage: ghcr.io/jfillman/glidepath-relay:sha-6f327e93@sha256:de30183dc4c45edcaad84ba91a68ea8447d1541ed41324318da2ccb7e9e4338f
 
 # templates/tekton/tekton-results-relay.yaml's image, built and pinned by platform-images-ci.yaml.
 tektonResultsRelayImage: ghcr.io/jfillman/glidepath-tekton-results-relay:sha-cae15a2@sha256:5ed673d1a3300c56c669ed11c7a4b23e80dbd0322527099635a38be5a03a8c69
