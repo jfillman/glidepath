@@ -155,6 +155,30 @@ project on its resync, so a project and `<app-name>-cicd` can outlast the last A
   controller logs `Cannot remove project ... as is referenced by N applications`.
 - Re-adding the app while a project is still `Terminating`: wait for the old Applications and the project to go first.
 
+**The pipeline namespace goes too.** The chart renders `<type>-<app-name>-cicd` (`templates/namespace.yaml`), so it is
+deleted with `<app-name>-cicd`, and Argo CD keeps the Application until the namespace is gone. Deleting or renaming the
+`ApplicationSet` removes every app, and so every pipeline namespace.
+
+| Lost with the namespace | Kept elsewhere |
+|---|---|
+| PipelineRuns, TaskRuns and their pods. A run still going is cut off and is not archived | Finished runs and their step logs, in Tekton Results, outside the namespace, for its 30 days ([tekton-results.md](tekton-results.md)). Logs whose upload had not finished are lost |
+| Release records (`release-tracking-*`), with their gate verdicts | The release pull requests and the files in the gitops repository |
+| Change classifications (`change-kind-pr-*`), gate reports and gate child registrations | The check results and comments on the pull requests |
+| The build cache and per-run volumes (PVCs), Events | Nothing; images, signatures and attestations are in the registry |
+| Secrets, ServiceAccounts, RBAC, policy and onboarding ConfigMaps | Their sources: the secret store, this chart, `cicd.yaml` |
+
+glidepath-api finds an app by its namespace, so it no longer serves the removed app's archived runs; read them from
+Tekton Results directly. An app added again under the same name starts with an empty history.
+
+- **Stuck?** An object in the namespace whose finalizer is not cleared holds the namespace and the Application. Tekton
+  Chains and Tekton Results put finalizers on runs. `kubectl get ns <namespace> -o yaml` names what remains under
+  `status.conditions`; fix the controller that owns the finalizer.
+- **Only removing the app deletes it.** The Namespace is annotated `Prune=false`, so a chart that stops rendering it
+  leaves it in place. That holds only while the `ApplicationSet` sets no `managedNamespaceMetadata`, which would
+  overwrite the annotation.
+- **To keep the namespaces again**, change the annotation to `Prune=false,Delete=false`. Do not revert the change that
+  added the template: Argo CD already tracks the namespaces and could prune those of live apps.
+
 ## Keeping onboarding boilerplate in sync
 
 Two things used to go stale silently: an Application's `cicd.yaml` changing (nothing

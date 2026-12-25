@@ -19,8 +19,8 @@ seccomp or AppArmor profile. That is the shape that passes `baseline`: setting e
 to `Unconfined`, as BuildKit's own Kubernetes examples do, is rejected by `baseline`.
 
 Every `-cicd` namespace carries `pod-security.kubernetes.io/enforce: baseline` (with `warn`
-and `audit` at the same level), applied by the tenant-onboarding ApplicationSet's
-`managedNamespaceMetadata`. A Task change that adds a privileged field fails at pod
+and `audit` at the same level), set by the app chart's
+`templates/namespace.yaml`. A Task change that adds a privileged field fails at pod
 creation, not silently. See [security.md](security.md#build-isolation).
 
 ## Cross-architecture builds

@@ -1,0 +1,29 @@
+{{- /*
+The app's pipeline namespace, <type>-<appName>-cicd. Rendered here, so Argo CD tracks it and deletes it with the
+<appName>-cicd Application (OFF-2): one that CreateNamespace=true made survives the app, still labelled for the shared
+credentials. Argo CD creates it before anything else in the sync, whatever the other objects' waves.
+
+Prune=false: a chart fault that drops this template cannot delete a live app's namespace with the runs in it. Only
+deleting the Application does. The safeguard holds only while the ApplicationSet sets no managedNamespaceMetadata: with
+it, the sync that no longer finds this template writes that metadata, and its own sync-options annotation replaces this one
+(tenant-onboarding-applicationset.yaml; docs/admin/onboarding-mechanics.md, "Offboarding one Application").
+
+To keep the namespaces when apps are removed, change the annotation to "Prune=false,Delete=false". Do not remove this file.
+*/}}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "glidepath-app.namespace" . }}
+  labels:
+    # Selects the namespace for the shared credentials (the control plane's ClusterExternalSecrets).
+    hangar.io/managed-secrets: "true"
+    # Pod Security Standards (docs/admin/security.md "Build isolation"): every build pod runs here. baseline is the
+    # ceiling rootless BuildKit allows (rootlesskit needs a user namespace, which restricted forbids: ADR-0026).
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: baseline
+    pod-security.kubernetes.io/warn-version: latest
+    pod-security.kubernetes.io/audit: baseline
+    pod-security.kubernetes.io/audit-version: latest
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false

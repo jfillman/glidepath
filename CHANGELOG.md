@@ -4,6 +4,16 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### Offboarding deletes an app's pipeline namespace (OFF-2)
+
+- `glidepath-app` renders the `<type>-<app>-cicd` Namespace, so removing the app deletes it, with its runs, release
+  records, caches and Secrets. Before, it stayed, still receiving the shared credentials. What is lost and kept:
+  [onboarding-mechanics.md](docs/admin/onboarding-mechanics.md#offboarding-one-application).
+- The Namespace is annotated `Prune=false`: only deleting the Application deletes it. `tenant-onboarding` no longer sets
+  `CreateNamespace` or `managedNamespaceMetadata`. **Do not undo this with a plain revert**: it can prune the namespaces
+  of live apps. Add `Delete=false` to the annotation instead.
+- New `offboarding-kind` workflow: the real chart and ApplicationSet on Argo CD v3.5.0 in kind.
+
 ### Offboarding deletes an app's AppProjects after its Applications (OFF-1)
 
 - The three AppProjects `glidepath-app` renders carry `resources-finalizer.argocd.argoproj.io`, so Argo CD keeps each

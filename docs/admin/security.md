@@ -1167,10 +1167,10 @@ build pod meets Pod Security Standards **`baseline`**. It does not meet `restric
 rootlesskit must create a user namespace, which `allowPrivilegeEscalation: false` and the
 RuntimeDefault seccomp profile both block (tested 2026-10-17, also with `hostUsers: false`).
 Until 2026-10-17 builds ran kaniko as **root** in the container, and these docs claimed
-`restricted`; that was never true. Since 2026-10-17 every `-cicd` namespace the
-tenant-onboarding ApplicationSet creates **enforces** Pod Security `baseline` (plus `warn`
-and `audit` at the same level), set through `managedNamespaceMetadata` in
-`charts/glidepath-control-plane/templates/argocd/tenant-onboarding-applicationset.yaml`.
+`restricted`; that was never true. Since 2026-10-17 every `-cicd` namespace
+**enforces** Pod Security `baseline` (plus `warn`
+and `audit` at the same level), set in
+`charts/glidepath-app/templates/namespace.yaml`.
 A build or check pod that asks for `privileged`, host namespaces, host paths, added
 capabilities or an `Unconfined` seccomp/AppArmor profile is refused at admission. Enforce
 went on only after build, deploy, release, test, onboarding-resync and preview runs had

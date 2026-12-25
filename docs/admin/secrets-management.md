@@ -114,11 +114,10 @@ values flag. Both are gone, replaced by ONE `ClusterExternalSecret`
 registry-credentials-cluster-external-secret.yaml`, mirrored hand-authored on the prod cluster
 in `gitops-cluster-prod/10-crds-operators/external-secrets/`), which generates the
 `registry-credentials` `Secret` automatically in every namespace labeled
-`hangar.io/managed-secrets: "true"` - applied by ArgoCD's own
-`syncPolicy.managedNamespaceMetadata` on every namespace this platform's
-`tenant-onboarding` `ApplicationSet`s create (both platform-cicd's own CI namespaces and
-idp's `app-<appName>-<env>` ones), re-applied every sync so it also lands on
-already-existing namespaces. Every app's own `ServiceAccount` (both
+`hangar.io/managed-secrets: "true"` - set on every
+namespace this platform renders: the `-cicd` ones (glidepath-app's `templates/namespace.yaml`)
+and the `app-<appName>-<env>` ones (airframe's application chart). It is part of the synced
+manifest, so it also lands on already-existing namespaces. Every app's own `ServiceAccount` (both
 `charts/glidepath-app/templates/identity/pipeline-runner.yaml` and
 `airframe-application`'s `workload/serviceaccount.yaml`) references that Secret name
 unconditionally now - no per-app opt-in left to forget.
