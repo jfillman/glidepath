@@ -4,6 +4,11 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### An app without a gitops repository can run `onboarding-resync` again
+
+- `cicd-run-shape` refused the run because such an app's trigger file passes `gitops-repo-url: ""`. It now admits exactly the
+  empty value or the app's own `https://github.com/<owner>/gitops-<app-name>`, for that parameter only.
+
 ### Offboarding deletes an app's pipeline namespace (OFF-2)
 
 - `glidepath-app` renders the `<type>-<app>-cicd` Namespace, so removing the app deletes it, with its runs, release
