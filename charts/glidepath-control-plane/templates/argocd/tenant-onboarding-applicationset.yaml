@@ -186,6 +186,6 @@ spec:
           selfHeal: true
         # No CreateNamespace and no managedNamespaceMetadata: glidepath-app renders the namespace, with its labels
         # (its templates/namespace.yaml), so deleting the Application deletes it too. Do not add them back. If the chart
-        # ever stopped rendering the namespace, managedNamespaceMetadata would overwrite the live namespace's Prune=false
-        # and a later sync could prune a live app's namespace; CreateNamespace alone would make a new app's namespace
-        # without the Pod Security labels.
+        # ever stopped rendering the namespace, managedNamespaceMetadata would overwrite the live namespace's Prune=false,
+        # its protection from pruning; CreateNamespace alone would make a new app's namespace without the Pod Security
+        # labels.

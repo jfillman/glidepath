@@ -327,20 +327,21 @@ def main():
         check(option("alpha") == "Prune=false", "alpha's namespace is as OFF-2 leaves it")
         platform.push_chart("before")
         platform.apply_control_plane("before")
-        # Twice: the first sync overwrites Prune=false (managedNamespaceMetadata), and what the next commit does is the question.
-        for when, seconds in (("the revert", 60), ("the next commit after the revert", 90)):
-            seen, until = "", time.time() + seconds
-            while time.time() < until:
-                n = get("namespace", ns("alpha"))
-                now = "absent" if n is None else (
-                    f"{'same' if n['metadata']['uid'] == uids['alpha'] else 'NEW'} UID, {n['status']['phase']}, "
-                    f"sync-options {(n['metadata'].get('annotations') or {}).get(SYNC_OPTIONS)}")
-                if now != seen:
-                    say(f"OBSERVED {ns('alpha')} after {when}: {now}")
-                    seen = now
-                time.sleep(1)
-            say(f"OBSERVED after {when}, the live app's namespace was " + ("KEPT" if uid("alpha") == uids["alpha"] else "DELETED"))
+        for when in ("the revert", "the next commit after the revert"):
+            wait(f"alpha-cicd is synced after {when}", lambda: synced("alpha"))
+            time.sleep(60)  # self-heal and periodic syncs
+            n = get("namespace", ns("alpha"))
+            if n is None or n["metadata"]["uid"] != uids["alpha"]:
+                say(f"OBSERVED after {when}: the live app's namespace was DELETED")
+                break
+            notes = n["metadata"].get("annotations") or {}
+            say(f"OBSERVED after {when}: the live app's namespace was KEPT, {n['status']['phase']}, sync-options "
+                f"{notes.get(SYNC_OPTIONS)}, tracked by Argo CD: {TRACKING in notes}")
             platform.push_chart("before")
+        remove_tenant("alpha")
+        gone("alpha")
+        time.sleep(30)
+        say("OBSERVED after the revert, app removed: its namespace was " + ("KEPT" if uid("alpha") == uids["alpha"] else "DELETED"))
         say("PASS")
     finally:
         server.terminate()

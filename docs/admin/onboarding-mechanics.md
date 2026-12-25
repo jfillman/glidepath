@@ -176,8 +176,7 @@ Tekton Results directly. An app added again under the same name starts with an e
 - **Only removing the app deletes it.** The Namespace is annotated `Prune=false`, so a chart that stops rendering it
   leaves it in place. That holds only while the `ApplicationSet` sets no `managedNamespaceMetadata`, which would
   overwrite the annotation.
-- **To keep the namespaces again**, change the annotation to `Prune=false,Delete=false`. Do not revert the change that
-  added the template: Argo CD already tracks the namespaces and could prune those of live apps.
+- **To keep the namespaces again**, change the annotation to `Prune=false,Delete=false` rather than removing the template.
 
 ## Keeping onboarding boilerplate in sync
 
