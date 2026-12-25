@@ -223,7 +223,7 @@ interceptorImage: ghcr.io/jfillman/glidepath-token-review-interceptor:sha-cae15a
 # immutable sha-<short>@sha256:<digest> here, next to interceptorImage. Until its first run the value is the hand-built
 # p4-48fca37 (no digest); to go back to an older image, set it to that tag or digest by hand in the gitops values and
 # see docs/admin/installation.md.
-relayImage: ghcr.io/jfillman/glidepath-relay:sha-e9fa106@sha256:6eda6090c385b8949a8e6fff01f04ab2b38500a86a740152807115433948188d
+relayImage: ghcr.io/jfillman/glidepath-relay:sha-7142252@sha256:a4932d90b8f26a7a9640ef3d16a554de9bf2a0354ad9843190e70aa189163342
 
 # templates/tekton/tekton-results-relay.yaml's image, built and pinned by platform-images-ci.yaml.
 tektonResultsRelayImage: ghcr.io/jfillman/glidepath-tekton-results-relay:sha-cae15a2@sha256:5ed673d1a3300c56c669ed11c7a4b23e80dbd0322527099635a38be5a03a8c69
