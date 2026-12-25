@@ -1,0 +1,3 @@
+appName: beta
+env: prod
+gitopsRepoUrl: https://git.example.test/org/gitops-beta

@@ -1,0 +1,39 @@
+name: tenant-identity-ci
+
+# The tenants repository check: its tests, and one run of the reusable workflow itself on the sound fixture.
+
+on:
+  pull_request:
+    paths:
+      - "tools/check_tenant_identity.py"
+      - "tools/test_check_tenant_identity.py"
+      - "tools/testdata/tenant-identity/**"
+      - ".github/workflows/tenant-identity.yaml"
+      - ".github/workflows/tenant-identity-ci.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "tools/check_tenant_identity.py"
+      - "tools/test_check_tenant_identity.py"
+      - "tools/testdata/tenant-identity/**"
+      - ".github/workflows/tenant-identity.yaml"
+      - ".github/workflows/tenant-identity-ci.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install pyyaml==6.0.3
+      - run: python3 tools/test_check_tenant_identity.py
+
+  reusable-workflow:
+    uses: ./.github/workflows/tenant-identity.yaml
+    with:
+      directory: tools/testdata/tenant-identity/sound

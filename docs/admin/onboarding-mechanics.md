@@ -26,6 +26,46 @@ generates one `Application` per tenant from a git `files` generator scanning
 `platformIdentity`, is "add/edit a file in `tenants/`, get it reviewed" - never a manual
 CLI command.
 
+## Checking a tenants repository
+
+The `ApplicationSet`s run with `missingkey=invalid`: a missing field raises no error and becomes the text `<no value>` in
+an `Application`. `tools/check_tenant_identity.py <tenants repository root>` reads every identity file
+(`tenants/<app>/identity.yaml` and `tenants/<app>/<env>/identity.yaml`) and fails, naming file and field and never a
+value, on:
+
+- YAML that does not parse;
+- a field the `ApplicationSet`s use without a default that is missing, empty or not a string (quote `yes`, `on` and
+  numbers);
+- a `type` other than `app` or `infra`, or an optional field of the wrong type;
+- a folder name that differs from the app or environment inside the file;
+- two sources of one `Application` name in one Argo CD namespace (`shop` with the environment `web-prod` and `shop-web`
+  with `prod` are both `shop-web-prod`);
+- an identity file at a depth that no `ApplicationSet` reads.
+
+The script's header says which `ApplicationSet` reads which field. A tenants repository runs it through the reusable
+workflow, pinned to a full commit of this repository; the script comes from that same commit:
+
+```yaml
+# .github/workflows/identity.yaml in the tenants repository
+name: identity
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  identity:
+    uses: <owner>/glidepath/.github/workflows/tenant-identity.yaml@<full commit SHA>
+```
+
+It needs no secret and no repository setting while this repository is public; the tenants repository's Actions must
+allow this workflow and `actions/checkout`. In a private tenants repository each run uses paid Actions minutes.
+
+**On a pull request a fault can block the merge. On a push to `main` the check only reports it:** the commit is already
+there and the `ApplicationSet`s read it. Airframe writes some of these files by direct push, so for those the red run
+is the signal, and the fix is a new commit.
+
 ## One-time platform setup
 
 The control plane and catalog charts are cluster-wide singletons, installed once per

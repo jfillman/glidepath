@@ -4,6 +4,13 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### A check for a tenants repository's identity files (GATE-3)
+
+- New `tools/check_tenant_identity.py` and reusable workflow `tenant-identity.yaml`: a tenants repository fails a pull
+  request whose identity files would give the onboarding `ApplicationSet`s a missing or empty field, a folder that
+  differs from the file, or two `Application`s of one name. See
+  [onboarding mechanics](docs/admin/onboarding-mechanics.md#checking-a-tenants-repository).
+
 ### Offboarding deletes an app's AppProjects after its Applications (OFF-1)
 
 - The three AppProjects `glidepath-app` renders carry `resources-finalizer.argocd.argoproj.io`, so Argo CD keeps each

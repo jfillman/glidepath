@@ -1,0 +1,6 @@
+platformIdentity:
+  appName: gamma
+  type: app
+  appRepoUrl: https://git.example.test/org/gamma
+  githubOwner: example-org
+  catalogNamespace: example-catalog

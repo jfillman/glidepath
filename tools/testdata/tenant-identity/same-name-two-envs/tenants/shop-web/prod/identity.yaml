@@ -1,0 +1,3 @@
+appName: shop-web
+env: prod
+gitopsRepoUrl: https://git.example.test/org/gitops-shop-web

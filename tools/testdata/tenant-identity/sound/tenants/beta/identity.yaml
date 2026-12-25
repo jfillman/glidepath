@@ -1,0 +1,7 @@
+platformIdentity:
+  appName: beta
+  type: infra
+  gitopsRepoUrl: ''
+  appRepoUrl: https://git.example.test/org/beta
+  githubOwner: example-org
+  catalogNamespace: example-catalog

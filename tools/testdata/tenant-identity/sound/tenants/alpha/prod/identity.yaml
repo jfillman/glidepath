@@ -1,0 +1,10 @@
+appName: alpha
+env: prod
+gitopsRepoUrl: https://git.example.test/org/gitops-alpha
+runtime: nodejs
+clearanceGate: true
+configMapGenerator: false
+type: app
+chart:
+  repoURL: https://charts.example.test
+  path: charts/app
