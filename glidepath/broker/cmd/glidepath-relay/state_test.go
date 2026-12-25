@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -226,5 +227,51 @@ func TestRollbackMarksTheReplacedRelease(t *testing.T) {
 	h.markRolledBack(context.Background(), c1, "other:example-prod/staging", rel1)
 	if get("release-tracking-other")["state"] != "aborted" {
 		t.Errorf("another app's release was marked")
+	}
+}
+
+// Argo Rollouts can send the same fact twice within milliseconds (seen on 1.9.1). For each phase of a release, a second
+// identical post must change nothing: no further event, and the same record but for the time of the last fact.
+func TestTheSameFactTwiceChangesNothing(t *testing.T) {
+	aborted := strings.Replace(factBody(rel1, "Degraded", 3, "3"), `"status":{`, `"status":{"abort":true,"message":"RolloutAborted: aborted",`, 1)
+	releases := map[string][]string{
+		"promoted": {factBody(rel1, "Progressing", 3, "3"), factBody(rel1, "Paused", 3, "3"), factBody(rel1, "Healthy", 3, "3")},
+		"aborted":  {factBody(rel1, "Progressing", 3, "3"), factBody(rel1, "Paused", 3, "3"), aborted},
+	}
+	for name, facts := range releases {
+		t.Run(name, func(t *testing.T) {
+			h, sent := newTestHandler(t, "emit")
+			for i, f := range facts {
+				if c := post(h, "example-prod", "Bearer tok", f).Code; c != 202 {
+					t.Fatalf("fact %d: %d", i, c)
+				}
+				// The record keeps times to the second: move its stateAt back, so that a rewrite would show.
+				cms := h.clientset.CoreV1().ConfigMaps("app-gate-api-cicd")
+				cm, err := cms.Get(context.Background(), "release-tracking-chain1", metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cm.Data["stateAt"] = "2026-10-05T10:00:01Z"
+				if _, err := cms.Update(context.Background(), cm, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				events, before := len(*sent), record1(t, h)
+				if c := post(h, "example-prod", "Bearer tok", f).Code; c != 202 {
+					t.Fatalf("fact %d again: %d", i, c)
+				}
+				after := record1(t, h)
+				if len(*sent) != events {
+					t.Errorf("fact %d again: %d more events", i, len(*sent)-events)
+				}
+				delete(before, "lastFactAt")
+				delete(after, "lastFactAt")
+				if !reflect.DeepEqual(before, after) {
+					t.Errorf("fact %d again changed the record:\n%v\n%v", i, before, after)
+				}
+			}
+			if len(*sent) != 2 {
+				t.Errorf("want deploying and one outcome, got %d events", len(*sent))
+			}
+		})
 	}
 }
