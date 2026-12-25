@@ -195,6 +195,67 @@ project on its resync, so a project and `<app-name>-cicd` can outlast the last A
   controller logs `Cannot remove project ... as is referenced by N applications`.
 - Re-adding the app while a project is still `Terminating`: wait for the old Applications and the project to go first.
 
+**The pipeline namespace goes too.** The chart renders `<type>-<app-name>-cicd` (`templates/namespace.yaml`), so it is
+deleted with `<app-name>-cicd`, and Argo CD keeps the Application until the namespace is gone.
+
+| Lost with the namespace | Kept elsewhere |
+|---|---|
+| PipelineRuns, TaskRuns and their pods. A run still going is cut off and is not archived | Finished runs and their step logs, in Tekton Results, outside the namespace, for its 30 days ([tekton-results.md](tekton-results.md)). Logs whose upload had not finished are lost |
+| Release records (`release-tracking-*`), with their gate verdicts | The release pull requests and the files in the gitops repository |
+| Change classifications (`change-kind-pr-*`), gate reports and gate child registrations | The check results and comments on the pull requests |
+| The build cache and per-run volumes (PVCs), Events | Nothing; images, signatures and attestations are in the registry |
+| Secrets, ServiceAccounts, RBAC, policy and onboarding ConfigMaps | Their sources: the secret store, this chart, `cicd.yaml` |
+
+glidepath-api finds an app by its namespace, so it no longer serves the removed app's archived runs; read them from
+Tekton Results directly. An app added again under the same name starts with an empty history.
+
+- **Stuck?** An object in the namespace whose finalizer is not cleared holds the namespace and the Application. Tekton
+  Chains and Tekton Results put finalizers on runs. `kubectl get ns <namespace> -o yaml` names what remains under
+  `status.conditions`; fix the controller that owns the finalizer.
+- **Nothing happens yet?** Argo CD starts to delete an Application only when no sync of it is in progress, and a failing
+  sync that waits for its next retry counts as in progress. With the default five retries that takes a little over five
+  minutes; a sync that waits for a hook that never finishes has no limit. `argocd app terminate-op <app-name>-cicd` ends
+  the sync.
+- **Only removing the app deletes it.** The Namespace is annotated `Prune=false`, so a chart that stops rendering it
+  leaves it in place. That holds only while the `ApplicationSet` sets no `managedNamespaceMetadata`, which would
+  overwrite the annotation.
+- **To keep the namespaces again**, change the annotation to `Prune=false,Delete=false` rather than removing the template.
+
+### Removing every app at once
+
+Deleting the tenant-onboarding `ApplicationSet` deletes every `<app-name>-cicd` Application, and with them every pipeline
+namespace. It is annotated `argocd.argoproj.io/sync-options: Prune=confirm,Delete=confirm`, so Argo CD waits for a person
+before it prunes it (removed from the chart, or renamed) or deletes it with the Application that owns it,
+`glidepath-control-plane`. Until then that sync, or that deletion, does not finish. Where that Application syncs without
+pruning, a confirmed sync finishes and leaves the `ApplicationSet` in place.
+
+To go ahead, for example to uninstall Glidepath, confirm on the owning Application **after** the sync or deletion has
+started; Argo CD ignores an earlier confirmation. Use the button in the Argo CD UI, or one of:
+
+```shell
+argocd app confirm-deletion glidepath-control-plane
+kubectl -n argocd annotate applications.argoproj.io glidepath-control-plane --overwrite \
+  argocd.argoproj.io/deletion-approved="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+The `platform-onboarding` AppProject carries `resources-finalizer.argocd.argoproj.io`, so it goes after the Applications
+that need it. Expect an uninstall to take as long as its slowest Application: over five minutes when one has a failing
+sync (see "Nothing happens yet?" above). After the last one the AppProject can wait for one more
+`timeout.reconciliation` (two minutes by default). A confirmation covers everything in that sync or deletion that waits for one. To stop instead, end the sync
+(`argocd app terminate-op glidepath-control-plane`); a deletion that has started cannot be taken back.
+
+**What it does not guard.** Nobody is asked, and the Applications and their namespaces go, when:
+
+- someone deletes the `ApplicationSet`, an `<app-name>-cicd` Application or a namespace directly, with `kubectl` for example;
+- identity files leave the tenants repository, by mistake or not, one or all of them. A changed `appName` counts as a
+  removal too. Review and the [check above](#checking-a-tenants-repository) are the guard there, and the check does not
+  object to a file that is gone.
+
+An identity file that is emptied but still there removes no app: its Application gets an invalid name, and the
+`ApplicationSet` stops with an error before it deletes any. No app is removed until the file is repaired. The app itself
+is not untouched: its chart reads the same file, so optional settings fall back to their defaults until then. An emptied
+`extraGitopsRepos`, for example, prunes the `Repository` objects of those repositories.
+
 ## Keeping onboarding boilerplate in sync
 
 Two things used to go stale silently: an Application's `cicd.yaml` changing (nothing

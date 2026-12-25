@@ -62,13 +62,19 @@ metadata:
   # Value, not a hardcoded name: a real collision was found with an unrelated
   # ApplicationSet also named "tenant-onboarding". Renaming it on a live cluster
   # deletes and regenerates every tenant's Application via k8s GC (they carry
-  # ownerReferences + resources-finalizer back to this object), so set it once when a
-  # cluster is built and leave it. Defaults to glidepath-tenant-onboarding (the old
-  # platform-cicd-tenant-onboarding name was retired with the October 2026 rebuild).
+  # ownerReferences + resources-finalizer back to this object), and every pipeline
+  # namespace with them, so set it once when a cluster is built and leave it. Defaults to
+  # glidepath-tenant-onboarding (the old platform-cicd-tenant-onboarding name was
+  # retired with the October 2026 rebuild).
   name: {{ $tenantOnboardingSetName }}
   labels:
     {{- include "glidepath-control-plane.labels" . | nindent 4 }}
     hangar.io/subcomponent: "argocd"
+  annotations:
+    # Losing this object removes every app with its pipeline namespace, so Argo CD waits for a person before it prunes
+    # or deletes it. It guards only what Argo CD does through the Application that owns this one, not a kubectl delete
+    # or a change in the tenants repo (docs/admin/onboarding-mechanics.md, "Removing every app at once").
+    argocd.argoproj.io/sync-options: Prune=confirm,Delete=confirm
   namespace: argocd
 spec:
   goTemplate: true
@@ -184,26 +190,8 @@ spec:
         automated:
           prune: true
           selfHeal: true
-        syncOptions:
-          - CreateNamespace=true
-        # Lets the registry-credentials ClusterExternalSecret
-        # (control-plane's own templates/secretstore/
-        # registry-credentials-cluster-external-secret.yaml) select this namespace
-        # automatically - see that file's header. managedNamespaceMetadata only takes
-        # effect alongside CreateNamespace=true (ArgoCD re-applies it every sync, so a
-        # label added here later also lands on an already-existing namespace).
-        #
-        # Pod Security Standards (SC-01, docs/admin/security.md "Build isolation"):
-        # every build pod runs in this namespace. baseline is the ceiling rootless
-        # BuildKit allows (rootlesskit needs a user namespace, which restricted
-        # forbids - ADR-0026). Rolled out warn+audit first; enforce went on
-        # 2026-10-17 after every pipeline kind ran clean under them.
-        managedNamespaceMetadata:
-          labels:
-            hangar.io/managed-secrets: "true"
-            pod-security.kubernetes.io/enforce: baseline
-            pod-security.kubernetes.io/enforce-version: latest
-            pod-security.kubernetes.io/warn: baseline
-            pod-security.kubernetes.io/warn-version: latest
-            pod-security.kubernetes.io/audit: baseline
-            pod-security.kubernetes.io/audit-version: latest
+        # No CreateNamespace and no managedNamespaceMetadata: glidepath-app renders the namespace, with its labels
+        # (its templates/namespace.yaml), so deleting the Application deletes it too. Do not add them back. If the chart
+        # ever stopped rendering the namespace, managedNamespaceMetadata would overwrite the live namespace's Prune=false,
+        # its protection from pruning; CreateNamespace alone would make a new app's namespace without the Pod Security
+        # labels.

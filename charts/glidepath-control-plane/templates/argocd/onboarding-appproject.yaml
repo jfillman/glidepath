@@ -17,6 +17,11 @@ metadata:
     {{- include "glidepath-control-plane.labels" . | nindent 4 }}
     hangar.io/subcomponent: "argocd"
   namespace: argocd
+  # Argo CD keeps the project until no Application names it: without it, uninstalling the control plane deletes the
+  # project beside the tenant-onboarding ApplicationSet, and every <app>-cicd Application hangs with its namespace,
+  # because its own finalizer needs the project.
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
 spec:
   description: >-
     Tenant onboarding - installs/manages the glidepath-app chart release for every

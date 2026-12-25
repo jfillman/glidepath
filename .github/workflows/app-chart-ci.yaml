@@ -50,6 +50,8 @@ jobs:
       - run: python3 charts/glidepath-app/tests/test_roles_test.py
       # Every onboarding template sets tasks/finally/pipeline so tasks covers finally (I-85).
       - run: python3 charts/glidepath-app/tests/onboarding_timeouts_test.py
+      # The pipeline Namespace: one per app, its labels, Prune=false, and nothing else that would make or relabel it (OFF-2).
+      - run: python3 charts/glidepath-app/tests/namespace_test.py
 
   fixture-matrix:
     runs-on: ubuntu-latest
