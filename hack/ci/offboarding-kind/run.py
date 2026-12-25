@@ -327,16 +327,20 @@ def main():
         check(option("alpha") == "Prune=false", "alpha's namespace is as OFF-2 leaves it")
         platform.push_chart("before")
         platform.apply_control_plane("before")
-        seen, until = None, time.time() + 180
-        while time.time() < until:
-            n = get("namespace", ns("alpha"))
-            now = (n["metadata"]["uid"] == uids["alpha"], n["status"]["phase"], (n["metadata"].get("annotations") or {}).get(SYNC_OPTIONS)) if n else None
-            if now != seen:
-                say(f"OBSERVED {ns('alpha')}: " + ("absent" if now is None else f"same UID {now[0]}, {now[1]}, sync-options {now[2]}"))
-                seen = now
-            time.sleep(1)
-        end = uid("alpha")
-        say("OBSERVED after a plain revert, a live app's namespace was " + ("KEPT" if end == uids["alpha"] else "DELETED"))
+        # Twice: the first sync overwrites Prune=false (managedNamespaceMetadata), and what the next commit does is the question.
+        for when, seconds in (("the revert", 60), ("the next commit after the revert", 90)):
+            seen, until = "", time.time() + seconds
+            while time.time() < until:
+                n = get("namespace", ns("alpha"))
+                now = "absent" if n is None else (
+                    f"{'same' if n['metadata']['uid'] == uids['alpha'] else 'NEW'} UID, {n['status']['phase']}, "
+                    f"sync-options {(n['metadata'].get('annotations') or {}).get(SYNC_OPTIONS)}")
+                if now != seen:
+                    say(f"OBSERVED {ns('alpha')} after {when}: {now}")
+                    seen = now
+                time.sleep(1)
+            say(f"OBSERVED after {when}, the live app's namespace was " + ("KEPT" if uid("alpha") == uids["alpha"] else "DELETED"))
+            platform.push_chart("before")
         say("PASS")
     finally:
         server.terminate()
