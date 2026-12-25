@@ -61,8 +61,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: glidepath/broker/go.mod
       - name: go vet and go test (relay)
@@ -71,10 +71,10 @@ jobs:
           go vet ./cmd/glidepath-relay/...
           go test ./cmd/glidepath-relay/...
       # QEMU only to run the arm64 relay in the smoke test below; the Dockerfiles cross-compile.
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
         with:
           platforms: arm64
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Build both images for both architectures (no push)
         working-directory: glidepath/broker
         run: |
@@ -98,17 +98,17 @@ jobs:
       contents: write
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0 # the bump step compares this commit with the one main runs
 
       # The fleet runs both arm64 and amd64 clusters: an amd64-only push crash-looped
       # cdevents-broker-auth on the arm64 dev cluster (2026-10-09). The Dockerfiles cross-compile, so building needs no
       # QEMU; running the arm64 relay in the smoke test does.
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
         with:
           platforms: arm64
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Build, push and smoke-test the changed images
         id: images
