@@ -1,0 +1,5 @@
+appName: alpha
+env: prod
+gitopsRepoUrl: https://git.example.test/org/gitops-alpha
+clearanceGate: 'yes'
+runtime: 3
