@@ -84,6 +84,16 @@ def rule_for(rules: list[dict], pointer: str) -> dict | None:
 
 # --- the diff --------------------------------------------------------------------------------
 
+def same(a: Any, b: Any) -> bool:
+    """Whether two values are equal, at any depth. Python's == says 1 == True; here a boolean and a number always differ
+    (1 and 1.0 are equal)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(v, b[k]) for k, v in a.items())
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same, a, b))
+    return isinstance(a, bool) == isinstance(b, bool) and a == b
+
+
 def _named(items: list) -> bool:
     names = [i.get("name") for i in items if isinstance(i, dict)]
     return len(names) == len(items) and all(isinstance(n, str) for n in names) and len(set(names)) == len(names)
@@ -102,7 +112,7 @@ def _pair_list(base: list, head: list) -> list[tuple[str, Any, Any]]:
     pairs: list[tuple[str, Any, Any]] = []
     rest: list[tuple[int, Any]] = []
     for hi, hv in enumerate(head):
-        bi = next((i for i, bv in enumerate(base) if i not in used and bv == hv), None)
+        bi = next((i for i, bv in enumerate(base) if i not in used and same(bv, hv)), None)
         if bi is None:
             rest.append((hi, hv))
         else:
@@ -117,7 +127,7 @@ def _pair_list(base: list, head: list) -> list[tuple[str, Any, Any]]:
 
 def changes(base: Any, head: Any, pointer: str = "") -> list[tuple[str, Any, Any]]:
     """Every leaf that differs, as (pointer, base value or MISSING, head value or MISSING)."""
-    if base == head:
+    if same(base, head):
         return []
     if isinstance(base, dict) and isinstance(head, dict):
         out = []
@@ -153,7 +163,7 @@ def _rank(order: Any, value: Any) -> float | None:
     if order == "int":
         return float(value) if isinstance(value, int) and not isinstance(value, bool) else None
     if isinstance(order, list):
-        return float(order.index(value)) if value in order else None
+        return next((float(i) for i, v in enumerate(order) if same(v, value)), None)
     return None
 
 
@@ -203,10 +213,10 @@ def _structural(base: Any, head: Any) -> list[dict]:
     for name in dict.fromkeys([*bE, *hE]):
         b, h = bE.get(name), hE.get(name)
         ptr = f"/deploy/environments/{_esc(name)}"
-        if b and h and b.get("tier") != h.get("tier"):
+        if b and h and not same(b.get("tier"), h.get("tier")):
             out.append(_p(ptr + "/tier", "GP-SCOPE-003", f"environment '{name}' changed tier from {b.get('tier')} to {h.get('tier')}",
                           "Moving an environment between Ground and Flight changes which gates guard it. A human makes that change."))
-        elif "flight" in ((b or {}).get("tier"), (h or {}).get("tier")) and b != h and not h:
+        elif "flight" in ((b or {}).get("tier"), (h or {}).get("tier")) and not h:
             out.append(_p(ptr, "GP-SCOPE-003", f"Flight environment '{name}' removed",
                           "Removing a Flight environment is a human's change. An agent may propose adding or changing one, "
                           "in a pull request a person merges."))
@@ -279,15 +289,16 @@ def needs_person(base: Any, head: Any, scope: dict) -> list[dict]:
     bE, hE = _envs(base_doc), _envs(head_doc)
     for name, h in hE.items():
         b = bE.get(name)
-        if h.get("tier") == "flight" and b != h:
+        if h.get("tier") == "flight" and not same(b, h):
             note(f"/deploy/environments/{_esc(name)}", "added" if b is None else "changed",
                  f"Flight environment '{name}' {'added' if b is None else 'changed'}: needs a person to merge")
     flight = _flight_envs(head_doc)
     before = [s for _, _, s in _release_steps(base_doc)]
     for flow, i, s in _release_steps(head_doc):
         if s.get("env") in flight:
-            if s in before:
-                before.remove(s)
+            i_before = next((n for n, x in enumerate(before) if same(x, s)), None)
+            if i_before is not None:
+                before.pop(i_before)
             else:
                 note(f"/pipelines/{_esc(flow)}/steps/{i}", "added",
                      f"a release step into Flight environment '{s.get('env')}' added or changed: needs a person to merge")

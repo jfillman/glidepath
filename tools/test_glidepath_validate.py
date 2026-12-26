@@ -347,6 +347,18 @@ class Scope(unittest.TestCase):
         self.assertEqual([p for p, _, _ in got], ["/a", "/a/b", "/a/0"])
         self.assertEqual(cicd_scope.changes({"a": None}, {"a": {}}), [("/a", None, {})])
 
+    def test_a_boolean_and_a_number_are_different_values(self):
+        base = edit(lambda d: d["pipelines"]["ci"]["steps"][0].update(required=True))
+        head = edit(lambda d: d["pipelines"]["ci"]["steps"][0].update(required=1))
+        self.assertIn(("GP-SCOPE-002", "/pipelines/ci/steps/0/required"), scope_rules(base, head))
+        self.assertEqual([p for p, _, _ in cicd_scope.changes(head, base)], ["/pipelines/ci/steps/0/required"])
+        human = edit(lambda d: d["pipelines"]["ci"]["steps"][0].update(cluster=0))
+        self.assertIn(("GP-SCOPE-001", "/pipelines/ci/steps/0/cluster"),
+                      scope_rules(human, edit(lambda d: d["pipelines"]["ci"]["steps"][0].update(cluster=False))))
+        flight = edit(lambda d: d["deploy"]["environments"][2].update(production=1))
+        self.assertIn("/deploy/environments/prod", [n["pointer"] for n in cicd_scope.needs_person(BASE, flight, SCOPE)])
+        self.assertEqual(cicd_scope.changes({"a": [1, {"b": 2}]}, {"a": [1.0, {"b": 2.0}]}), [])
+
 
 def scope_rules(base, head):
     return {(p["rule"], p["pointer"]) for p in cicd_scope.scope_problems(base, head, SCOPE)}

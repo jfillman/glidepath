@@ -9,6 +9,7 @@ Notable changes to Glidepath. Newest first.
 - `tools/cicd_scope.py`: when a value changes its type (a flow in the list form that becomes a mapping with `steps`, or `null` that
   becomes a list), an agent's change is judged on each field of the old and the new value, not only on the value that holds them.
   Rewriting a flow in the other form without changing a field stays open. See [contract.md](docs/admin/contract.md).
+- A boolean and a number are always different values (`required: 1` and `required: true`); `1` and `1.0` are equal.
 
 ### An app without a gitops repository can run `onboarding-resync` again
 
