@@ -4,6 +4,12 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### The cicd.yaml scope rules judge every field of a value that changes its type
+
+- `tools/cicd_scope.py`: when a value changes its type (a flow in the list form that becomes a mapping with `steps`, or `null` that
+  becomes a list), an agent's change is judged on each field of the old and the new value, not only on the value that holds them.
+  Rewriting a flow in the other form without changing a field stays open. See [contract.md](docs/admin/contract.md).
+
 ### An app without a gitops repository can run `onboarding-resync` again
 
 - `cicd-run-shape` refused the run because such an app's trigger file passes `gitops-repo-url: ""`. It now admits exactly the

@@ -311,6 +311,46 @@ class Scope(unittest.TestCase):
             self.assertEqual(res.returncode, 1)
             self.assertEqual([p["rule"] for p in json.loads(res.stdout)["problems"]], ["GP-SCOPE-002"])
 
+    def test_a_value_that_changes_its_type_is_judged_field_by_field(self):
+        """A flow may be a mapping with `steps` or the older list form, and a value may be null: the fields on both sides
+        are judged as removed and added, not only the value that holds them."""
+        old_form = [{"task": "build"}, {"task": "deploy", "env": "dev"}, {"task": "test", "env": "dev"},
+                    {"task": "test", "env": "dev", "role": "check-ride"}, {"task": "release", "env": "prod"}]
+        plain = edit(lambda d: d["pipelines"]["ci"]["steps"].pop())  # without the step that has human fields
+        listed = copy.deepcopy(plain)
+        listed["pipelines"]["ci"] = copy.deepcopy(old_form)
+        self.assertEqual(scope_rules(plain, listed), set())  # the same flow, written the other way, is open
+        self.assertEqual(scope_rules(listed, plain), set())
+
+        for field, value, rule in (("cluster", "other", "GP-SCOPE-001"), ("gitopsRepo", "o/r", "GP-SCOPE-001"),
+                                   ("manifestPath", "a.yaml", "GP-SCOPE-001"), ("required", False, "GP-SCOPE-002")):
+            head = copy.deepcopy(listed)
+            head["pipelines"]["ci"][0][field] = value
+            self.assertIn((rule, f"/pipelines/ci/0/{field}"), scope_rules(plain, head), field)
+            head = copy.deepcopy(plain)
+            head["pipelines"]["ci"]["steps"][0][field] = value
+            self.assertIn((rule, f"/pipelines/ci/steps/0/{field}"), scope_rules(listed, head), field)
+        # A human field that goes away with the old form is refused too ("-<i>": a removed item).
+        self.assertIn(("GP-SCOPE-001", "/pipelines/ci/steps/-5/gitopsRepo"), scope_rules(BASE, listed))
+
+        base, head = copy.deepcopy(plain), copy.deepcopy(plain)
+        base["pipelines"] = None
+        head["pipelines"]["ci"]["steps"][0]["cluster"] = "other"
+        self.assertIn(("GP-SCOPE-001", "/pipelines/ci/steps/0/cluster"), scope_rules(base, head))
+        base, head = copy.deepcopy(plain), copy.deepcopy(plain)
+        base["deploy"]["environments"] = None
+        head["deploy"]["environments"][0]["chart"] = {"repoURL": "https://x"}
+        self.assertIn(("GP-SCOPE-001", "/deploy/environments/dev/chart/repoURL"), scope_rules(base, head))
+
+    def test_a_type_change_keeps_the_value_itself_and_lists_each_field_once(self):
+        got = cicd_scope.changes({"a": {"b": 1}}, {"a": [2]})
+        self.assertEqual([p for p, _, _ in got], ["/a", "/a/b", "/a/0"])
+        self.assertEqual(cicd_scope.changes({"a": None}, {"a": {}}), [("/a", None, {})])
+
+
+def scope_rules(base, head):
+    return {(p["rule"], p["pointer"]) for p in cicd_scope.scope_problems(base, head, SCOPE)}
+
 
 def cicd_scope_rules(base, head):
     return [p["rule"] for p in cicd_scope.scope_problems(base, head, SCOPE)]

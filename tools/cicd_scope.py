@@ -134,7 +134,14 @@ def changes(base: Any, head: Any, pointer: str = "") -> list[tuple[str, Any, Any
         return [(p, b, MISSING) for p, b, _ in changes(base, {} if isinstance(base, dict) else [], pointer)] or [(pointer, base, MISSING)]
     if isinstance(head, (dict, list)) and base is MISSING:
         return [(p, MISSING, h) for p, _, h in changes({} if isinstance(head, dict) else [], head, pointer)] or [(pointer, MISSING, head)]
-    return [(pointer, base, head)]
+    # The value changed its type (a list became a mapping, null became a list): its fields can't be paired, so the old one
+    # counts as removed and the new one as added, leaf by leaf, beside the change of the value itself.
+    out = [(pointer, base, head)]
+    if isinstance(base, (dict, list)):
+        out += [c for c in changes(base, MISSING, pointer) if c[0] != pointer]
+    if isinstance(head, (dict, list)):
+        out += [c for c in changes(MISSING, head, pointer) if c[0] != pointer]
+    return out
 
 
 # --- tighten-only comparison -----------------------------------------------------------------
