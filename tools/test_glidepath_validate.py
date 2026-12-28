@@ -342,6 +342,87 @@ class Scope(unittest.TestCase):
         head["deploy"]["environments"][0]["chart"] = {"repoURL": "https://x"}
         self.assertIn(("GP-SCOPE-001", "/deploy/environments/dev/chart/repoURL"), scope_rules(base, head))
 
+    def test_a_flow_rewritten_with_a_human_field_needs_a_person(self):
+        listed = edit(lambda d: d["pipelines"].update(ci=copy.deepcopy(d["pipelines"]["ci"]["steps"])))
+        self.assertIn("GP-SCOPE-001", {rule for rule, _ in scope_rules(BASE, listed)})
+
+    def test_a_value_of_the_wrong_type_is_no_crash(self):
+        for key, value in (("pipelines", [{"task": "build"}]), ("pipelines", "x"), ("deploy", []), ("pipelines", {"ci": {"steps": "x"}})):
+            head = edit(lambda d: d.update({key: value}))
+            cicd_scope.scope_problems(BASE, head, SCOPE)
+            cicd_scope.scope_problems(head, BASE, SCOPE)
+            cicd_scope.needs_person(BASE, head, SCOPE)
+        self.assertIn(("GP-SCOPE-002", "/pipelines/ci"), scope_rules(BASE, edit(lambda d: d.update(pipelines=[]))))
+
+    def test_a_number_ranks_by_its_value(self):
+        def approvals(n):
+            return edit(lambda d: d["governance"]["githubMerge"].update(requiredApprovals=n))
+        rule = ("GP-SCOPE-002", "/governance/githubMerge/requiredApprovals")
+        self.assertIn(rule, scope_rules(approvals(2.0), approvals(0)))
+        self.assertIn(rule, scope_rules(approvals(2), approvals(1.0)))
+        self.assertIn(rule, scope_rules(approvals(2.5), approvals(2)))
+        self.assertNotIn(rule, scope_rules(approvals(2), approvals(3.0)))
+        for off in (float("nan"), float("inf"), True, "2"):
+            self.assertIn(rule, scope_rules(approvals(2), approvals(off)), off)
+
+    def test_an_old_null_counts_as_the_default_and_other_unknown_values_need_a_person(self):
+        def required(v):
+            return edit(lambda d: d["pipelines"]["ci"]["steps"][0].update(required=v))
+        rule = ("GP-SCOPE-002", "/pipelines/ci/steps/0/required")
+        self.assertIn(rule, scope_rules(required(None), required(False)))
+        self.assertNotIn(rule, scope_rules(required(None), required(True)))
+        for new in (True, False):
+            self.assertIn(rule, scope_rules(required("yes"), required(new)), new)
+
+    def test_the_tighten_order_case_by_case(self):
+        gone, big, nan, inf = cicd_scope.MISSING, 10 ** 400, float("nan"), float("inf")
+        num = {"order": "int", "default": 0}
+        bare = {"order": "int"}
+        on, off = {"order": "bool", "default": True}, {"order": "bool", "default": False}
+        modes = {"order": ["", "merger", "strict"], "default": ""}
+        L, U = "loosened", "unknown"
+        cases = [
+            (num, 2, 3, None), (num, 2, 1, L), (num, 2, 2.0, None), (num, 2.0, 0, L), (num, 2.0, 3, None), (num, 2, 1.5, L),
+            (num, 2.5, 2, L), (num, 2, True, L), (num, 2, "2", L), (num, "2", 3, U), (num, "2", 2, U), (num, "2", 0, U),
+            (num, True, 2, U), (num, 2, None, L), (num, 2, gone, L), (num, None, 0, None), (num, gone, None, L),
+            (num, 2, 2.5, None), (num, nan, float("nan"), None), (num, gone, 1, None), (num, 2, nan, L), (num, nan, 2, U),
+            (num, 2, inf, L), (num, big, big - 1, L), (num, big, big + 1, None), (num, 2, big, None),
+            (num, 9007199254740993, 9007199254740992, L),
+            (bare, gone, 0, None), (bare, None, 0, None), (bare, 2, gone, L), (bare, 2, None, L), (bare, None, gone, None),
+            (bare, "2", gone, U),
+            (on, True, False, L), (on, False, True, None), (on, None, False, L), (on, gone, False, L), (on, 1, False, U),
+            (on, True, 1, L), (on, True, None, L), (on, gone, None, L), (on, None, gone, None), (on, True, gone, None),
+            (on, "yes", True, U),
+            (off, None, False, None), (off, gone, False, None), (off, True, None, L), (off, True, gone, L),
+            (modes, "strict", "merger", L), (modes, "merger", "strict", None), (modes, "other", "strict", U),
+            (modes, "strict", "other", L), (modes, None, "", None), (modes, "strict", gone, L),
+            ({"order": "int", "default": "2"}, gone, 3, U), ({"order": "int", "default": "2"}, None, gone, None),
+            ({"order": "int", "default": None}, gone, 0, None), ({"order": "int", "default": None}, 2, gone, L),
+            ({"order": "integer"}, 2, 3, U),
+            ({"order": [0, 1, 2]}, 1, True, L), ({"order": [None, "a"]}, "a", None, L), ({"order": [None, "a"]}, None, "a", None),
+        ]
+        for n, (rule, before, after, want) in enumerate(cases):
+            self.assertEqual(cicd_scope.tighten_problem(rule, before, after), want, f"case {n}")
+
+    def test_an_environment_listed_twice_is_no_way_around_the_keyed_rule(self):
+        def envs(*items):
+            return edit(lambda d: d["deploy"].update(environments=[{"name": "prod", "tier": x} for x in items]))
+        rule = ("GP-SCOPE-003", "/deploy/environments/prod")
+        self.assertIn(rule, scope_rules(envs("flight"), envs("ground", "flight")))
+        self.assertIn(rule, scope_rules(envs("flight"), envs("flight", "flight")))
+        twice = envs("ground", "flight")
+        other = copy.deepcopy(twice)
+        other["governance"]["sbom"] = True
+        self.assertEqual(scope_rules(twice, other), set())
+        self.assertIn(rule, scope_rules(twice, envs("flight")))
+        self.assertIn(rule, scope_rules(envs("flight", "ground"), envs("ground")))
+        self.assertIn(rule, scope_rules(envs("flight", "ground"), envs()))
+
+    def test_a_null_required_counts_as_not_required(self):
+        head = edit(lambda d: d["pipelines"]["ci"]["steps"][2].update(required=None))
+        self.assertIn(("GP-SCOPE-002", "/pipelines/ci"), scope_rules(BASE, head))
+        self.assertIn(("GP-SCOPE-002", "/pipelines/ci/steps/2/required"), scope_rules(BASE, head))
+
     def test_a_type_change_keeps_the_value_itself_and_lists_each_field_once(self):
         got = cicd_scope.changes({"a": {"b": 1}}, {"a": [2]})
         self.assertEqual([p for p, _, _ in got], ["/a", "/a/b", "/a/0"])

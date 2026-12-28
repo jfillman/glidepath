@@ -87,7 +87,9 @@ Three rules check an agent's change against the file it started from:
 | `GP-SCOPE-003` | A Flight environment removed, or any environment's tier changed. (Adding or changing one is `propose`: not refused, listed as `needsPerson`.) |
 
 A value that changes its type (a flow written as a list that becomes a mapping with `steps`, `null` that becomes a list) is judged
-field by field: every field of the old value counts as removed and every field of the new one as added.
+field by field: every field of the old value counts as removed and every field of the new one as added. So an agent may rewrite a
+flow in the other form only when none of its steps has a `human` field (`cluster`, `gitopsRepo`, `manifestPath`) or
+`required: false`; otherwise a person makes that change.
 
 Environments are compared by name, so reordering them is not a change. Pipeline steps are matched
 by content first, so inserting a step doesn't make every later step look changed.
