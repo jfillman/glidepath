@@ -1,7 +1,7 @@
 # Build context is the REPO ROOT (the image carries contract/glidepath-contract.json):
 #   docker build -f glidepath/api/cmd/glidepath-api/Dockerfile -t ghcr.io/<owner>/glidepath-api:dev .
 # Cross-compiles on the build host: the fleet runs arm64 and amd64 clusters, so CI pushes both (api-ci.yaml).
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
