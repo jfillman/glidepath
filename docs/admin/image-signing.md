@@ -182,16 +182,20 @@ volume for this reason.
 **The switch to the volume starts with an empty index**, because the Redis pod is replaced. Rebuild the index right after it, and
 whenever that error appears for an image that passed before. Sigstore's `backfill-index` reads the log and writes only index keys; a second run is harmless.
 
-1. Read the number of entries: `kubectl get --raw /api/v1/namespaces/rekor-system/services/rekor-server:80/proxy/api/v1/log`,
+1. Wait until Redis is ready: `kubectl -n rekor-system rollout status deploy/rekor-redis`. An entry logged while Redis is away is
+   missing from the index too, so read the number of entries only after this.
+2. Read the number of entries: `kubectl get --raw /api/v1/namespaces/rekor-system/services/rekor-server:80/proxy/api/v1/log`,
    field `treeSize`.
-2. Set `--end` below to `treeSize` minus 1. A higher number makes the tool stop with an error. Use the version of the running `rekor-server`.
-3. Apply the Job and wait for "Backfill complete" in its log.
+3. Set `--end` below to `treeSize` minus 1. A higher number makes the tool stop with an error. Use the version of the running `rekor-server`.
+4. Start the Job with `kubectl create -f` (not `apply`): each run gets a new name.
+5. In its log, look for "Backfill complete" **and** for the absence of "Errors with log index". The tool can print the first line, and
+   the Job can succeed, although single entries failed.
 
 ```yaml
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: rekor-index-backfill
+  generateName: rekor-index-backfill-
   namespace: rekor-system
 spec:
   backoffLimit: 1
