@@ -172,6 +172,56 @@ could then no longer be checked against the key Rekor publishes, although the en
   one), then restart `rekor-server`. Everything above keeps verifying; embedded receipts from before stop verifying
   offline.
 
+## Rekor's search index
+
+The gates look an image's entry up by the hash of its attestation. That index lives in `rekor-redis`, apart from the log, which
+is in Trillian's database. If the index is lost, the log is still whole, but the `provenance`, `sast` and `qa` gates fail with
+"no Rekor tlog entry found for attestation payload hash" for every image signed before the loss. `rekor-redis` has a persistent
+volume for this reason.
+
+**The switch to the volume starts with an empty index**, because the Redis pod is replaced. Rebuild the index right after it, and
+whenever that error appears for an image that passed before. Sigstore's `backfill-index` reads the log and writes only index keys; a second run is harmless.
+
+1. Wait until Redis is ready: `kubectl -n rekor-system rollout status deploy/rekor-redis`. An entry logged while Redis is away is
+   missing from the index too, so read the number of entries only after this.
+2. Read the number of entries: `kubectl get --raw /api/v1/namespaces/rekor-system/services/rekor-server:80/proxy/api/v1/log`,
+   field `treeSize`.
+3. Set `--end` below to `treeSize` minus 1. A higher number makes the tool stop with an error. Use the version of the running `rekor-server`.
+4. Start the Job with `kubectl create -f` (not `apply`): each run gets a new name.
+5. In its log, look for "Backfill complete" **and** for the absence of "Errors with log index". The tool can print the first line, and
+   the Job can succeed, although single entries failed.
+
+```yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: rekor-index-backfill-
+  namespace: rekor-system
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: backfill
+          image: ghcr.io/sigstore/rekor/backfill-index:v1.5.3@sha256:d0b6989395222608c43fb98d47a2fc9ee8e4389dac762f837f9cc9de2d78b29b
+          args:
+            - --rekor-address=http://rekor-server.rekor-system.svc
+            - --redis-hostname=rekor-redis.rekor-system.svc
+            - --redis-port=6379
+            - --concurrency=1
+            - --start=0
+            - --end=LAST_INDEX
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+```
+
+A rebuilt index has no keys for the image digests inside old attestations, because the log does not store them. The gates do not use those keys.
+
 ## Tekton Chains configuration
 
 Not previously installed on this cluster at all - installed as part of cluster bootstrap

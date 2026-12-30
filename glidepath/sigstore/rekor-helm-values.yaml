@@ -158,6 +158,12 @@ trillian:
       limits:
         memory: "512Mi"
 redis:
+  # Rekor's search index: attestation payload hash -> log entry. The provenance, sast and qa gates find an image's entry only
+  # through it. The chart's default is an emptyDir, so every replaced pod emptied the index while the log itself stayed whole, and
+  # each image signed before that failed the gates (2026-12-29). Rebuilding it: docs/admin/image-signing.md, "Rekor's search index".
+  persistence:
+    enabled: true
+    size: "1Gi"
   resources:
     requests:
       memory: "128Mi"
