@@ -10,7 +10,7 @@ Notable changes to Glidepath. Newest first.
   becomes a list), an agent's change is judged on each field of the old and the new value, not only on the value that holds them.
   Rewriting a flow in the other form stays open, unless a step has a human-only field or `required: false`: then a person makes
   the change. See [contract.md](docs/admin/contract.md).
-- A `pipelines` or `deploy` value of the wrong type is reported as a schema problem; the check no longer stops with a traceback.
+- A `pipelines` or `deploy` value of the wrong type in the old file no longer stops the scope rules with a traceback.
 - A boolean and a number are always different values (`required: 1` and `required: true`); `1` and `1.0` are equal.
 - **Security (low):** a field that may only get stricter could be loosened in two steps (`requiredApprovals: 2`, `2.0`, `0`), and a
   person-only field could be set while a flow changed its form. Numbers are now compared by value, and a change from a value that the
