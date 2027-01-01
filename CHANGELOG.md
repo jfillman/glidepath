@@ -13,6 +13,13 @@ Notable changes to Glidepath. Newest first.
 - A `pipelines` or `deploy` value of the wrong type is reported as a schema problem; the check no longer stops with a traceback.
 - A boolean and a number are always different values (`required: 1` and `required: true`); `1` and `1.0` are equal.
 
+### Rekor's search index survives a replaced pod
+
+- `rekor-redis` gets a persistent volume (1Gi). On the chart's default, an emptyDir, every replaced pod emptied the index, and the
+  `provenance`, `sast` and `qa` gates then failed for each image signed before that, although its log entry was still there.
+- **After upgrading, rebuild the index once:** the new volume starts empty. Steps:
+  [image-signing.md](docs/admin/image-signing.md#rekors-search-index).
+
 ### An app without a gitops repository can run `onboarding-resync` again
 
 - `cicd-run-shape` refused the run because such an app's trigger file passes `gitops-repo-url: ""`. It now admits exactly the
