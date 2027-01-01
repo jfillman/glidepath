@@ -149,7 +149,9 @@ Before you set it:
    `.dockerconfigjson` value in the platform secret store, for example as `registry-pull-dockerconfigjson`.
 3. Let no build run during the sync. In each pipeline namespace the Secret is deleted and made again, which can take some minutes.
 
-Undo: empty the value and sync. Pipeline namespaces' Secrets are made again once more.
+Undo, also with no build running: empty the value and sync, then delete ClusterExternalSecret `registry-credentials-push` if the
+sync did not prune it. Until it is gone, builds keep working, but the other object's ExternalSecret in each pipeline namespace
+reports that its target is owned by another one. The Secrets in the pipeline namespaces are made again once more.
 
 ## Relay-token distribution
 
