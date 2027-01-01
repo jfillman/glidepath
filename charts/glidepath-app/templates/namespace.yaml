@@ -17,6 +17,8 @@ metadata:
   labels:
     # Selects the namespace for the shared credentials (the control plane's ClusterExternalSecrets).
     hangar.io/managed-secrets: "true"
+    # The pipelines here push images. Environment namespaces only pull and do not carry this label.
+    hangar.io/registry-push: "true"
     # Pod Security Standards (docs/admin/security.md "Build isolation"): every build pod runs here. baseline is the
     # ceiling rootless BuildKit allows (rootlesskit needs a user namespace, which restricted forbids: ADR-0026).
     pod-security.kubernetes.io/enforce: baseline

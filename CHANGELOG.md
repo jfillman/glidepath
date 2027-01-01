@@ -4,6 +4,11 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### Pipeline namespaces carry `hangar.io/registry-push: "true"`
+
+- Preparation: the `registry-credentials` Secret can later hold a push credential in `-cicd` namespaces and a pull-only one
+  everywhere else. Nothing reads the label yet, and every namespace still gets the same Secret.
+
 ### Rekor's search index survives a replaced pod
 
 - `rekor-redis` gets a persistent volume (1Gi). On the chart's default, an emptyDir, every replaced pod emptied the index, and the
