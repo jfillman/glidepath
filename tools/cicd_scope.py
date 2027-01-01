@@ -26,6 +26,7 @@ Rules:
 """
 from __future__ import annotations
 
+import math
 from typing import Any
 
 MISSING = object()
@@ -84,6 +85,18 @@ def rule_for(rules: list[dict], pointer: str) -> dict | None:
 
 # --- the diff --------------------------------------------------------------------------------
 
+def same(a: Any, b: Any) -> bool:
+    """Whether two values are equal, at any depth. Python's == says 1 == True; here a boolean and a number always differ
+    (1 and 1.0 are equal), and .nan equals .nan."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(v, b[k]) for k, v in a.items())
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same, a, b))
+    if isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b):
+        return True
+    return isinstance(a, bool) == isinstance(b, bool) and a == b
+
+
 def _named(items: list) -> bool:
     names = [i.get("name") for i in items if isinstance(i, dict)]
     return len(names) == len(items) and all(isinstance(n, str) for n in names) and len(set(names)) == len(names)
@@ -102,7 +115,7 @@ def _pair_list(base: list, head: list) -> list[tuple[str, Any, Any]]:
     pairs: list[tuple[str, Any, Any]] = []
     rest: list[tuple[int, Any]] = []
     for hi, hv in enumerate(head):
-        bi = next((i for i, bv in enumerate(base) if i not in used and bv == hv), None)
+        bi = next((i for i, bv in enumerate(base) if i not in used and same(bv, hv)), None)
         if bi is None:
             rest.append((hi, hv))
         else:
@@ -117,7 +130,7 @@ def _pair_list(base: list, head: list) -> list[tuple[str, Any, Any]]:
 
 def changes(base: Any, head: Any, pointer: str = "") -> list[tuple[str, Any, Any]]:
     """Every leaf that differs, as (pointer, base value or MISSING, head value or MISSING)."""
-    if base == head:
+    if same(base, head):
         return []
     if isinstance(base, dict) and isinstance(head, dict):
         out = []
@@ -134,57 +147,89 @@ def changes(base: Any, head: Any, pointer: str = "") -> list[tuple[str, Any, Any
         return [(p, b, MISSING) for p, b, _ in changes(base, {} if isinstance(base, dict) else [], pointer)] or [(pointer, base, MISSING)]
     if isinstance(head, (dict, list)) and base is MISSING:
         return [(p, MISSING, h) for p, _, h in changes({} if isinstance(head, dict) else [], head, pointer)] or [(pointer, MISSING, head)]
-    return [(pointer, base, head)]
+    # The value changed its type (a list became a mapping, null became a list): its fields can't be paired, so the old one
+    # counts as removed and the new one as added, leaf by leaf, beside the change of the value itself.
+    out = [(pointer, base, head)]
+    if isinstance(base, (dict, list)):
+        out += [c for c in changes(base, MISSING, pointer) if c[0] != pointer]
+    if isinstance(head, (dict, list)):
+        out += [c for c in changes(MISSING, head, pointer) if c[0] != pointer]
+    return out
 
 
 # --- tighten-only comparison -----------------------------------------------------------------
 
-def _rank(order: Any, value: Any) -> float | None:
+def _rank(order: Any, value: Any) -> int | float | None:
     """Where a value sits on the rule's order, loosest lowest. None: not on the order at all."""
     if order == "bool":
         return float(value is True) if isinstance(value, bool) else None
     if order == "int":
-        return float(value) if isinstance(value, int) and not isinstance(value, bool) else None
+        if isinstance(value, bool):
+            return None
+        return value if isinstance(value, int) or (isinstance(value, float) and math.isfinite(value)) else None
     if isinstance(order, list):
-        return float(order.index(value)) if value in order else None
+        return next((float(i) for i, v in enumerate(order) if same(v, value)), None)
     return None
 
 
-def loosened(rule: dict, before: Any, after: Any) -> bool:
-    default = rule.get("default", MISSING)
-    b = default if before is MISSING else before
+def tighten_problem(rule: dict, before: Any, after: Any) -> str | None:
+    """None when an agent may make the change; "loosened" when it moves the loose way or to a value that is not on the
+    order; "unknown" when the old value is not on the order, so nothing can be compared: a person makes that change.
+    A missing field counts as the default, and so does an old null. A new null is never on the order, whatever the
+    default: a reader may take it for "off". (An order that lists null itself ranks it like any other value.)"""
+    if same(before, after):
+        return None
+    order, default = rule.get("order"), rule.get("default", MISSING)
+    null_ranks = isinstance(order, list) and None in order
+    if default is None and not null_ranks:
+        default = MISSING
+    if before is None and after is MISSING and not null_ranks:
+        return None
+    b = default if before is MISSING or (before is None and not null_ranks) else before
     a = default if after is MISSING else after
-    rb, ra = _rank(rule["order"], b), _rank(rule["order"], a)
-    if ra is None:
-        return rb is not None  # an off-order value (or removing a field with no default) counts as loosening
-    return rb is not None and ra < rb
+    if b is MISSING:  # nothing to loosen, but the new value must be on the order
+        return None if after is MISSING or _rank(order, a) is not None else "loosened"
+    rb, ra = _rank(order, b), _rank(order, a)
+    if rb is None:
+        return "unknown"
+    return "loosened" if ra is None or ra < rb else None
 
 
 # --- structural rules ------------------------------------------------------------------------
 
-def _envs(doc: Any) -> dict[str, dict]:
-    envs = ((doc or {}).get("deploy") or {}).get("environments")
+def _child(doc: Any, key: str) -> dict:
+    """The mapping under `key`, or {} when it is missing or not a mapping (the schema check reports that)."""
+    value = doc.get(key) if isinstance(doc, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _env_list(doc: Any) -> list[dict]:
+    envs = _child(doc, "deploy").get("environments")
     if not isinstance(envs, list):
         envs = [{"name": "dev", "tier": "ground"}]  # the schema's documented default
-    return {e["name"]: e for e in envs if isinstance(e, dict) and isinstance(e.get("name"), str)}
+    return [e for e in envs if isinstance(e, dict) and isinstance(e.get("name"), str)]
+
+
+def _envs(doc: Any) -> dict[str, dict]:
+    return {e["name"]: e for e in _env_list(doc)}
 
 
 def _steps(flow: Any) -> list[dict]:
     steps = flow.get("steps") if isinstance(flow, dict) else flow
-    return [s for s in (steps or []) if isinstance(s, dict)]
+    return [s for s in steps if isinstance(s, dict)] if isinstance(steps, list) else []
 
 
 def _gate_counts(doc: Any) -> dict[str, tuple[int, int]]:
     """Per flow: (check-ride steps, required test steps)."""
     out = {}
-    for name, flow in (((doc or {}).get("pipelines")) or {}).items():
+    for name, flow in _child(doc, "pipelines").items():
         rides = tests = 0
         for s in _steps(flow):
             if (s.get("stage") or s.get("task")) != "test":
                 continue
             if s.get("role") == "check-ride":
                 rides += 1
-            elif s.get("required", True) is not False:
+            elif "required" not in s or (s["required"] is not None and s["required"] is not False):  # null: "not required" in the chart
                 tests += 1
         out[name] = (rides, tests)
     return out
@@ -196,13 +241,20 @@ def _structural(base: Any, head: Any) -> list[dict]:
     for name in dict.fromkeys([*bE, *hE]):
         b, h = bE.get(name), hE.get(name)
         ptr = f"/deploy/environments/{_esc(name)}"
-        if b and h and b.get("tier") != h.get("tier"):
+        if b and h and not same(b.get("tier"), h.get("tier")):
             out.append(_p(ptr + "/tier", "GP-SCOPE-003", f"environment '{name}' changed tier from {b.get('tier')} to {h.get('tier')}",
                           "Moving an environment between Ground and Flight changes which gates guard it. A human makes that change."))
-        elif "flight" in ((b or {}).get("tier"), (h or {}).get("tier")) and b != h and not h:
+        elif "flight" in ((b or {}).get("tier"), (h or {}).get("tier")) and not h:
             out.append(_p(ptr, "GP-SCOPE-003", f"Flight environment '{name}' removed",
                           "Removing a Flight environment is a human's change. An agent may propose adding or changing one, "
                           "in a pull request a person merges."))
+    # _envs keeps the last item of a name, so a second item, before or after the change, could hide it from a reader that takes the first.
+    bL, hL = _env_list(base), _env_list(head)
+    for name in dict.fromkeys([*bE, *hE]):
+        was, now = ([e for e in envs if e["name"] == name] for envs in (bL, hL))
+        if max(len(was), len(now)) > 1 and not same(was, now):
+            out.append(_p(f"/deploy/environments/{_esc(name)}", "GP-SCOPE-003", f"'{name}' is listed more than once",
+                          "Keep one entry for each name. When the file already lists it twice, a person cleans it up."))
     bG, hG = _gate_counts(base), _gate_counts(head)
     for flow, (rides, tests) in bG.items():
         r2, t2 = hG.get(flow, (0, 0))
@@ -231,8 +283,9 @@ def scope_problems(base: Any, head: Any, scope: dict) -> list[dict]:
         if effective_scope(r, what) == "human":
             problems.append(_p(ptr, "GP-SCOPE-001", f"{ptr} {what}: a human-only field" + ("" if r else " (no rule covers it)"),
                                (r or {}).get("why") or "Ask a human to make this change, or leave the field as it was."))
-        elif r["agentScope"] == "tighten" and loosened(r, b, h):
-            problems.append(_p(ptr, "GP-SCOPE-002", f"{ptr} loosened ({_show(b, r)} -> {_show(h, r)})",
+        elif r["agentScope"] == "tighten" and (how := tighten_problem(r, b, h)):
+            did = "loosened" if how == "loosened" else "changed from a value this rule cannot compare"
+            problems.append(_p(ptr, "GP-SCOPE-002", f"{ptr} {did} ({_show(b, r)} -> {_show(h, r)})",
                                "An agent may turn a gate on or make it stricter, never the other way."))
     seen = {(p["pointer"], p["rule"]) for p in problems}
     problems += [p for p in _structural(base, head) if (p["pointer"], p["rule"]) not in seen]
@@ -245,7 +298,7 @@ def _flight_envs(doc: Any) -> set[str]:
 
 def _release_steps(doc: Any) -> list[tuple[str, int, dict]]:
     out = []
-    for flow, body in (((doc or {}).get("pipelines")) or {}).items():
+    for flow, body in _child(doc, "pipelines").items():
         for i, s in enumerate(_steps(body)):
             if (s.get("stage") or s.get("task")) == "release":
                 out.append((flow, i, s))
@@ -272,15 +325,16 @@ def needs_person(base: Any, head: Any, scope: dict) -> list[dict]:
     bE, hE = _envs(base_doc), _envs(head_doc)
     for name, h in hE.items():
         b = bE.get(name)
-        if h.get("tier") == "flight" and b != h:
+        if h.get("tier") == "flight" and not same(b, h):
             note(f"/deploy/environments/{_esc(name)}", "added" if b is None else "changed",
                  f"Flight environment '{name}' {'added' if b is None else 'changed'}: needs a person to merge")
     flight = _flight_envs(head_doc)
     before = [s for _, _, s in _release_steps(base_doc)]
     for flow, i, s in _release_steps(head_doc):
         if s.get("env") in flight:
-            if s in before:
-                before.remove(s)
+            i_before = next((n for n, x in enumerate(before) if same(x, s)), None)
+            if i_before is not None:
+                before.pop(i_before)
             else:
                 note(f"/pipelines/{_esc(flow)}/steps/{i}", "added",
                      f"a release step into Flight environment '{s.get('env')}' added or changed: needs a person to merge")
