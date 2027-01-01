@@ -16,7 +16,7 @@ APP = os.path.join(ROOT, "charts", "glidepath-app")
 CONTROL_PLANE = os.path.join(ROOT, "charts", "glidepath-control-plane")
 FIXTURE = os.path.join(APP, "tests", "fixtures", "control-plane-values.yaml")
 LABELS = {
-    "hangar.io/managed-secrets": "true",
+    "hangar.io/managed-secrets": "true", "hangar.io/registry-push": "true",
     "pod-security.kubernetes.io/enforce": "baseline", "pod-security.kubernetes.io/enforce-version": "latest",
     "pod-security.kubernetes.io/warn": "baseline", "pod-security.kubernetes.io/warn-version": "latest",
     "pod-security.kubernetes.io/audit": "baseline", "pod-security.kubernetes.io/audit-version": "latest",
