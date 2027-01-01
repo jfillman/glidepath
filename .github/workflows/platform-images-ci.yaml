@@ -13,6 +13,7 @@ name: platform-images-ci
 on:
   pull_request:
     paths:
+      - "glidepath/dora-exporter/**"
       - "glidepath/tekton-results-relay/**"
       - "hack/ci/image-changed.sh"
       - ".github/workflows/platform-images-ci.yaml"
@@ -34,13 +35,14 @@ concurrency:
 
 jobs:
   # tekton-results-relay's tests (it verifies Results' certificate and refuses to send its token otherwise). On a pull
-  # request this is all that runs; on main the image job below needs it, so a red test builds and pins no image.
+  # request only this job and check-dora-exporter run; on main the image job below needs both, so a red check builds and
+  # pins no image.
   test-relay:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: glidepath/tekton-results-relay/go.mod
@@ -52,20 +54,38 @@ jobs:
         working-directory: glidepath/tekton-results-relay
         run: go test -race ./...
 
+  # dora-exporter has no tests yet. This compiles it, so that a module update that breaks it is red before the merge.
+  check-dora-exporter:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: glidepath/dora-exporter/go.mod
+          cache: false
+      - name: go vet
+        working-directory: glidepath/dora-exporter
+        run: go vet ./...
+      - name: go build
+        working-directory: glidepath/dora-exporter
+        run: CGO_ENABLED=0 go build -o /dev/null ./cmd/dora-exporter
+
   build-and-deploy:
     if: github.event_name != 'pull_request'
-    needs: test-relay
+    needs: [test-relay, check-dora-exporter]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       packages: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       # Both Dockerfiles cross-compile (BUILDPLATFORM + TARGETARCH), so no QEMU is needed.
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build and push the changed images
         id: images
