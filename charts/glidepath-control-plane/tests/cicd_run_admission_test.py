@@ -360,6 +360,36 @@ class CicdRunAdmission(unittest.TestCase):
             r = subprocess.run(["helm", "template", "cp", CHART, "-f", VALUES] + [a for v in bad for a in ("--set", v)], capture_output=True, text=True)
             self.assertNotEqual(r.returncode, 0, bad)
 
+    def test_a_pull_key_leaves_the_push_credential_to_the_pipeline_namespaces(self):
+        def ces(*extra):
+            return {d["metadata"]["name"]: d["spec"] for d in render(*extra) if d["kind"] == "ClusterExternalSecret"}
+
+        def gets(docs, labels):
+            """The registry keys a namespace with these labels receives: selectors are ORed, the terms of one are ANDed."""
+            def match(s):
+                return (all(labels.get(k) == v for k, v in s.get("matchLabels", {}).items())
+                        and all((e["key"] in labels) == {"Exists": True, "DoesNotExist": False}[e["operator"]]
+                                for e in s.get("matchExpressions", [])))
+            return [s["externalSecretSpec"]["data"][0]["remoteRef"]["key"] for n, s in docs.items()
+                    if n.startswith("registry-credentials") and any(match(x) for x in s["namespaceSelectors"])]
+        push, pull = "registry-credentials-dockerconfigjson", "registry-pull-dockerconfigjson"
+        managed = {"hangar.io/managed-secrets": "true"}
+        pipeline = {**managed, "hangar.io/registry-push": "true"}
+        cases = {"pipeline": pipeline, "environment": {**managed, "hangar.io/env": "dev"}, "other": managed,
+                 "an environment that labels itself": {**pipeline, "hangar.io/env": "dev"}, "unmanaged": {"hangar.io/registry-push": "true"}}
+        off = ces()
+        self.assertNotIn("registry-credentials-push", off)
+        self.assertEqual({k: gets(off, v) for k, v in cases.items()},
+                         {"pipeline": [push], "environment": [push], "other": [push], "an environment that labels itself": [push], "unmanaged": []})
+        on = ces("--set", f"registryCredentials.pullKey={pull}")
+        self.assertEqual({k: gets(on, v) for k, v in cases.items()},
+                         {"pipeline": [push], "environment": [pull], "other": [pull], "an environment that labels itself": [pull], "unmanaged": []})
+        for name in ("registry-credentials", "registry-credentials-push"):
+            self.assertEqual(on[name]["externalSecretSpec"]["target"]["name"], "registry-credentials")
+            self.assertEqual(on[name]["externalSecretSpec"]["target"]["template"]["type"], "kubernetes.io/dockerconfigjson")
+        r = subprocess.run(["helm", "template", "cp", CHART, "-f", VALUES, "--set", f"registryCredentials.pullKey={push}"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+
     def test_itsm_enabled_reaches_the_tenant_onboarding_applicationset(self):
         # Pipeline trust T4 step 3: the platform's itsm.enabled is forwarded to every app's glidepath-app valuesObject, true or false
         def forwarded(*extra):

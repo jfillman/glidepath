@@ -4,6 +4,12 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### Apps can get a registry credential that only pulls
+
+- New value `registryCredentials.pullKey` in `glidepath-control-plane`: pipeline namespaces keep the push credential, all other
+  managed namespaces get the key you name. Empty (default) changes nothing. Read the steps before setting it:
+  [secrets-management.md](docs/admin/secrets-management.md#a-pull-only-credential-for-apps).
+
 ### Rekor's search index survives a replaced pod
 
 - `rekor-redis` gets a persistent volume (1Gi). On the chart's default, an emptyDir, every replaced pod emptied the index, and the
