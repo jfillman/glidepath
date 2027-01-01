@@ -147,7 +147,11 @@ Before you set it:
    `kubectl get ns -l hangar.io/managed-secrets=true -L hangar.io/env,hangar.io/registry-push`
 2. Create a token that can read packages and nothing else (on GHCR a classic token with `read:packages`), and store it as a
    `.dockerconfigjson` value in the platform secret store, for example as `registry-pull-dockerconfigjson`.
-3. Let no build run during the sync. In each pipeline namespace the Secret is deleted and made again, which can take some minutes.
+3. Run External Secrets 3.0.0 or later. An older version leaves its finalizer
+   (`externalsecrets.external-secrets.io/ces-registry-credentials`) on every pipeline namespace that the first
+   ClusterExternalSecret lets go of. Deleting such a namespace, as in offboarding an app, then hangs until you remove that
+   finalizer by hand (external-secrets#7365).
+4. Let no build run during the sync. In each pipeline namespace the Secret is deleted and made again, which can take some minutes.
 
 Undo, also with no build running: empty the value and sync, then delete ClusterExternalSecret `registry-credentials-push` if the
 sync did not prune it. Until it is gone, builds keep working, but the other object's ExternalSecret in each pipeline namespace
