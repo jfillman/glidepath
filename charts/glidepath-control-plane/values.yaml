@@ -546,6 +546,12 @@ chains:
 # name/kind stay values (not hardcoded in every downstream chart) so a future backend
 # swap is still a one-file change here, same reasoning as before, just already landed
 # on Infisical instead of still deferring to it.
+# The registry-credentials Secret every managed namespace gets. pullKey is the key in the platform secret store of a
+# kubernetes.io/dockerconfigjson value whose token can only read packages. With it, only pipeline namespaces (label
+# hangar.io/registry-push) get the push credential, registry-credentials-dockerconfigjson; all others get pullKey's. Empty
+# (default): all get the push credential. Before setting it: docs/admin/secrets-management.md, "A pull-only credential for apps".
+registryCredentials:
+  pullKey: ""
 # The READ-ONLY registry credential the image build pod may mount (glidepath-catalog buildPullCredential): to pull private base
 # images and import the main build cache. remoteKey is the key in the platform secret store of a kubernetes.io/dockerconfigjson
 # value whose token can read packages and nothing else (never the push credential's key, registry-credentials-dockerconfigjson:

@@ -132,6 +132,31 @@ into this migration - safer to store the one already-shaped JSON blob and templa
 `kubernetes.io/dockerconfigjson` from it directly (the same pattern airframe-application's
 own registry-credentials template already used).
 
+### A pull-only credential for apps
+
+Only pipeline namespaces push images, but by default every managed namespace holds the push credential.
+`registryCredentials.pullKey` changes that: pipeline namespaces keep `registry-credentials-dockerconfigjson`, and every other
+managed namespace gets the key you name. The Secret is called `registry-credentials` in both, so no workload changes.
+
+An environment namespace (label `hangar.io/env`) always gets the pull-only credential, whatever other labels an app sets on it.
+Pipeline namespaces still share one push credential, which can write every image of its owner.
+
+Before you set it:
+
+1. Check that every pipeline namespace has the label. One without it gets the pull-only credential, and its builds cannot push:
+   `kubectl get ns -l hangar.io/managed-secrets=true -L hangar.io/env,hangar.io/registry-push`
+2. Create a token that can read packages and nothing else (on GHCR a classic token with `read:packages`), and store it as a
+   `.dockerconfigjson` value in the platform secret store, for example as `registry-pull-dockerconfigjson`.
+3. Run External Secrets 3.0.0 or later. An older version leaves its finalizer
+   (`externalsecrets.external-secrets.io/ces-registry-credentials`) on every pipeline namespace that the first
+   ClusterExternalSecret lets go of. Deleting such a namespace, as in offboarding an app, then hangs until you remove that
+   finalizer by hand (external-secrets#7365).
+4. Let no build run during the sync. In each pipeline namespace the Secret is deleted and made again, which can take some minutes.
+
+Undo, also with no build running: empty the value and sync, then delete ClusterExternalSecret `registry-credentials-push` if the
+sync did not prune it. Until it is gone, builds keep working, but the other object's ExternalSecret in each pipeline namespace
+reports that its target is owned by another one. The Secrets in the pipeline namespaces are made again once more.
+
 ## Relay-token distribution
 
 **2026-08-19: built for real, closing the gap [multi-cluster.md](multi-cluster.md)
