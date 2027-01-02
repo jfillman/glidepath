@@ -4,6 +4,11 @@ Notable changes to Glidepath. Newest first.
 
 ## Unreleased
 
+### The Trivy server's cache limit is 4Gi, and configurable
+
+- `trivyServer.cacheSizeLimit` (default `4Gi`, was a fixed 2Gi): the unpacked vulnerability DB has grown to 1.9 GiB. Over the limit
+  the kubelet evicts the server, and every scan downloads the DB itself. The server restarts once on upgrade.
+
 ### The cicd.yaml scope rules judge every field of a value that changes its type
 
 - `tools/cicd_scope.py`: when a value changes its type (a flow in the list form that becomes a mapping with `steps`, or `null` that

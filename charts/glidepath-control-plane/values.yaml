@@ -345,6 +345,8 @@ api:
 trivyServer:
   enabled: true
   image: ghcr.io/aquasecurity/trivy:0.73.0
+  # Limit of the emptyDir that holds the unpacked vulnerability DB (1.9 GiB on 2027-01-02, and it grows). A limit, not a reservation.
+  cacheSizeLimit: 4Gi
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { memory: 1Gi }

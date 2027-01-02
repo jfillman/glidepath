@@ -37,9 +37,10 @@ spec:
         fsGroup: 65532
         seccompProfile: { type: RuntimeDefault }
       volumes:
-        # The DB is re-downloaded on a restart; an emptyDir keeps this free of node-pinned storage.
+        # The DB is re-downloaded on a restart; an emptyDir keeps this free of node-pinned storage. Over its sizeLimit the kubelet
+        # evicts the pod, and the next one downloads the same DB: keep the limit well above the unpacked DB (values.yaml).
         - name: cache
-          emptyDir: { sizeLimit: 2Gi }
+          emptyDir: { sizeLimit: {{ .Values.trivyServer.cacheSizeLimit }} }
         - name: tmp
           emptyDir: {}
       containers:
